@@ -92,25 +92,6 @@ fn rest(a: &mut App, row: u16, start: Instant, after: Duration) -> Buffer {
     buffer(a)
 }
 
-/// The texts the tooltip shows on `rows`, joined by spaces. With `NAME` (54 cells) and
-/// `ACTIVITY` from column 4, the box may be a quarter narrower than 55 cells: 41, so a line
-/// holds 40 and the name takes rows 3 and 4, the activity rows 5 and 6. The longest line has
-/// 38 cells, so the box ends at column 43: only what is inside it is read.
-fn tip(buf: &Buffer, rows: std::ops::Range<u16>) -> String {
-    rows.map(|y| {
-        line(buf, y)
-            .chars()
-            .skip(4)
-            .take(39)
-            .collect::<String>()
-            .trim()
-            .to_string()
-    })
-    .filter(|t| !t.is_empty())
-    .collect::<Vec<_>>()
-    .join(" ")
-}
-
 #[test]
 fn a_cut_row_is_shown_in_full_after_the_delay() {
     let mut a = app(view(NAME, ACTIVITY));
@@ -120,12 +101,14 @@ fn a_cut_row_is_shown_in_full_after_the_delay() {
     assert!(!line(&before, 3).contains(NAME));
     a.tick(t0 + TIP_DELAY);
     let after = buffer(&a);
-    assert_eq!(tip(&after, 3..5), NAME);
-    // Its activity line expands with it under the name, from the same column as in the
-    // sidebar.
-    assert_eq!(tip(&after, 5..7), ACTIVITY);
-    assert_eq!(col(&line(&after, 5), "running"), Some(4));
-    assert_eq!(col(&line(&after, 3), "This"), Some(4));
+    assert_eq!(col(&line(&after, 3), NAME), Some(4), "{}", line(&after, 3));
+    // Its activity line expands with it, from the same column as in the sidebar.
+    assert_eq!(
+        col(&line(&after, 4), ACTIVITY),
+        Some(4),
+        "{}",
+        line(&after, 4)
+    );
 }
 
 #[test]
@@ -158,10 +141,10 @@ fn the_tooltip_follows_the_pointer_and_any_other_input_takes_it_down() {
     let mut a = app(view(NAME, ACTIVITY));
     let t0 = Instant::now();
     rest(&mut a, 3, t0, TIP_DELAY);
-    assert_eq!(tip(&buffer(&a), 3..5), NAME);
+    assert!(line(&buffer(&a), 3).contains(NAME));
     // Moving within the same row keeps it.
     hover(&mut a, 4, t0 + TIP_DELAY);
-    assert_eq!(tip(&buffer(&a), 3..5), NAME);
+    assert!(line(&buffer(&a), 3).contains(NAME));
     // A key takes it down; resting again on the row starts the delay over.
     a.on_event(
         ct::Event::Key(ct::KeyEvent::new(
@@ -225,6 +208,30 @@ fn a_long_text_wraps_at_words_within_sixty_columns() {
 }
 
 #[test]
+fn a_short_text_stays_on_one_line_and_the_box_reaches_the_sidebars_edge() {
+    // 24 cells from column 4: cut in the sidebar (27 columns before its separator), and on one
+    // line in the box, which covers the row past the separator.
+    let name = "Apple-style redesign one";
+    let mut a = app(view(name, "build"));
+    rest(&mut a, 3, Instant::now(), TIP_DELAY);
+    let mut buf = Buffer::empty(ratatui::layout::Rect::new(0, 0, a.size.0, a.size.1));
+    for y in 0..a.size.1 {
+        buf.set_string(
+            0,
+            y,
+            "Z".repeat(usize::from(a.size.0)),
+            ratatui::style::Style::new(),
+        );
+    }
+    crate::sidebar::draw_tip(&mut buf, &a);
+    let row = line(&buf, 3);
+    assert!(row.starts_with(&format!("ZZZZ{name} ")), "{row}");
+    let end = row.chars().skip(4).position(|c| c == 'Z').map(|at| at + 4);
+    assert!(end.is_some_and(|end| end >= 27), "{row}");
+    assert!(line(&buf, 4).contains("build"), "{}", line(&buf, 4));
+}
+
+#[test]
 fn the_tooltip_shows_five_lines_at_most_and_ends_with_an_ellipsis() {
     let long = "word ".repeat(100);
     let mut a = app(view(long.trim(), ACTIVITY));
@@ -266,11 +273,10 @@ fn the_tooltip_blanks_what_was_under_it() {
         );
     }
     crate::sidebar::draw_tip(&mut buf, &a);
-    // The box runs a cell past the longest line, "running some long command in here with"
-    // (38 cells), on all four lines. The hovered row keeps what it drew before its text; the
-    // rows under it are blanked from the window's left.
-    let right = 4 + 38 + 1;
-    for y in 3..7 {
+    // The box runs a cell past the longer text (the name), on both lines. The hovered row
+    // keeps what it drew before its text; the row under it is blanked from the window's left.
+    let right = 4 + NAME.len() + 1;
+    for y in [3, 4] {
         let row = line(&buf, y);
         let from = if y == 3 { 4 } else { 0 };
         let inside: String = row.chars().skip(from).take(right - from).collect();
@@ -278,8 +284,8 @@ fn the_tooltip_blanks_what_was_under_it() {
         assert_eq!(row.chars().nth(right), Some('Z'), "{y}: {row}");
     }
     assert!(line(&buf, 3).starts_with("ZZZZThis"), "{}", line(&buf, 3));
-    assert_eq!(tip(&buf, 3..5), NAME);
-    assert_eq!(tip(&buf, 5..7), ACTIVITY);
+    assert!(line(&buf, 3).contains(&format!("{NAME} Z")));
+    assert!(line(&buf, 4).contains(&format!("{ACTIVITY}       ")));
 }
 
 #[test]
@@ -298,7 +304,7 @@ fn a_name_deck_cut_when_it_made_it_is_shown_in_full() {
     panel.terminals[0].title = Some(format!("✳ {title}"));
     let mut a = app(v);
     let shown = rest(&mut a, 3, Instant::now(), TIP_DELAY);
-    assert_eq!(tip(&shown, 3..5), title);
+    assert!(line(&shown, 3).contains(title), "{}", line(&shown, 3));
     // A name the user gave stays as given.
     let mut v = view(&format!("{kept}…"), ACTIVITY);
     let panel = v

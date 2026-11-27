@@ -1642,9 +1642,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
 /// are drawn.
 /// The hover tooltip: once the pointer rested on a row long enough, a row with a text cut
 /// with `…` is drawn again with every text in full, from where each starts, across the
-/// sidebar's edge and over the panels. The box is at most three quarters as wide as it would
-/// be with every text on one line (cut at the window's right edge), and `TIP_WIDTH` cells at
-/// most; each text wraps at word boundaries inside it, one under the other, with at most
+/// sidebar's edge and over the panels. The box is `TIP_WIDTH` cells wide at most (cut at the
+/// window's right edge) and always reaches the sidebar's edge; each text wraps at word boundaries inside it, one under the other, with at most
 /// `TIP_LINES` lines in all and `…` at the end of the last one when text is left over. Its lines share one right edge, a cell
 /// past the longest line. A box that would run past the window's bottom is moved up.
 pub(crate) fn draw_tip(buf: &mut Buffer, app: &App) {
@@ -1665,18 +1664,10 @@ pub(crate) fn draw_tip(buf: &mut Buffer, app: &App) {
     if left >= edge {
         return;
     }
-    // A quarter narrower than the box would be with every text on one line, cut at the
-    // window's edge.
-    let full = drawn
-        .iter()
-        .map(|d| d.x.saturating_add(width(&d.full)).saturating_add(1))
-        .max()
-        .unwrap_or(left)
-        .min(edge);
-    let most = left
-        + u16::try_from(u32::from(full - left) * 3 / 4)
-            .unwrap_or(0)
-            .min(TIP_WIDTH);
+    // The sidebar's last column before its separator: the box always covers the row to it,
+    // so nothing the row drew past its text (its status, its `…`) shows beside the box.
+    let sidebar = app.sidebar_cols().saturating_sub(1).min(edge);
+    let most = left.saturating_add(TIP_WIDTH).max(sidebar).min(edge);
     // Every line of the box: its column, its text and its style.
     let mut lines: Vec<(u16, String, Style)> = Vec::new();
     for d in &drawn {
@@ -1706,6 +1697,7 @@ pub(crate) fn draw_tip(buf: &mut Buffer, app: &App) {
         .map(|(x, text, _)| x.saturating_add(width(text)).saturating_add(1))
         .max()
         .unwrap_or(0)
+        .max(sidebar)
         .min(edge);
     let height = u16::try_from(lines.len()).unwrap_or(0);
     let top = first.min(bottom.saturating_sub(height)).max(buf.area.y);
@@ -1733,8 +1725,8 @@ pub(crate) fn draw_tip(buf: &mut Buffer, app: &App) {
     }
 }
 
-/// The widest the hover tooltip's box gets: a quarter narrower than the 80 cells of the
-/// activity line it used to show on one line.
+/// The widest the hover tooltip's box gets, from where its texts start: a quarter narrower
+/// than the 80 cells of the activity line it used to show on one line.
 const TIP_WIDTH: u16 = 60;
 
 /// The most lines the hover tooltip shows, the name's included.
