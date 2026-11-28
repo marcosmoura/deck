@@ -113,6 +113,8 @@ fn run_with(
                 Err(_) => return,
             }
         }
+        // Colours that came after the probe gave up: the main loop applies them.
+        late.send_colors();
         if got {
             rearmed = false;
         }

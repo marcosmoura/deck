@@ -571,6 +571,16 @@ impl App {
         }
     }
 
+    /// Colours of the outer terminal that came after the probe gave up: the images are
+    /// tinted with them from the next draw on.
+    pub fn on_late_colors(&mut self, answers: &crate::colors::Answers) {
+        if let Some(images) = &mut self.images
+            && images.learn_colors(answers.fg, answers.bg, &answers.palette)
+        {
+            self.dirty = true;
+        }
+    }
+
     pub fn take_dirty(&mut self) -> bool {
         self.configured && std::mem::take(&mut self.dirty)
     }

@@ -283,6 +283,19 @@ impl Images {
         }
     }
 
+    /// Colours the outer terminal answered after the probe gave up: each one replaces the
+    /// fallback. Images tinted with the old colours are no longer asked for, so the next
+    /// draws send new ones and delete the old. Returns whether anything changed.
+    pub fn learn_colors(&mut self, fg: Option<Rgb>, bg: Option<Rgb>, palette: &Palette) -> bool {
+        let before = (self.fg, self.bg, self.palette);
+        self.fg = fg.or(self.fg);
+        self.bg = bg.or(self.bg);
+        for (slot, late) in self.palette.iter_mut().zip(palette) {
+            *slot = late.or(*slot);
+        }
+        before != (self.fg, self.bg, self.palette)
+    }
+
     /// `color` as RGB: its own value, or the outer terminal's answer for the default
     /// foreground and the 16 base colours.
     pub fn resolve(&self, color: Color) -> Rgb {

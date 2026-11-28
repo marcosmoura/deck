@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use deck_core::protocol::OuterColors;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use tokio::sync::mpsc::UnboundedSender;
 
 /// How long the client waits for the answers.
 pub const ANSWER_TIMEOUT: Duration = Duration::from_millis(200);
@@ -114,6 +115,10 @@ pub struct LateAnswers {
     left: u8,
     until: Instant,
     held: Vec<Event>,
+    /// The answers taken so far, as the bytes the terminal sent, not handed on yet.
+    answered: Vec<u8>,
+    /// Where [`Self::send_colors`] hands the late colours.
+    colors: Option<UnboundedSender<Answers>>,
 }
 
 impl LateAnswers {
@@ -122,7 +127,38 @@ impl LateAnswers {
             left: late,
             until: now + LATE_WINDOW,
             held: Vec::new(),
+            answered: Vec::new(),
+            colors: None,
         }
+    }
+
+    /// Late colours go to `tx`, for the main loop to apply.
+    #[must_use]
+    pub fn with_colors(mut self, tx: UnboundedSender<Answers>) -> Self {
+        self.colors = Some(tx);
+        self
+    }
+
+    /// Hands the late colours taken so far on, if any came.
+    pub fn send_colors(&mut self) {
+        if let Some(answers) = self.take_colors()
+            && let Some(tx) = &self.colors
+        {
+            let _ = tx.send(answers);
+        }
+    }
+
+    /// The colours among the late answers taken since the last call, so a slow start still
+    /// gets the outer terminal's own colours; `None` when no colour came.
+    fn take_colors(&mut self) -> Option<Answers> {
+        if self.answered.is_empty() {
+            return None;
+        }
+        let answers = parse_answers(&std::mem::take(&mut self.answered));
+        (answers.fg.is_some()
+            || answers.bg.is_some()
+            || answers.palette.iter().any(Option::is_some))
+        .then_some(answers)
     }
 
     fn active(&self, now: Instant) -> bool {
@@ -149,7 +185,9 @@ impl LateAnswers {
                 Vec::new()
             }
             Step::Done => {
-                self.held.clear();
+                let held = std::mem::take(&mut self.held);
+                self.answered
+                    .extend(held.iter().chain([&event]).flat_map(key_bytes));
                 self.left -= 1;
                 Vec::new()
             }
@@ -183,6 +221,25 @@ impl LateAnswers {
             std::mem::take(&mut self.held)
         }
     }
+}
+
+/// The bytes crossterm read as the key `event`: `Alt+c` is `ESC c`, `Ctrl+G` is `BEL`.
+fn key_bytes(event: &Event) -> Vec<u8> {
+    let Event::Key(key) = event else {
+        return Vec::new();
+    };
+    let KeyCode::Char(c) = key.code else {
+        return Vec::new();
+    };
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return if c == 'g' { vec![0x07] } else { Vec::new() };
+    }
+    let mut out = Vec::new();
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        out.push(0x1b);
+    }
+    out.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+    out
 }
 
 enum Step {
@@ -608,6 +665,12 @@ mod tests {
         input.extend_from_slice(b"\x1b]4;12;rgb:1111/2222/3333\x07b");
         input.extend_from_slice(b"\x1b]4;3;rgb:0/0/0\x1b\\c");
         assert_eq!(feed_all(&mut late, keys(&input), now), keys(b"abc"));
+        // They are kept, to be applied.
+        let mut palette = [None; 16];
+        palette[12] = Some((0x11, 0x22, 0x33));
+        palette[3] = Some((0, 0, 0));
+        assert_eq!(late.take_colors().map(|a| a.palette), Some(palette));
+        assert_eq!(late.take_colors(), None);
     }
 
     #[test]
@@ -780,6 +843,8 @@ mod tests {
         input.extend_from_slice(b"\x1b]11;rgb:0/0/0\x1b\\");
         input.extend_from_slice(b"d");
         assert_eq!(feed_all(&mut late, keys(&input), now), keys(b"abcd"));
+        let taken = late.take_colors().unwrap();
+        assert_eq!((taken.fg, taken.bg), (Some((255, 0, 0)), Some((0, 0, 0))));
         // Both came: an `Alt+]` the user types now passes at once.
         assert_eq!(late.feed(keys(b"\x1b]")[0].clone(), now), keys(b"\x1b]"));
     }

@@ -357,6 +357,7 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
     };
 
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<ct::Event>();
+    let (colors_tx, mut colors_rx) = mpsc::unbounded_channel::<colors::Answers>();
     let stop = Arc::new(AtomicBool::new(false));
     // The thread says it is done by dropping `done_tx`; the exit never waits for it for long.
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -369,7 +370,7 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
     let _ = wake_tx.set_nonblocking(true);
     let reader = {
         let stop = Arc::clone(&stop);
-        let late = colors::LateAnswers::new(probe.late, Instant::now());
+        let late = colors::LateAnswers::new(probe.late, Instant::now()).with_colors(colors_tx);
         let wait = options.wait_stdin;
         let rearm = options.rearm_stdin;
         let stuck = std::env::var_os("DECK_TEST_STUCK_READER").is_some_and(|v| v == "1");
@@ -485,6 +486,10 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
                 // deck's own notification failed (not allowed, say): the terminal shows it.
                 Helped::NotifyFailed(alert, why) => app.notification_failed(*alert, &why),
                 Helped::Raised(what) => App::raised(&what),
+            },
+            Some(answers) = colors_rx.recv() => {
+                app.on_late_colors(&answers);
+                Vec::new()
             },
             found = recv_font(&mut font_rx), if font_rx.is_some() => {
                 font_rx = None;

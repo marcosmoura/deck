@@ -93,6 +93,15 @@ fn colours_resolve_to_rgb() {
     );
     assert_eq!(i.resolve(Color::Indexed(1)), (0xcd, 0, 0));
     assert_eq!(i.resolve(Color::DarkGray), (0x7f, 0x7f, 0x7f));
+    // Colours that came late replace the fallbacks; what did not come stays.
+    let mut late = Images::new(None, None, [None; 16]);
+    let mut palette = [None; 16];
+    palette[4] = Some((9, 9, 9));
+    assert!(late.learn_colors(Some((1, 1, 1)), None, &palette));
+    assert_eq!(late.resolve(Color::Blue), (9, 9, 9));
+    assert_eq!(late.resolve(Color::Reset), (1, 1, 1));
+    assert_eq!(late.resolve(Color::Indexed(1)), (0xcd, 0, 0));
+    assert!(!late.learn_colors(None, None, &[None; 16]));
     // The cube and the grey ramp.
     assert_eq!(i.resolve(Color::Indexed(110)), (135, 175, 215));
     assert_eq!(i.resolve(Color::Indexed(16)), (0, 0, 0));
