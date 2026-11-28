@@ -8,6 +8,7 @@ Every task has an ID, a status and the tasks it depends on. A task is either a *
 
 Every open task, in the order the user set on 22 Nov 2026. "The next task" is picked from here ([Picking the next task](#picking-the-next-task)). The list order is the priority; adding or removing an item needs no renumbering.
 
+5. DECK-54 Agents working while background work runs
 6. DECK-53 Drop Codex, fix the restore listings
 7. DECK-41 Flaky test of the output pause during an upgrade
 8. DECK-49 Hardening for daily use
@@ -70,6 +71,7 @@ Open tasks the user has not placed in the queue:
 | DECK-51 | Notifications that open their panel              | done       | —                                                             | —                                                                            |
 | DECK-52 | Notification clicks that reach the terminal      | done       | —                                                             | —                                                                            |
 | DECK-53 | Drop Codex, fix the restore listings             | todo       | —                                                             | —                                                                            |
+| DECK-54 | Agents working while background work runs        | todo       | —                                                             | —                                                                            |
 
 ### Withdrawn
 
@@ -89,6 +91,14 @@ A task that will not be built moves here from the Tasks table, with the date and
 | DECK-47 | Queued frames merged for a slow client              | 26 Nov 2026 | Taken over by [DECK-49](specs/2026-11-26-hardening/00-overview.md) sub-spec 08                                |
 
 ## Notes
+
+### DECK-54
+
+**Agents working while background work runs.** Asked for on 28 Nov 2026: an agent that started subagents in the background shows `idle` (done, green mark) as soon as its own turn ends, while the subagents still work.
+
+- What: an agent with background work in flight stays `working`, its line `waiting for <n> subagent(s)` (OpenCode) or `waiting for <n> background task(s)` (Claude Code, as today). OpenCode: the tracker (`deck-core::agents::opencode`) stops dropping the status events of subagent sessions and counts the busy ones; a root turn that ends while one is busy keeps `working`, and the state turns `idle` once the root and every subagent are idle. Claude Code: `Stop` with a non-empty `background_tasks` (subagents and background commands alike: a background dev server keeps the spinner, as the user chose) maps to `working`. The `done` alert fires only on the real end. A hook `working` that waits on background work does not fall back to the process state after 60 s.
+- Why: the green mark says the agent is done while it is not.
+- Acceptance: unit tests for both agents (a root turn ending with subagents busy stays `working` with its line, the last subagent ending turns it `idle`, a `Stop` with background tasks is `working`); no alert while background work runs; `docs/features/agents.md` updated.
 
 ### DECK-53
 
