@@ -12,7 +12,9 @@ use crate::config::AgentsConfig;
 mod describe;
 mod opencode;
 
-pub use describe::{ACTIVITY_MAX, Activity, clean_activity, describe_hook, describe_status};
+pub use describe::{
+    ACTIVITY_MAX, Activity, background_tasks, clean_activity, describe_hook, describe_status,
+};
 pub use opencode::{OPENCODE_EVENTS, OpenCodeTracker, OpenCodeUpdate, reduce_opencode_event};
 
 /// The agents deck knows.
@@ -157,11 +159,13 @@ pub fn hook_events(kind: AgentKind) -> &'static [&'static str] {
 
 /// Maps a Claude Code hook event to what it tells deck; `None` for events deck
 /// ignores. The `session_id` of the payload is always passed on; the `prompt` only for
-/// `UserPromptSubmit`; the `activity` as it is.
+/// `UserPromptSubmit`; the `activity` as it is. A Claude Code `Stop` with `background_tasks`
+/// in flight ([`background_tasks`]) still works: they wake the session when they end.
 pub fn map_hook_event(
     kind: AgentKind,
     event: &str,
     notification_type: Option<&str>,
+    background_tasks: usize,
     session_id: Option<&str>,
     prompt: Option<&str>,
     activity: Activity,
@@ -172,10 +176,12 @@ pub fn map_hook_event(
         (_, "UserPromptSubmit" | "PreToolUse" | "PostToolUse") => AgentStatus::Working,
         (_, "PermissionRequest") => AgentStatus::Waiting,
         (_, "SessionEnd") => AgentStatus::None,
+        (AgentKind::Claude, "Stop") if background_tasks > 0 => AgentStatus::Working,
         (AgentKind::Claude, "Stop") => AgentStatus::Idle,
+        // `idle_prompt` is not mapped: `Stop` already said the turn ended, and the prompt also
+        // idles while background tasks run.
         (AgentKind::Claude, "Notification") => match notification_type {
             Some("permission_prompt" | "elicitation_dialog") => AgentStatus::Waiting,
-            Some("idle_prompt") => AgentStatus::Idle,
             _ => return None,
         },
         _ => return None,
@@ -518,6 +524,7 @@ mod tests {
             kind,
             event,
             notification,
+            0,
             Some("s1"),
             Some("fix it"),
             Activity::Keep,
@@ -557,12 +564,6 @@ mod tests {
                 Some("elicitation_dialog"),
                 (Waiting, true, false),
             ),
-            (
-                Claude,
-                "Notification",
-                Some("idle_prompt"),
-                (Idle, true, false),
-            ),
             (Claude, "Stop", Option::None, (Idle, true, false)),
             (Claude, "SessionEnd", Option::None, (Gone, true, false)),
         ];
@@ -575,6 +576,7 @@ mod tests {
     fn other_hook_events_are_ignored() {
         use AgentKind::{Claude, OpenCode};
         for (kind, event, notification) in [
+            (Claude, "Notification", Some("idle_prompt")),
             (Claude, "Notification", Some("auth_success")),
             (Claude, "Notification", Some("elicitation_complete")),
             (Claude, "Notification", None),
@@ -586,11 +588,21 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_with_background_tasks_still_works() {
+        let stop = |kind, tasks| {
+            map_hook_event(kind, "Stop", None, tasks, None, None, Activity::Keep).map(|u| u.status)
+        };
+        assert_eq!(stop(AgentKind::Claude, 2), Some(AgentStatus::Working));
+        assert_eq!(stop(AgentKind::Claude, 0), Some(AgentStatus::Idle));
+    }
+
+    #[test]
     fn a_missing_payload_field_is_not_recorded() {
         let update = map_hook_event(
             AgentKind::Claude,
             "UserPromptSubmit",
             None,
+            0,
             None,
             None,
             Activity::Keep,

@@ -10,7 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use deck_core::agents::{
-    Activity, AgentKind, clip_prompt, describe_hook, map_hook_event, reduce_opencode_event,
+    Activity, AgentKind, background_tasks, clip_prompt, describe_hook, map_hook_event,
+    reduce_opencode_event,
 };
 use deck_core::model::TerminalId;
 use deck_core::protocol::Request;
@@ -107,6 +108,7 @@ fn request(
         kind,
         event,
         field("notification_type"),
+        background_tasks(&doc),
         field("session_id"),
         field("prompt"),
         // Only this line of the payload is sent, never the tool's input.

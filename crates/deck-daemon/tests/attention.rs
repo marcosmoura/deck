@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use deck_core::action::Action;
-use deck_core::agents::{AgentKind, AgentStatus};
+use deck_core::agents::{AgentKind, AgentSource, AgentStatus};
 use deck_core::model::{PanelId, TerminalId};
 use deck_core::protocol::{ClientMsg, Request, Response, ServerMsg, Target};
 use deck_daemon::{ForegroundQuery, ManualClock, Options};
@@ -275,6 +275,41 @@ async fn process_only_changes_never_mark_or_alert() {
     pause().await;
     client.recv(Duration::from_millis(50)).await;
     assert!(alerts(&client).is_empty() && !any_unseen(&client));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn work_that_fell_back_to_the_process_state_still_alerts_when_it_ends() {
+    let clock = Arc::new(ManualClock::new());
+    let options = Options {
+        clock: clock.clone(),
+        agent_poll: Duration::from_millis(20),
+        foreground_query: ForegroundQuery::new(|_| Some(vec!["claude".to_string()])),
+        ..Options::default()
+    };
+    let daemon = TestDaemon::start_with(support::config(), options).await;
+    let mut client = Client::attach(&daemon.paths.socket, Attach::default()).await;
+    let (panel, terminal) = inactive_panel(&mut client).await;
+    // A `Stop` with a background command in flight: working, then no news for a minute.
+    event(&mut client, terminal, AgentStatus::Working).await;
+    let fell_back = |c: &Client| {
+        c.view.as_ref().unwrap().projects[0].panels[1].terminals[0]
+            .agent
+            .as_ref()
+            .is_some_and(|a| a.source == AgentSource::Process)
+    };
+    let deadline = std::time::Instant::now() + support::TIMEOUT;
+    while !fell_back(&client) {
+        assert!(std::time::Instant::now() < deadline, "never fell back");
+        clock.advance(Duration::from_secs(61));
+        client.recv(Duration::from_millis(100)).await;
+    }
+    assert!(alerts(&client).is_empty() && !unseen(&client, panel));
+    // The command ends and the session's last `Stop` comes: the work is done.
+    event(&mut client, terminal, AgentStatus::Idle).await;
+    client.wait(|c| unseen(c, panel)).await;
+    assert_eq!(alerts(&client).len(), 1);
+    assert_eq!(alerts(&client)[0].0, AgentStatus::Idle);
     daemon.stop().await.unwrap();
 }
 

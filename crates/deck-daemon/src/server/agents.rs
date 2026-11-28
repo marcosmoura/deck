@@ -198,8 +198,10 @@ impl Shared {
         let sid = handle.session;
         let tid = handle.id;
         let mut before = None;
+        let mut fell_back = false;
         let moved = self.with_agent(&mut st, &handle, |agent, rt| {
             before = agent.clone();
+            fell_back = rt.fell_back;
             match &doc {
                 Some(Some(doc)) => agents::apply_opencode(agent, rt, doc, now),
                 Some(None) => false,
@@ -217,7 +219,7 @@ impl Shared {
                 self.bump();
                 return Response::Ok;
             }
-            self.raise_attention(&mut st, &handle, before.as_ref(), after.as_ref());
+            self.raise_attention(&mut st, &handle, before.as_ref(), after.as_ref(), fell_back);
             if resume_of(before.as_ref()) != resume_of(after.as_ref()) {
                 self.mark_dirty(&mut st);
             }
@@ -245,21 +247,27 @@ impl Shared {
 
     /// A hook-sourced agent went from `working` to `waiting` or `idle`: unless a focused
     /// client shows its panel, the panel is marked unseen and the client that was active last
-    /// is alerted.
+    /// is alerted. `fell_back` says the process state `before` stands in for a hook `working`
+    /// that had no news for a while (a background command, say), which counts as `working`.
     fn raise_attention(
         &self,
         st: &mut State,
         handle: &TermHandle,
         before: Option<&AgentState>,
         after: Option<&AgentState>,
+        fell_back: bool,
     ) {
         let (Some(before), Some(after)) = (before, after) else {
             return;
         };
         let hooked = |a: &AgentState| a.source == AgentSource::Hooks;
-        if !hooked(before)
+        let working = if hooked(before) {
+            before.status == AgentStatus::Working
+        } else {
+            fell_back && before.kind == after.kind
+        };
+        if !working
             || !hooked(after)
-            || before.status != AgentStatus::Working
             || !matches!(after.status, AgentStatus::Waiting | AgentStatus::Idle)
         {
             return;

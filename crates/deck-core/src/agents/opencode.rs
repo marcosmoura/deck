@@ -1,5 +1,6 @@
 //! The state machine of one terminal's OpenCode: fed the raw events the deck plugin forwards,
-//! it drops subagent sessions and tells what the status, session and first prompt are.
+//! it counts the busy subagent sessions, drops their other events and tells what the status,
+//! session and first prompt are.
 //! Pure: no I/O, one value per terminal, bounded memory.
 //!
 //! Events are the `{ "type", "data" }` objects of OpenCode v2's event stream; the
@@ -62,6 +63,11 @@ pub struct OpenCodeTracker {
     turn_tool: bool,
     /// The first line of the turn's last assistant text.
     last_text: Option<String>,
+    /// The subagent sessions in a turn now.
+    busy: VecDeque<String>,
+    /// Whether a root turn ended while subagents were busy: the agent works until the root's
+    /// next turn ends with none busy.
+    held: bool,
 }
 
 /// At most this many tool calls are remembered.
@@ -262,6 +268,23 @@ pub fn reduce_opencode_event(doc: &Value) -> Value {
     json!({ "type": kind, key: Value::Object(out) })
 }
 
+/// Whether an event starts (`true`) or ends (`false`) a session's turn; `None` for others.
+fn turn_edge(kind: &str, props: &Value) -> Option<bool> {
+    match kind {
+        "session.status" => match text(props, &["status", "type"])? {
+            "busy" => Some(true),
+            "idle" => Some(false),
+            _ => None,
+        },
+        "session.execution.started" => Some(true),
+        "session.idle"
+        | "session.execution.succeeded"
+        | "session.execution.interrupted"
+        | "session.execution.failed" => Some(false),
+        _ => None,
+    }
+}
+
 /// A `Set` of `line` cleaned, or `Keep` when nothing is left of it.
 fn line_activity(line: &str) -> Activity {
     clean_activity(line).map_or(Activity::Keep, Activity::Set)
@@ -293,8 +316,62 @@ impl OpenCodeTracker {
         })
     }
 
+    /// Whether the root's turn ended while subagents still work in the background.
+    pub fn waiting_on_subagents(&self) -> bool {
+        self.held && !self.busy.is_empty()
+    }
+
+    /// The agent is gone: its subagents are forgotten, so a new one never waits on them.
+    pub fn forget_subagents(&mut self) {
+        self.busy.clear();
+        self.held = false;
+    }
+
+    fn waiting_line(&self) -> Activity {
+        let n = self.busy.len();
+        let s = if n == 1 { "" } else { "s" };
+        Activity::Set(format!("waiting for {n} subagent{s}"))
+    }
+
+    /// A root turn ended with `line`: `idle`, unless subagents still work.
+    fn root_end(&mut self, line: Activity) -> (AgentStatus, Activity) {
+        self.held = !self.busy.is_empty();
+        if self.held {
+            (AgentStatus::Working, self.waiting_line())
+        } else {
+            (AgentStatus::Idle, line)
+        }
+    }
+
+    /// A subagent's turn started or ended. While the root waits on its subagents the line
+    /// counts them; once the last one ends the agent still works until the root's next turn,
+    /// which OpenCode starts to hand it their results.
+    fn child_turn(&mut self, id: &str, started: bool) -> Option<OpenCodeUpdate> {
+        let before = self.busy.len();
+        if started {
+            remember(&mut self.busy, MAX_CHILDREN, id);
+        } else {
+            self.busy.retain(|c| c != id);
+        }
+        if !self.held || self.busy.len() == before {
+            return None;
+        }
+        let activity = if self.busy.is_empty() {
+            Activity::Set("subagents done".to_string())
+        } else {
+            self.waiting_line()
+        };
+        Some(OpenCodeUpdate {
+            status: Some(AgentStatus::Working),
+            session_id: None,
+            prompt: None,
+            activity,
+        })
+    }
+
     /// A turn started: `thinking`, unless a tool of the turn already gave the line.
     fn turn_start(&mut self) -> Activity {
+        self.held = false;
         if self.turn_tool {
             Activity::Keep
         } else {
@@ -346,6 +423,12 @@ impl OpenCodeTracker {
             .or_else(|| text(props, &["info", "sessionID"]))
             .or_else(|| text(props, &["part", "sessionID"]));
         let child = session.is_some_and(|s| self.is_child(s));
+        if child
+            && let Some(id) = session
+            && let Some(started) = turn_edge(kind, props)
+        {
+            return self.child_turn(id, started);
+        }
         // A subagent's events are dropped, except that its permission prompts still need the
         // user. They carry no session id: the root's resumable one is kept.
         if child
@@ -372,17 +455,24 @@ impl OpenCodeTracker {
             // v2.4 marks a turn with `session.execution.*`; earlier v2 with `session.status`.
             "session.status" => match text(props, &["status", "type"])? {
                 "busy" => status(AgentStatus::Working, self.turn_start()),
-                "idle" => status(AgentStatus::Idle, self.turn_end()),
+                "idle" => {
+                    let line = self.turn_end();
+                    let (to, line) = self.root_end(line);
+                    status(to, line)
+                }
                 _ => None,
             },
             "session.execution.started" => status(AgentStatus::Working, self.turn_start()),
             "session.idle" | "session.execution.succeeded" => {
-                status(AgentStatus::Idle, self.turn_end())
+                let line = self.turn_end();
+                let (to, line) = self.root_end(line);
+                status(to, line)
             }
             "session.execution.interrupted" | "session.execution.failed" => {
                 self.turn_end();
                 let word = kind.trim_start_matches("session.execution.");
-                status(AgentStatus::Idle, Activity::Set(word.to_string()))
+                let (to, line) = self.root_end(Activity::Set(word.to_string()));
+                status(to, line)
             }
             // A question for the user: a form, by its title or its first field's.
             "form.created" => {
@@ -627,6 +717,72 @@ mod tests {
         let root = r#"{"type":"session.created","properties":{"info":{"id":"root2"}}}"#;
         assert_eq!(t.feed_raw(root), None);
         assert!(t.feed_raw(&status("root2", "busy")).is_some());
+    }
+
+    #[test]
+    fn background_subagents_keep_the_agent_working_until_the_root_ends_without_them() {
+        let mut t = OpenCodeTracker::default();
+        let working = |line: &str| update_with(Some(AgentStatus::Working), None, set(line));
+        t.feed_raw(&status("root", "busy"));
+        t.feed_raw(&child("sub1"));
+        t.feed_raw(&child("sub2"));
+        // While the root works, a subagent's turn changes nothing on its own.
+        assert_eq!(t.feed_raw(&status("sub1", "busy")), None);
+        let started = v2("session.execution.started", r#"{"sessionID":"sub2"}"#);
+        assert_eq!(t.feed_raw(&started), None);
+        assert!(!t.waiting_on_subagents());
+        // The root's turn ends with both busy: still working.
+        let succeeded = |s: &str| {
+            v2(
+                "session.execution.succeeded",
+                &format!(r#"{{"sessionID":"{s}"}}"#),
+            )
+        };
+        assert_eq!(
+            t.feed_raw(&succeeded("root")),
+            update_with(
+                Some(AgentStatus::Working),
+                Some("root"),
+                set("waiting for 2 subagents")
+            )
+        );
+        assert!(t.waiting_on_subagents());
+        assert_eq!(
+            t.feed_raw(&succeeded("sub1")),
+            working("waiting for 1 subagent")
+        );
+        // The same end again, as a status: nothing more.
+        assert_eq!(t.feed_raw(&status("sub1", "idle")), None);
+        // The last one ends: still working, until the root's turn that takes their results.
+        assert_eq!(
+            t.feed_raw(&status("sub2", "idle")),
+            working("subagents done")
+        );
+        assert!(!t.waiting_on_subagents());
+        assert_eq!(
+            t.feed_raw(&status("root", "busy")),
+            update(Some(AgentStatus::Working), Some("root"))
+        );
+        assert_eq!(
+            t.feed_raw(&status("root", "idle")),
+            update(Some(AgentStatus::Idle), Some("root"))
+        );
+        // An interrupted root with a subagent busy still waits on it.
+        t.feed_raw(&status("root", "busy"));
+        t.feed_raw(&status("sub1", "busy"));
+        let interrupted = v2("session.execution.interrupted", r#"{"sessionID":"root"}"#);
+        assert_eq!(
+            t.feed_raw(&interrupted).and_then(|u| u.status),
+            Some(AgentStatus::Working)
+        );
+        // A gone agent forgets them.
+        t.forget_subagents();
+        assert!(!t.waiting_on_subagents());
+        t.feed_raw(&status("root", "busy"));
+        assert_eq!(
+            t.feed_raw(&status("root", "idle")),
+            update(Some(AgentStatus::Idle), Some("root"))
+        );
     }
 
     #[test]

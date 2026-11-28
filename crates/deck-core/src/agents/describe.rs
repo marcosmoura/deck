@@ -202,6 +202,15 @@ pub(super) fn message_line(text: &str) -> Option<String> {
         .find_map(|l| clean_activity(&l))
 }
 
+/// How many background tasks (subagents, background commands) a Claude Code `Stop` payload
+/// says are still in flight: the session is paused until they wake it, not done.
+pub fn background_tasks(payload: &Value) -> usize {
+    payload
+        .get("background_tasks")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
+}
+
 /// What a hook event of Claude Code says the agent does: `payload` is the JSON the
 /// hook received. A subagent's tool event (`agent_id` and `agent_type` in the payload) is
 /// prefixed with its type. A missing field gives a plainer line, never an error.
@@ -237,10 +246,7 @@ pub fn describe_hook(kind: AgentKind, event: &str, payload: &Value) -> Activity 
             _ => Activity::Keep,
         },
         "Stop" => {
-            let tasks = payload
-                .get("background_tasks")
-                .and_then(Value::as_array)
-                .map_or(0, Vec::len);
+            let tasks = background_tasks(payload);
             if tasks > 0 {
                 let s = if tasks == 1 { "" } else { "s" };
                 return Activity::Set(format!("waiting for {tasks} background task{s}"));

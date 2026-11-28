@@ -16,6 +16,9 @@ pub const GONE_GRACE: Duration = Duration::from_secs(3);
 /// A hook-sourced `working` without an event or output for this long falls back to the
 /// process-only state.
 pub const STUCK_WORKING: Duration = Duration::from_secs(60);
+/// While OpenCode waits on busy subagents, which send the root no news for minutes, the
+/// fallback waits this long instead, in case a subagent's end was lost.
+pub const STUCK_SUBAGENTS: Duration = Duration::from_secs(30 * 60);
 /// A command makes its terminal busy once it has run this long, so a quick one never shows.
 pub const BUSY_AFTER: Duration = Duration::from_secs(1);
 /// An event this much older than the last applied activity is taken as a clock that stepped back.
@@ -36,6 +39,9 @@ pub struct AgentRt {
     pub busy: bool,
     /// The `at_ms` of the last event whose activity was applied (0: none yet).
     activity_at: u64,
+    /// Whether the process state stands in for a hook `working` that had no news: the next
+    /// hook `idle` or `waiting` still ends that work, and alerts.
+    pub fell_back: bool,
 }
 
 /// One hook event.
@@ -87,9 +93,13 @@ pub fn detect(
         AgentSource::Process => match found {
             None => {
                 *agent = None;
+                rt.fell_back = false;
+                rt.opencode.forget_subagents();
                 true
             }
             Some(kind) if kind != state.kind => {
+                rt.fell_back = false;
+                rt.opencode.forget_subagents();
                 *agent = Some(AgentState {
                     kind,
                     status,
@@ -116,12 +126,18 @@ pub fn detect(
                 if now.saturating_sub(since) >= GONE_GRACE {
                     *agent = None;
                     rt.gone_since = None;
+                    rt.opencode.forget_subagents();
                     return true;
                 }
             }
             let quiet_for = now.saturating_sub(rt.last_event.max(last_output));
-            if found.is_some() && state.status == AgentStatus::Working && quiet_for >= STUCK_WORKING
-            {
+            let stuck = if rt.opencode.waiting_on_subagents() {
+                STUCK_SUBAGENTS
+            } else {
+                STUCK_WORKING
+            };
+            if found.is_some() && state.status == AgentStatus::Working && quiet_for >= stuck {
+                rt.fell_back = true;
                 state.source = AgentSource::Process;
                 state.status = status;
                 state.since = now;
@@ -142,6 +158,7 @@ pub fn apply_event(
 ) -> bool {
     rt.last_event = now;
     rt.gone_since = None;
+    rt.fell_back = false;
     // An event older than the last activity applied only gives its status. One more than
     // `CLOCK_STEP_MS` older is not late (no hook is): the wall clock stepped back.
     let fresh = event.at_ms == 0
@@ -696,6 +713,15 @@ mod tests {
         let state = agent.clone().unwrap();
         assert_eq!(state.source, AgentSource::Process);
         assert_eq!(state.status, AgentStatus::Quiet);
+        // It stands in for the work until the next hook event.
+        assert!(rt.fell_back);
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Idle)),
+            secs(300),
+        );
+        assert!(!rt.fell_back);
         // A waiting agent is not given up on: the user may be away.
         let (mut agent, mut rt) = (None, AgentRt::default());
         apply_event(
@@ -750,6 +776,60 @@ mod tests {
         assert!(!detect(&mut agent, &mut rt, other, secs(0), secs(13)));
         assert!(detect(&mut agent, &mut rt, other, secs(0), secs(14)));
         assert_eq!(agent, None);
+    }
+
+    #[test]
+    fn an_opencode_waiting_on_subagents_is_not_stuck() {
+        let json = |raw: &str| serde_json::from_str::<serde_json::Value>(raw).unwrap();
+        let status = |s: &str, kind: &str| {
+            json(&format!(
+                r#"{{"type":"session.status","data":{{"sessionID":"{s}","status":{{"type":"{kind}"}}}}}}"#
+            ))
+        };
+        let sub = json(r#"{"type":"session.created","data":{"sessionID":"x","parentID":"r"}}"#);
+        let found = Some(AgentKind::OpenCode);
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        apply_opencode(&mut agent, &mut rt, &status("r", "busy"), secs(1));
+        apply_opencode(&mut agent, &mut rt, &sub, secs(1));
+        apply_opencode(&mut agent, &mut rt, &status("x", "busy"), secs(2));
+        apply_opencode(&mut agent, &mut rt, &status("r", "idle"), secs(3));
+        assert_eq!(agent.as_ref().unwrap().status, AgentStatus::Working);
+        // Minutes without news while the subagent works: still working, for half an hour.
+        assert!(!detect(&mut agent, &mut rt, found, secs(0), secs(600)));
+        assert_eq!(agent.as_ref().unwrap().source, AgentSource::Hooks);
+        let (mut lost, mut lost_rt) = (agent.clone(), AgentRt::default());
+        lost_rt.last_event = secs(3);
+        lost_rt.opencode = std::mem::take(&mut rt.opencode);
+        assert!(!detect(&mut lost, &mut lost_rt, found, secs(0), secs(1802)));
+        assert!(detect(&mut lost, &mut lost_rt, found, secs(0), secs(1803)));
+        rt.opencode = std::mem::take(&mut lost_rt.opencode);
+        rt.opencode.forget_subagents();
+        apply_opencode(&mut agent, &mut rt, &sub, secs(600));
+        apply_opencode(&mut agent, &mut rt, &status("x", "busy"), secs(600));
+        apply_opencode(&mut agent, &mut rt, &status("r", "idle"), secs(600));
+        assert!(rt.opencode.waiting_on_subagents());
+        // Once it ended, a root that never comes back falls back as before.
+        apply_opencode(&mut agent, &mut rt, &status("x", "idle"), secs(601));
+        assert!(detect(&mut agent, &mut rt, found, secs(0), secs(661)));
+        assert_eq!(agent.as_ref().unwrap().source, AgentSource::Process);
+        // An agent that left forgets its subagents.
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        apply_opencode(&mut agent, &mut rt, &sub, secs(1));
+        apply_opencode(&mut agent, &mut rt, &status("x", "busy"), secs(1));
+        apply_opencode(&mut agent, &mut rt, &status("r", "idle"), secs(2));
+        assert!(rt.opencode.waiting_on_subagents());
+        detect(&mut agent, &mut rt, None, secs(0), secs(3));
+        assert!(detect(&mut agent, &mut rt, None, secs(0), secs(6)));
+        assert!(!rt.opencode.waiting_on_subagents());
+        // So does one that left after falling back to the process state.
+        apply_opencode(&mut agent, &mut rt, &sub, secs(10));
+        apply_opencode(&mut agent, &mut rt, &status("x", "busy"), secs(10));
+        apply_opencode(&mut agent, &mut rt, &status("r", "idle"), secs(10));
+        assert!(detect(&mut agent, &mut rt, found, secs(0), secs(1810)));
+        assert_eq!(agent.as_ref().unwrap().source, AgentSource::Process);
+        assert!(rt.opencode.waiting_on_subagents());
+        assert!(detect(&mut agent, &mut rt, None, secs(0), secs(1811)));
+        assert!(!rt.opencode.waiting_on_subagents());
     }
 
     #[test]
