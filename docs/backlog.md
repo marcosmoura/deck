@@ -8,6 +8,7 @@ Every task has an ID, a status and the tasks it depends on. A task is either a *
 
 Every open task, in the order the user set on 22 Nov 2026. "The next task" is picked from here ([Picking the next task](#picking-the-next-task)). The list order is the priority; adding or removing an item needs no renumbering.
 
+6. DECK-53 Drop Codex, fix the restore listings
 7. DECK-41 Flaky test of the output pause during an upgrade
 8. DECK-49 Hardening for daily use
 
@@ -68,6 +69,7 @@ Open tasks the user has not placed in the queue:
 | DECK-50 | Agent activity in the sidebar                    | done       | —                                                             | [agent-activity](specs/2026-11-26-agent-activity/00-overview.md)             |
 | DECK-51 | Notifications that open their panel              | done       | —                                                             | —                                                                            |
 | DECK-52 | Notification clicks that reach the terminal      | done       | —                                                             | —                                                                            |
+| DECK-53 | Drop Codex, fix the restore listings             | todo       | —                                                             | —                                                                            |
 
 ### Withdrawn
 
@@ -87,6 +89,14 @@ A task that will not be built moves here from the Tasks table, with the date and
 | DECK-47 | Queued frames merged for a slow client              | 26 Nov 2026 | Taken over by [DECK-49](specs/2026-11-26-hardening/00-overview.md) sub-spec 08                                |
 
 ## Notes
+
+### DECK-53
+
+**Drop Codex, fix the restore listings.** Asked for on 28 Nov 2026: remove Codex support, and the restore dialog never showed an OpenCode session while its Claude Code column was full of odd titles.
+
+- What: Codex goes from every crate and doc (agent kind, detection, hooks, skills, restore column, config, icon, completion, tests); an `[agents.codex]` section in an old config is ignored silently. OpenCode's listing runs `opencode api session.list --param parentID=null` in the home directory instead of `opencode session list`, which lists only the sessions of its working directory's project and so found none. Claude Code's listing keeps only transcripts whose `entrypoint` is `cli` (or that record none), reading further down the files until it has enough: most transcripts on the user's Mac are made by OpenCode and SDK tools using Claude as their model, and their first prompt made the odd titles.
+- Why: Codex is not used; the two restore columns were empty or wrong.
+- Acceptance: no Codex left in the product or its docs (old specs and reviews excepted); an old config with `[agents.codex]` loads; the restore dialog shows OpenCode sessions of every project, and Claude Code sessions the user started, with their titles; docs updated.
 
 ### DECK-52
 
