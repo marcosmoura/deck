@@ -223,14 +223,7 @@ async fn the_path_searched_is_the_one_of_the_client_that_created_the_session() {
     fake(creator.path(), "claude");
     fake(attacher.path(), "opencode");
     let root = dir("root");
-    // `sh` exists on the daemon's own PATH (this process's), and on no other here.
-    assert!(
-        std::env::split_paths(&std::env::var_os("PATH").unwrap()).any(|d| d.join("sh").is_file()),
-        "the daemon's PATH has sh"
-    );
-    let mut config = support::config();
-    config.agents.codex.command = "sh".into();
-    let daemon = started(config).await;
+    let daemon = started(support::config()).await;
     let session = "shared".to_string();
     let mut first = Client::attach(
         &daemon.paths.socket,
@@ -244,11 +237,6 @@ async fn the_path_searched_is_the_one_of_the_client_that_created_the_session() {
     // Only on the creating client's PATH: found.
     launch(&mut first, AgentKind::Claude).await.unwrap();
     recorded(creator.path(), "claude").await;
-    // Only on the daemon's PATH: not found.
-    assert!(matches!(
-        launch(&mut first, AgentKind::Codex).await,
-        Err(ActionError::ProgramNotFound { program, .. }) if program == "sh"
-    ));
 
     // A later attacher with another PATH changes nothing: its own programs are not found.
     let mut second = Client::attach(
@@ -267,6 +255,30 @@ async fn the_path_searched_is_the_one_of_the_client_that_created_the_session() {
     assert!(!attacher.path().join("opencode.rec").exists());
     // And the creator's still are.
     launch(&mut second, AgentKind::Claude).await.unwrap();
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_only_on_the_daemons_path_is_not_found() {
+    let creator = dir("creator");
+    let root = dir("root");
+    // `sh` exists on the daemon's own PATH (this process's), and on no other here.
+    assert!(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap()).any(|d| d.join("sh").is_file()),
+        "the daemon's PATH has sh"
+    );
+    let mut config = support::config();
+    config.agents.opencode.command = "sh".into();
+    let daemon = started(config).await;
+    let mut c = Client::attach(
+        &daemon.paths.socket,
+        attach_with(creator.path(), &real(&root)),
+    )
+    .await;
+    assert!(matches!(
+        launch(&mut c, AgentKind::OpenCode).await,
+        Err(ActionError::ProgramNotFound { program, .. }) if program == "sh"
+    ));
     daemon.stop().await.unwrap();
 }
 

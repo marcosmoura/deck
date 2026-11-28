@@ -41,9 +41,8 @@ SOFTWARE.
 repository), as is; Hugeicons has no OpenCode logo. Its inner square has 28% opacity in the
 brand file and keeps it in the mask.
 
-Claude and Claude Code are trademarks of Anthropic, PBC. OpenAI and Codex are trademarks of
-OpenAI. OpenCode is a trademark of its owners (Anomaly). The Claude, OpenAI and OpenCode marks
-are used only to identify the program that runs in a panel; deck is not affiliated with, or
+Claude and Claude Code are trademarks of Anthropic, PBC. OpenCode is a trademark of its owners
+(Anomaly). The Claude and OpenCode marks are used only to identify the program that runs in a panel; deck is not affiliated with, or
 endorsed by, any of them.
 
 [opencode]: https://github.com/anomalyco/opencode
@@ -53,7 +52,6 @@ endorsed by, any of them.
 | File               | Hugeicons name                |
 | ------------------ | ----------------------------- |
 | `claude`           | `Claude`                      |
-| `openai`           | `ChatGpt` (OpenAI's mark)     |
 | `terminal`         | `ComputerTerminal01`          |
 | `editor`           | `PencilEdit02`                |
 | `git`              | `GitBranch`                   |
@@ -99,7 +97,7 @@ npm pack @hugeicons/core-free-icons@4.4.0 && tar xzf hugeicons-core-free-icons-4
 cd -
 python3 -I convert.py /tmp/hugeicons/package . 2
 
-for name in claude openai terminal editor git monitor remote build pager repl expanded collapsed spinner waiting idle quiet unseen new resume collapse_sidebar expand_sidebar opencode; do
+for name in claude terminal editor git monitor remote build pager repl expanded collapsed spinner waiting idle quiet unseen new resume collapse_sidebar expand_sidebar opencode; do
   rsvg-convert -w 64 -h 64 --keep-aspect-ratio "$name.svg" -o "/tmp/$name.png"
   python3 -I mask.py "/tmp/$name.png" "$name.mask"
 done
@@ -118,7 +116,7 @@ exactly, so the drawing fills the mask edge to edge:
 import re, sys
 
 ICONS = {
-    "claude": "Claude", "openai": "ChatGpt", "terminal": "ComputerTerminal01", "editor": "PencilEdit02",
+    "claude": "Claude", "terminal": "ComputerTerminal01", "editor": "PencilEdit02",
     "git": "GitBranch", "monitor": "DashboardSpeed02", "remote": "ArrowDataTransferHorizontal",
     "build": "Wrench01", "pager": "BookOpen01", "repl": "CodeSquare", "expanded": "ArrowDown01",
     "collapsed": "ArrowRight01", "spinner": "Loader", "waiting": "AlertCircle",

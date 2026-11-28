@@ -104,14 +104,14 @@ fn a_panel_shows_its_most_urgent_terminal() {
     let mut p = panel(3, "mixed", 4);
     assert_eq!(agent::panel_status(&p), AgentStatus::None);
     for (t, status) in p.terminals.iter_mut().zip([Quiet, Idle, Quiet, Idle]) {
-        t.agent = Some(state(AgentKind::Codex, status));
+        t.agent = Some(state(AgentKind::OpenCode, status));
     }
     assert_eq!(agent::panel_status(&p), Idle);
-    p.terminals[2].agent = Some(state(AgentKind::Codex, Active));
+    p.terminals[2].agent = Some(state(AgentKind::OpenCode, Active));
     assert_eq!(agent::panel_status(&p), Active);
-    p.terminals[1].agent = Some(state(AgentKind::Codex, Working));
+    p.terminals[1].agent = Some(state(AgentKind::OpenCode, Working));
     assert_eq!(agent::panel_status(&p), Working);
-    p.terminals[0].agent = Some(state(AgentKind::Codex, Waiting));
+    p.terminals[0].agent = Some(state(AgentKind::OpenCode, Waiting));
     assert_eq!(agent::panel_status(&p), Waiting);
 }
 
@@ -270,9 +270,9 @@ fn a_panel_shows_a_running_command_before_an_idle_or_quiet_agent() {
     assert_eq!(icon(&p), None);
     p.terminals[1].busy = true;
     assert_eq!(icon(&p), Some(deck_core::icons::Icon::Spinner));
-    p.terminals[0].agent = Some(state(AgentKind::Codex, AgentStatus::Idle));
+    p.terminals[0].agent = Some(state(AgentKind::OpenCode, AgentStatus::Idle));
     assert_eq!(icon(&p), Some(deck_core::icons::Icon::Spinner));
-    p.terminals[0].agent = Some(state(AgentKind::Codex, AgentStatus::Waiting));
+    p.terminals[0].agent = Some(state(AgentKind::OpenCode, AgentStatus::Waiting));
     assert_eq!(icon(&p), Some(deck_core::icons::Icon::Waiting));
 }
 

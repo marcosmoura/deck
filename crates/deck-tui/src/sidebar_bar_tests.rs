@@ -649,7 +649,7 @@ fn with_agent(mut view: SessionView, panel: u64, status: AgentStatus) -> Session
     for p in view.projects.iter_mut().flat_map(|p| &mut p.panels) {
         if p.id == PanelId(panel) {
             p.terminals[0].agent = Some(AgentState {
-                kind: AgentKind::Codex,
+                kind: AgentKind::OpenCode,
                 status,
                 source: AgentSource::Hooks,
                 session_id: None,

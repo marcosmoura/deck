@@ -98,7 +98,6 @@ pub fn mask(icon: Icon) -> Option<&'static [u8; MASK_LEN]> {
     Some(match icon {
         Icon::Kind(kind) => match kind {
             IconKind::Claude => include_bytes!("../assets/icons/claude.mask"),
-            IconKind::Codex => include_bytes!("../assets/icons/openai.mask"),
             IconKind::OpenCode => include_bytes!("../assets/icons/opencode.mask"),
             IconKind::Terminal => include_bytes!("../assets/icons/terminal.mask"),
             IconKind::Editor => include_bytes!("../assets/icons/editor.mask"),

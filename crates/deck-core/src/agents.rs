@@ -1,10 +1,11 @@
-//! Coding agents (Claude Code, Codex, OpenCode) in terminals: the per-terminal state, the
+//! Coding agents (Claude Code, OpenCode) in terminals: the per-terminal state, the
 //! urgency order and the matching of a process's argv to an agent.
 
 use std::path::Path;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::AgentsConfig;
 
@@ -18,18 +19,16 @@ pub use opencode::{OPENCODE_EVENTS, OpenCodeTracker, OpenCodeUpdate, reduce_open
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentKind {
     Claude,
-    Codex,
     OpenCode,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::OpenCode];
+    pub const ALL: [Self; 2] = [Self::Claude, Self::OpenCode];
 
     /// The name used in `config.toml` (`[agents.<name>]`), in `ls --json` and in titles.
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
-            Self::Codex => "codex",
             Self::OpenCode => "opencode",
         }
     }
@@ -129,7 +128,7 @@ pub fn clip_prompt(prompt: &str) -> Option<String> {
     Some(line.chars().take(PROMPT_MAX).collect())
 }
 
-/// What a hook event of Claude Code or Codex tells deck.
+/// What a hook event of Claude Code tells deck.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookUpdate {
     pub status: AgentStatus,
@@ -152,21 +151,11 @@ pub fn hook_events(kind: AgentKind) -> &'static [&'static str] {
             "Stop",
             "SessionEnd",
         ],
-        AgentKind::Codex => &[
-            "SessionStart",
-            "UserPromptSubmit",
-            "PreToolUse",
-            "PostToolUse",
-            "PermissionRequest",
-            "Stop",
-            "Interrupt",
-            "SessionEnd",
-        ],
         AgentKind::OpenCode => &[],
     }
 }
 
-/// Maps a Claude Code or Codex hook event to what it tells deck; `None` for events deck
+/// Maps a Claude Code hook event to what it tells deck; `None` for events deck
 /// ignores. The `session_id` of the payload is always passed on; the `prompt` only for
 /// `UserPromptSubmit`; the `activity` as it is.
 pub fn map_hook_event(
@@ -189,7 +178,6 @@ pub fn map_hook_event(
             Some("idle_prompt") => AgentStatus::Idle,
             _ => return None,
         },
-        (AgentKind::Codex, "Stop" | "Interrupt") => AgentStatus::Idle,
         _ => return None,
     };
     Some(HookUpdate {
@@ -224,7 +212,7 @@ pub const RESUME_EXEC_TAIL: &str = "; exec \"$0\" \"$@\"";
 /// exists and is not an option, the basename of `argv[1]` instead (the script it runs). A
 /// shell that runs deck's resume wrapper (`sh -c '<command>; exec "$0" "$@"' <shell> ...`)
 /// has no job control, so the agent stays in its process group: the program is then the
-/// first word of the command. The extension is removed (`codex.js` is `codex`).
+/// first word of the command. The extension is removed (`opencode.js` is `opencode`).
 pub fn program_name(argv: &[String]) -> Option<String> {
     let first = basename(argv.first()?);
     let first = first.strip_prefix('-').unwrap_or(first);
@@ -258,6 +246,18 @@ pub fn match_argv(argv: &[String], config: &AgentsConfig) -> Option<AgentKind> {
     AgentKind::ALL
         .into_iter()
         .find(|k| config.get(*k).process.contains(&name))
+}
+
+/// Reads an optional agent field of a saved file (`state.json`, the handoff file) leniently:
+/// an agent this build cannot read, such as one of an agent deck no longer supports
+/// (Codex, before DECK-53), is read as no agent instead of failing the whole file. JSON only.
+pub fn lenient_agent<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+{
+    let value = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// What the state file keeps about a terminal's agent so a restart can reopen it.
@@ -384,12 +384,12 @@ mod tests {
     fn agents_are_recognised_by_their_argv() {
         for (items, kind) in [
             (&["claude"][..], AgentKind::Claude),
-            (&["/usr/local/bin/codex"], AgentKind::Codex),
+            (&["/usr/local/bin/opencode"], AgentKind::OpenCode),
             (&["node", "/x/opencode"], AgentKind::OpenCode),
-            (&["node", "/x/codex.js"], AgentKind::Codex),
+            (&["node", "/x/opencode.js"], AgentKind::OpenCode),
             (&["bun", "/x/opencode.ts"], AgentKind::OpenCode),
             (&["/bin/sh", "/tmp/fake/claude"], AgentKind::Claude),
-            (&["bash", "./codex"], AgentKind::Codex),
+            (&["bash", "./opencode"], AgentKind::OpenCode),
             (&["-claude"], AgentKind::Claude),
         ] {
             assert_eq!(matches(items), Some(kind), "{items:?}");
@@ -401,6 +401,7 @@ mod tests {
     #[test]
     fn other_programs_are_not_agents() {
         assert_eq!(matches(&["vim"]), None);
+        assert_eq!(matches(&["codex"]), None);
         assert_eq!(matches(&["node", "/x/server.js"]), None);
         assert_eq!(matches(&["sh"]), None);
         assert_eq!(matches(&["-zsh"]), None);
@@ -417,8 +418,8 @@ mod tests {
             Some(AgentKind::Claude)
         );
         assert_eq!(match_argv(&argv(&["claude"]), &config), None);
-        config.codex.process = vec![];
-        assert_eq!(match_argv(&argv(&["codex"]), &config), None);
+        config.opencode.process = vec![];
+        assert_eq!(match_argv(&argv(&["opencode"]), &config), None);
     }
 
     #[test]
@@ -442,7 +443,7 @@ mod tests {
             (&["/bin/zsh", "-l"][..], "zsh"),
             (&["sh"], "sh"),
             (&["bash", "-c", "x"], "bash"),
-            (&["node", "/x/codex.js"], "codex"),
+            (&["node", "/x/opencode.js"], "opencode"),
             (&["/bin/sh", "/tmp/fake/claude"], "claude"),
         ] {
             assert_eq!(program_name(&argv(items)).as_deref(), Some(want));
@@ -466,12 +467,12 @@ mod tests {
         let abs = argv(&[
             "bash",
             "-c",
-            "/opt/bin/codex.js resume --last; exec \"$0\" \"$@\"",
+            "/opt/bin/opencode.js --continue; exec \"$0\" \"$@\"",
             "zsh",
         ]);
         assert_eq!(
             match_argv(&abs, &AgentsConfig::default()),
-            Some(AgentKind::Codex)
+            Some(AgentKind::OpenCode)
         );
         // Only deck's wrapper is looked through: other `-c` scripts stay the shell.
         assert_eq!(
@@ -507,7 +508,7 @@ mod tests {
         );
     }
 
-    /// Sample payloads written from the hook docs of Claude Code and Codex (22 Nov 2026).
+    /// Sample payloads written from the hook docs of Claude Code (22 Nov 2026).
     fn map(
         kind: AgentKind,
         event: &str,
@@ -526,7 +527,7 @@ mod tests {
 
     #[test]
     fn the_mapping_covers_every_row_of_the_table() {
-        use AgentKind::{Claude, Codex};
+        use AgentKind::Claude;
         use AgentStatus::{Idle, None as Gone, Waiting, Working};
         let rows = [
             (Claude, "SessionStart", Option::None, (Idle, true, false)),
@@ -564,24 +565,6 @@ mod tests {
             ),
             (Claude, "Stop", Option::None, (Idle, true, false)),
             (Claude, "SessionEnd", Option::None, (Gone, true, false)),
-            (Codex, "SessionStart", Option::None, (Idle, true, false)),
-            (
-                Codex,
-                "UserPromptSubmit",
-                Option::None,
-                (Working, true, true),
-            ),
-            (Codex, "PreToolUse", Option::None, (Working, true, false)),
-            (Codex, "PostToolUse", Option::None, (Working, true, false)),
-            (
-                Codex,
-                "PermissionRequest",
-                Option::None,
-                (Waiting, true, false),
-            ),
-            (Codex, "Stop", Option::None, (Idle, true, false)),
-            (Codex, "Interrupt", Option::None, (Idle, true, false)),
-            (Codex, "SessionEnd", Option::None, (Gone, true, false)),
         ];
         for (kind, event, notification, expected) in rows {
             assert_eq!(map(kind, event, notification), Some(expected), "{event}");
@@ -590,13 +573,12 @@ mod tests {
 
     #[test]
     fn other_hook_events_are_ignored() {
-        use AgentKind::{Claude, Codex, OpenCode};
+        use AgentKind::{Claude, OpenCode};
         for (kind, event, notification) in [
             (Claude, "Notification", Some("auth_success")),
             (Claude, "Notification", Some("elicitation_complete")),
             (Claude, "Notification", None),
             (Claude, "Interrupt", None),
-            (Codex, "Notification", Some("idle_prompt")),
             (OpenCode, "Stop", None),
         ] {
             assert_eq!(map(kind, event, notification), None, "{kind:?} {event}");
@@ -626,11 +608,12 @@ mod tests {
 
     #[test]
     fn the_installed_events_all_map_to_something() {
-        for kind in [AgentKind::Claude, AgentKind::Codex] {
-            for event in hook_events(kind) {
-                let notification = Some("permission_prompt");
-                assert!(map(kind, event, notification).is_some(), "{event}");
-            }
+        for event in hook_events(AgentKind::Claude) {
+            let notification = Some("permission_prompt");
+            assert!(
+                map(AgentKind::Claude, event, notification).is_some(),
+                "{event}"
+            );
         }
     }
 
@@ -640,6 +623,7 @@ mod tests {
             assert_eq!(AgentKind::parse(kind.name()), Some(kind));
         }
         assert_eq!(AgentKind::parse("vim"), None);
+        assert_eq!(AgentKind::parse("codex"), None);
     }
 
     fn resume(kind: AgentKind, id: Option<&str>) -> AgentResume {
@@ -681,7 +665,7 @@ mod tests {
     #[test]
     fn templates_are_checked_and_rendered() {
         assert!(check_template("claude --resume {session_id}", true).is_ok());
-        assert!(check_template("  codex   resume\t--last ", false).is_ok());
+        assert!(check_template("  opencode   --continue\t ", false).is_ok());
         assert_eq!(
             render_template("claude  --resume {session_id}", Some("abc")),
             ["claude", "--resume", "abc"]
@@ -721,8 +705,8 @@ mod tests {
             Some(vec!["claude".into(), "--continue".into()])
         );
         assert_eq!(
-            cmd(AgentKind::Codex, Some("-p")),
-            Some(vec!["codex".into(), "resume".into(), "--last".into()])
+            cmd(AgentKind::OpenCode, Some("-p")),
+            Some(vec!["opencode".into(), "--continue".into()])
         );
         assert_eq!(
             cmd(AgentKind::OpenCode, Some("ses_1")),

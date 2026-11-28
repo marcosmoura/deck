@@ -6,7 +6,7 @@
 
 use std::cmp::Reverse;
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deck_core::agent_sessions::{
-    AgentSession, is_claude_session_file, parse_claude, parse_codex, parse_opencode_list, recent,
+    AgentSession, claude_made_by_other_tool, is_claude_session_file, parse_claude,
+    parse_opencode_list, recent,
 };
 use deck_core::agents::{AgentKind, check_template, render_template};
 use deck_core::protocol::{Response, ServerMsg};
@@ -31,8 +32,11 @@ use crate::queue::Queue;
 
 /// The most read from the head of a Claude transcript.
 const CLAUDE_HEAD_MAX: u64 = 256 * 1024;
-/// The most read from one Codex rollout.
-const CODEX_READ_MAX: u64 = 4 * 1024 * 1024;
+/// The prefix of a Claude transcript read first, to skip other tools' transcripts cheaply.
+const CLAUDE_PREFIX: u64 = 16 * 1024;
+/// The most Claude transcripts opened by one listing: most transcripts can be made by other
+/// tools (and are skipped), so the walk reads on until it has enough, but not without end.
+const CLAUDE_FILES_MAX: usize = 500;
 /// The most read from an OpenCode listing's output.
 const OUTPUT_MAX: u64 = 4 * 1024 * 1024;
 /// OpenCode listings that run at the same time.
@@ -40,7 +44,7 @@ pub(super) const OPENCODE_PARALLEL: usize = 2;
 /// How long all the OpenCode listings of a request may take.
 const OPENCODE_TIMEOUT: Duration = Duration::from_secs(8);
 
-const OPENCODE_FAILED: &str = "could not run opencode session list";
+const OPENCODE_FAILED: &str = "could not run opencode api session.list";
 const OPENCODE_TIMED_OUT: &str = "timed out";
 const READ_FAILED: &str = "could not read the sessions";
 
@@ -102,10 +106,6 @@ impl Shared {
             AgentKind::Claude => {
                 let root = agent_root(&env, "CLAUDE_CONFIG_DIR", ".claude", "projects");
                 blocking(move || root.map(|r| claude(&r, limit, &stats)).unwrap_or_default()).await
-            }
-            AgentKind::Codex => {
-                let root = agent_root(&env, "CODEX_HOME", ".codex", "sessions");
-                blocking(move || root.map(|r| codex(&r, limit, &stats)).unwrap_or_default()).await
             }
             AgentKind::OpenCode => {
                 let command = self.config().agents.get(kind).command.clone();
@@ -169,9 +169,19 @@ fn open(path: &Path, stats: &ListingStats) -> Option<fs::File> {
     Some(file)
 }
 
-/// Claude Code: `projects/*/<uuid>.jsonl`, the newest `limit × 2` by modification time, each
-/// read up to 256 KiB.
+/// Claude Code: `projects/*/<uuid>.jsonl`, newest modification first, each read up to
+/// 256 KiB, until `limit` sessions are found or [`CLAUDE_FILES_MAX`] files were opened.
+/// Transcripts other tools made (`parse_claude` drops them) do not count.
 fn claude(root: &Path, limit: usize, stats: &ListingStats) -> Vec<AgentSession> {
+    claude_walk(root, limit, CLAUDE_FILES_MAX, stats)
+}
+
+fn claude_walk(
+    root: &Path,
+    limit: usize,
+    max_files: usize,
+    stats: &ListingStats,
+) -> Vec<AgentSession> {
     let mut found: Vec<(SystemTime, String, PathBuf)> = Vec::new();
     for (_, dir) in names_desc(root, true, |_| true) {
         let Ok(entries) = fs::read_dir(dir) else {
@@ -191,115 +201,43 @@ fn claude(root: &Path, limit: usize, stats: &ListingStats) -> Vec<AgentSession> 
         }
     }
     found.sort_by(|a, b| (Reverse(a.0), &a.1).cmp(&(Reverse(b.0), &b.1)));
-    found.truncate(limit.saturating_mul(2));
-    let sessions = found
-        .into_iter()
-        .filter_map(|(modified, name, path)| {
-            let mut head = Vec::new();
-            let mut file = open(&path, stats)?.take(CLAUDE_HEAD_MAX);
-            let n = file.read_to_end(&mut head).ok()?;
-            stats.bytes_read.fetch_add(n, Ordering::Relaxed);
-            let stem = name.strip_suffix(".jsonl")?;
-            parse_claude(stem, &head, epoch_secs(modified))
-        })
-        .collect();
-    recent(sessions, limit)
-}
-
-fn is_digits(name: &str) -> bool {
-    !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit())
-}
-
-/// Codex: `sessions/YYYY/MM/DD/rollout-*.jsonl`, walked newest name first until `limit × 2`
-/// candidates exist.
-fn codex(root: &Path, limit: usize, stats: &ListingStats) -> Vec<AgentSession> {
-    let want = limit.saturating_mul(2);
-    let mut found: Vec<(String, PathBuf)> = Vec::new();
-    'walk: for (_, year) in names_desc(root, true, is_digits) {
-        for (_, month) in names_desc(&year, true, is_digits) {
-            for (_, day) in names_desc(&month, true, is_digits) {
-                let rollouts = names_desc(&day, false, |n| {
-                    n.starts_with("rollout-") && n.ends_with(".jsonl")
-                });
-                for file in rollouts {
-                    found.push(file);
-                    if found.len() >= want {
-                        break 'walk;
-                    }
-                }
-            }
+    let mut sessions = Vec::new();
+    for (modified, name, path) in found.into_iter().take(max_files) {
+        if sessions.len() >= limit {
+            break;
         }
-    }
-    let sessions = found
-        .into_iter()
-        .filter_map(|(name, path)| {
-            let modified = fs::metadata(&path).ok()?.modified().ok()?;
-            let head = codex_head(&name, &path, stats)?;
-            parse_codex(&name, &head, epoch_secs(modified))
-        })
-        .collect();
-    recent(sessions, limit)
-}
-
-/// What `parse_codex` needs of a rollout, read line by line: the first line and the first
-/// `user_message` it makes a title of, whatever comes between them left out. At most 4 MiB
-/// are read, and a rollout without a title in them (or whose first line is not a usable
-/// `session_meta`) has none.
-fn codex_head(name: &str, path: &Path, stats: &ListingStats) -> Option<Vec<u8>> {
-    // A title line that always works, to check the first line once.
-    const PROBE: &[u8] =
-        b"{\"type\":\"event_msg\",\"payload\":{\"type\":\"user_message\",\"message\":\"x\"}}\n";
-    let mut reader = BufReader::new(open(path, stats)?.take(CODEX_READ_MAX));
-    let mut head: Vec<u8> = Vec::new();
-    let n = reader.read_until(b'\n', &mut head).ok()?;
-    stats.bytes_read.fetch_add(n, Ordering::Relaxed);
-    if !head.ends_with(b"\n") {
-        head.push(b'\n');
-    }
-    let first_len = head.len();
-    head.extend_from_slice(PROBE);
-    parse_codex(name, &head, 0)?;
-    // Each `user_message` is tried alone after the first line.
-    let mut line: Vec<u8> = Vec::new();
-    loop {
-        line.clear();
-        let n = reader.read_until(b'\n', &mut line).ok()?;
-        if n == 0 {
-            return None;
-        }
+        let Some(file) = open(&path, stats) else {
+            continue;
+        };
+        let mut file = file.take(CLAUDE_HEAD_MAX);
+        // A short prefix first: another tool's transcript usually names itself there.
+        let mut head = Vec::new();
+        let Ok(n) = (&mut file).take(CLAUDE_PREFIX).read_to_end(&mut head) else {
+            continue;
+        };
         stats.bytes_read.fetch_add(n, Ordering::Relaxed);
-        if is_user_message(&line) {
-            head.truncate(first_len);
-            head.extend_from_slice(&line);
-            if parse_codex(name, &head, 0).is_some() {
-                return Some(head);
-            }
+        if claude_made_by_other_tool(&head) {
+            continue;
         }
+        let Ok(n) = file.read_to_end(&mut head) else {
+            continue;
+        };
+        stats.bytes_read.fetch_add(n, Ordering::Relaxed);
+        let Some(stem) = name.strip_suffix(".jsonl") else {
+            continue;
+        };
+        sessions.extend(parse_claude(stem, &head, epoch_secs(modified)));
     }
+    recent(sessions, limit)
 }
 
-/// Whether a line is an `event_msg` with a `user_message` payload.
-fn is_user_message(line: &[u8]) -> bool {
-    const NEEDLE: &[u8] = b"user_message";
-    if !line.windows(NEEDLE.len()).any(|w| w == NEEDLE) {
-        return false;
-    }
-    serde_json::from_slice::<Value>(line).is_ok_and(|v| {
-        v.get("type").and_then(Value::as_str) == Some("event_msg")
-            && v.get("payload")
-                .and_then(|p| p.get("type"))
-                .and_then(Value::as_str)
-                == Some("user_message")
-    })
-}
-
-/// OpenCode: one `opencode session list`, run in the home directory and never in a space
+/// OpenCode: one `opencode api session.list`, run in the home directory and never in a space
 /// root, inside 8 s. OpenCode loads the configuration of its working directory and of every
 /// directory above it, runs the plugins it finds there and starts their MCP servers, so a
-/// listing in a repository would run that repository's code (security review, Q-4). It lists
-/// the sessions of its working directory's project only: sessions of repositories are not
-/// listed. A session without an absolute `HOME` lists nothing: a relative one would name a
-/// directory under the daemon's own.
+/// listing in a repository would run that repository's code (security review, Q-4). The API
+/// call lists the root sessions of every project, wherever it runs (`opencode session list`
+/// would list only those of its working directory's project). A session without an absolute
+/// `HOME` lists nothing: a relative one would name a directory under the daemon's own.
 async fn opencode(
     program: Option<String>,
     env: Env,
@@ -351,16 +289,16 @@ impl Drop for Running<'_> {
     }
 }
 
-/// The listing command: `program session list` in `dir`, with the session's environment.
+/// The listing command: `program api session.list --param parentID=null --param limit=<limit>`
+/// in `dir`, with the session's environment.
 /// `PWD` and `OLDPWD` of that environment name the directory the session was created in and
 /// the one before it, usually a space root, and a program can take `PWD` for its working
 /// directory: the child gets `dir` as its `PWD` and no `OLDPWD`.
 fn opencode_command(program: &str, env: &Env, dir: &Path, limit: usize) -> Command {
     let mut command = Command::new(program);
     command
-        .args(["session", "list", "--max-count"])
-        .arg(limit.to_string())
-        .args(["--format", "json"])
+        .args(["api", "session.list", "--param", "parentID=null", "--param"])
+        .arg(format!("limit={limit}"))
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
         .env("PWD", dir)
@@ -375,7 +313,8 @@ fn opencode_command(program: &str, env: &Env, dir: &Path, limit: usize) -> Comma
 
 /// How one listing ended.
 enum Run {
-    /// The output of the command when it exited well and printed a JSON array.
+    /// The output of the command when it exited well and printed a JSON object with a `data`
+    /// array.
     Done(Option<Vec<u8>>),
     /// The deadline came first; a child that was started is killed and reaped by [`Reaped`].
     TimedOut,
@@ -450,8 +389,9 @@ async fn run_opencode(
     // Waited for: nothing is left to reap.
     reaped.0 = None;
     let success = status.is_some_and(|s| s.success());
-    let is_array = serde_json::from_slice::<Value>(&output).is_ok_and(|v| v.is_array());
-    Run::Done((complete && success && is_array).then_some(output))
+    let is_list = serde_json::from_slice::<Value>(&output)
+        .is_ok_and(|v| v.get("data").is_some_and(Value::is_array));
+    Run::Done((complete && success && is_list).then_some(output))
 }
 
 #[cfg(test)]
@@ -459,6 +399,71 @@ mod tests {
     use std::ffi::OsStr;
 
     use super::*;
+
+    #[test]
+    fn the_opencode_command_lists_root_sessions_through_the_api() {
+        let command = opencode_command("opencode", &Vec::new(), Path::new("/home/u"), 50);
+        let args: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "api",
+                "session.list",
+                "--param",
+                "parentID=null",
+                "--param",
+                "limit=50"
+            ]
+        );
+    }
+
+    fn transcript(dir: &Path, n: u32, entrypoint: &str, age: u64) {
+        let path = dir.join(format!("0a1b2c3d-1111-4222-8333-{n:012}.jsonl"));
+        let line = format!(
+            r#"{{"type":"user","cwd":"/w","entrypoint":"{entrypoint}","message":{{"content":"prompt {n}"}}}}"#
+        );
+        fs::write(&path, line).unwrap();
+        let time = SystemTime::now() - Duration::from_secs(age);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    /// Transcripts other tools made are skipped and the walk reads on, newest first, until it
+    /// has `limit` sessions, opening no more than its cap.
+    #[test]
+    fn the_claude_walk_reads_past_other_tools_transcripts_up_to_its_cap() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("-w");
+        fs::create_dir(&project).unwrap();
+        // Newest first: 1 to 6 by `opencode`/`sdk-ts`, then 7 to 10 by the user.
+        for n in 1..=10 {
+            let entrypoint = match n {
+                1..=3 => "opencode",
+                4..=6 => "sdk-ts",
+                _ => "cli",
+            };
+            transcript(&project, n, entrypoint, u64::from(n) * 60);
+        }
+        let titles = |limit, max| {
+            let stats = ListingStats::default();
+            let found = claude_walk(root.path(), limit, max, &stats);
+            let titles: Vec<_> = found.into_iter().map(|s| s.title).collect();
+            (titles, stats.files_opened.load(Ordering::Relaxed))
+        };
+        assert_eq!(
+            titles(2, 500),
+            (vec!["prompt 7".to_string(), "prompt 8".to_string()], 8)
+        );
+        assert_eq!(titles(10, 500).0.len(), 4);
+        assert_eq!(titles(10, 500).1, 10);
+        // The cap stops the walk, found or not.
+        assert_eq!(titles(2, 7), (vec!["prompt 7".to_string()], 7));
+        assert_eq!(titles(2, 5), (Vec::new(), 5));
+    }
 
     /// Security review, Q-4: a shell resets `PWD` to its real directory when it starts, so a
     /// fake `opencode` script cannot show what it was given. The command itself is read.

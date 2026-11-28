@@ -52,7 +52,7 @@ deck ships its own icons and no key changes them. Every icon (the program icons,
 
 The keys that used to change the icons are gone: `[theme] icons`, `[theme] icon_images`, `[theme.glyphs]`, `[theme.icon_glyphs]` and `[theme.icon_colors]`. A config that still has one loads, each gives one warning, `theme.icons was removed: deck ships its own icons` (with the key's own name), and nothing else changes.
 
-`[agents.<kind>] process` lists the program names deck takes for an agent (`claude`, `codex`, `opencode`); `[agents.<kind>] command` is what a new panel for that agent runs (default `claude`, `codex`, `opencode`; see [starting an agent](agents.md#starting-an-agent-in-a-new-panel)); `[agents.<kind>] resume` and `resume_latest` are the commands that reopen its conversation after a restart, and `resume_agents` (default `true`) turns that off; see [agents](agents.md#resume).
+`[agents.<kind>] process` lists the program names deck takes for an agent (`claude`, `opencode`); `[agents.<kind>] command` is what a new panel for that agent runs (default `claude`, `opencode`; see [starting an agent](agents.md#starting-an-agent-in-a-new-panel)); `[agents.<kind>] resume` and `resume_latest` are the commands that reopen its conversation after a restart, and `resume_agents` (default `true`) turns that off; see [agents](agents.md#resume).
 
 ## The reference
 

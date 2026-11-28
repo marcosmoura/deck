@@ -2,14 +2,14 @@
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::agents::{AgentKind, AgentState};
+use crate::agents::AgentState;
 use crate::model::{NameSource, Panel, PanelId, PanelView, Session, Terminal, TerminalView};
 
 /// The longest name, in display cells.
 pub const NAME_MAX_CELLS: usize = 32;
 
 /// The names agents give themselves when they have nothing better to say.
-const PRODUCT_NAMES: [&str; 4] = ["claude", "claude code", "codex", "opencode"];
+const PRODUCT_NAMES: [&str; 3] = ["claude", "claude code", "opencode"];
 
 /// What the name of a panel is chosen from: its source terminal.
 #[derive(Debug, Clone, Copy)]
@@ -71,18 +71,6 @@ fn strip_agent_prefix(title: &str) -> &str {
     title.strip_prefix("OC |").map_or(title, str::trim_start)
 }
 
-/// An agent's title without what the agent adds after its session's name: Codex titles a
-/// terminal `<session> | <folder>`. Only for that agent, so a `|` in another program's
-/// title stays.
-pub fn strip_agent_suffix(kind: Option<AgentKind>, title: &str) -> &str {
-    match kind {
-        Some(AgentKind::Codex) => title
-            .rsplit_once(" | ")
-            .map_or(title, |(name, _)| name.trim_end()),
-        _ => title,
-    }
-}
-
 /// Recomputes the name of a panel whose name follows what runs in it (`Default` or
 /// `Auto`); true when the name changed.
 pub fn refresh_panel(session: &mut Session, id: PanelId) -> bool {
@@ -131,7 +119,7 @@ fn named(input: &NameInput, max: usize) -> Option<String> {
         None => input
             .title
             .map(|t| {
-                // Only glyphs go, not `~` or `/`: a shell in `~/codex` keeps its path.
+                // Only glyphs go, not `~` or `/`: a shell in `~/claude` keeps its path.
                 let core = t
                     .trim_start_matches(|c: char| {
                         !c.is_alphanumeric() && (c.is_whitespace() || !c.is_ascii())
@@ -152,10 +140,7 @@ fn agent_name(agent: &AgentState, input: &NameInput, max: usize) -> Option<Strin
     let finish = |text: &str| finish(text, max);
     let from_title = input.title.and_then(|t| {
         let clean: String = t.chars().filter(|c| !c.is_control()).collect();
-        let stripped = strip_agent_suffix(
-            Some(agent.kind),
-            strip_agent_prefix(clean.trim_start_matches(|c: char| !c.is_alphanumeric())),
-        );
+        let stripped = strip_agent_prefix(clean.trim_start_matches(|c: char| !c.is_alphanumeric()));
         let lower = stripped.trim().to_lowercase();
         let bare = lower.is_empty()
             || lower == input.program.to_lowercase()
@@ -238,23 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn a_codex_title_loses_its_folder() {
-        let mut a = agent(Some("Review the API"));
-        a.kind = AgentKind::Codex;
-        assert_eq!(
-            name(Some(&a), Some("Ping | deck"), "codex").as_deref(),
-            Some("Ping")
-        );
-        // Only the last part goes; a bare folder falls back to the prompt.
-        assert_eq!(
-            name(Some(&a), Some("A | B | deck"), "codex").as_deref(),
-            Some("A | B")
-        );
-        assert_eq!(
-            name(Some(&a), Some("codex | deck"), "codex").as_deref(),
-            Some("Review the API")
-        );
-        // Another agent keeps its pipe.
+    fn an_agent_title_keeps_its_pipe() {
         let claude = agent(None);
         assert_eq!(
             name(Some(&claude), Some("Ping | deck"), "claude").as_deref(),
@@ -280,7 +249,14 @@ mod tests {
     #[test]
     fn a_product_name_falls_back_to_the_first_prompt() {
         let a = agent(Some("Review the API"));
-        for title in ["claude", "Claude Code", "⠹ codex", "✳ OpenCode", "", "✳ "] {
+        for title in [
+            "claude",
+            "Claude Code",
+            "⠹ opencode",
+            "✳ OpenCode",
+            "",
+            "✳ ",
+        ] {
             assert_eq!(
                 name(Some(&a), Some(title), "claude").as_deref(),
                 Some("Review the API"),
@@ -292,7 +268,7 @@ mod tests {
             Some("Review the API")
         );
         let none = agent(None);
-        for title in ["claude", "Claude Code", "⠹ codex"] {
+        for title in ["claude", "Claude Code", "⠹ opencode"] {
             assert_eq!(name(Some(&none), Some(title), "claude"), None, "{title:?}");
         }
         assert_eq!(name(Some(&none), None, "claude"), None);
@@ -332,13 +308,13 @@ mod tests {
             Some("Claude Code")
         );
         assert_eq!(
-            name(None, Some("⠹ codex"), "codex").as_deref(),
-            Some("codex")
+            name(None, Some("⠹ opencode"), "opencode").as_deref(),
+            Some("opencode")
         );
         // Other titles keep their leading characters, and a path stays a path.
         assert_eq!(
-            name(None, Some("~/codex"), "zsh").as_deref(),
-            Some("~/codex")
+            name(None, Some("~/opencode"), "zsh").as_deref(),
+            Some("~/opencode")
         );
         assert_eq!(
             name(None, Some("/srv/claude"), "zsh").as_deref(),

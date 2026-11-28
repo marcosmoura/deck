@@ -9,9 +9,8 @@ Every task has an ID, a status and the tasks it depends on. A task is either a *
 Every open task, in the order the user set on 22 Nov 2026. "The next task" is picked from here ([Picking the next task](#picking-the-next-task)). The list order is the priority; adding or removing an item needs no renumbering.
 
 5. DECK-54 Agents working while background work runs
-6. DECK-53 Drop Codex, fix the restore listings
-7. DECK-41 Flaky test of the output pause during an upgrade
-8. DECK-49 Hardening for daily use
+6. DECK-41 Flaky test of the output pause during an upgrade
+7. DECK-49 Hardening for daily use
 
 ### Not ordered yet
 
@@ -70,7 +69,7 @@ Open tasks the user has not placed in the queue:
 | DECK-50 | Agent activity in the sidebar                    | done       | —                                                             | [agent-activity](specs/2026-11-26-agent-activity/00-overview.md)             |
 | DECK-51 | Notifications that open their panel              | done       | —                                                             | —                                                                            |
 | DECK-52 | Notification clicks that reach the terminal      | done       | —                                                             | —                                                                            |
-| DECK-53 | Drop Codex, fix the restore listings             | todo       | —                                                             | —                                                                            |
+| DECK-53 | Drop Codex, fix the restore listings             | done       | —                                                             | —                                                                            |
 | DECK-54 | Agents working while background work runs        | todo       | —                                                             | —                                                                            |
 
 ### Withdrawn

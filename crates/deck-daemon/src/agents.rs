@@ -291,19 +291,19 @@ mod tests {
         assert!(detect(
             &mut agent,
             &mut rt,
-            Some(AgentKind::Codex),
+            Some(AgentKind::OpenCode),
             secs(10),
             secs(11)
         ));
         let state = agent.clone().unwrap();
-        assert_eq!(state.kind, AgentKind::Codex);
+        assert_eq!(state.kind, AgentKind::OpenCode);
         assert_eq!(state.source, AgentSource::Process);
         assert_eq!(state.status, AgentStatus::Active);
         // Still printing: nothing changes.
         assert!(!detect(
             &mut agent,
             &mut rt,
-            Some(AgentKind::Codex),
+            Some(AgentKind::OpenCode),
             secs(12),
             secs(13)
         ));
@@ -311,7 +311,7 @@ mod tests {
         assert!(detect(
             &mut agent,
             &mut rt,
-            Some(AgentKind::Codex),
+            Some(AgentKind::OpenCode),
             secs(12),
             secs(14)
         ));
@@ -336,11 +336,11 @@ mod tests {
         assert!(detect(
             &mut agent,
             &mut rt,
-            Some(AgentKind::Codex),
+            Some(AgentKind::OpenCode),
             secs(0),
             secs(0)
         ));
-        assert_eq!(agent.unwrap().kind, AgentKind::Codex);
+        assert_eq!(agent.unwrap().kind, AgentKind::OpenCode);
     }
 
     #[test]
@@ -745,10 +745,10 @@ mod tests {
             &event(Some(AgentStatus::Idle)),
             secs(10),
         );
-        let codex = Some(AgentKind::Codex);
-        assert!(!detect(&mut agent, &mut rt, codex, secs(0), secs(11)));
-        assert!(!detect(&mut agent, &mut rt, codex, secs(0), secs(13)));
-        assert!(detect(&mut agent, &mut rt, codex, secs(0), secs(14)));
+        let other = Some(AgentKind::OpenCode);
+        assert!(!detect(&mut agent, &mut rt, other, secs(0), secs(11)));
+        assert!(!detect(&mut agent, &mut rt, other, secs(0), secs(13)));
+        assert!(detect(&mut agent, &mut rt, other, secs(0), secs(14)));
         assert_eq!(agent, None);
     }
 

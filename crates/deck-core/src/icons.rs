@@ -7,7 +7,6 @@ use crate::agents::AgentKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IconKind {
     Claude,
-    Codex,
     OpenCode,
     Terminal,
     Editor,
@@ -20,9 +19,8 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::Claude,
-        Self::Codex,
         Self::OpenCode,
         Self::Terminal,
         Self::Editor,
@@ -38,7 +36,6 @@ impl IconKind {
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
-            Self::Codex => "codex",
             Self::OpenCode => "opencode",
             Self::Terminal => "terminal",
             Self::Editor => "editor",
@@ -97,9 +94,8 @@ const NERD_SPINNER: [&str; 6] = [
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 22] = [
         Self::Kind(IconKind::Claude),
-        Self::Kind(IconKind::Codex),
         Self::Kind(IconKind::OpenCode),
         Self::Kind(IconKind::Terminal),
         Self::Kind(IconKind::Editor),
@@ -135,7 +131,6 @@ pub fn unicode(icon: Icon, frame: usize) -> &'static str {
     match icon {
         Icon::Kind(kind) => match kind {
             IconKind::Claude => "✻",
-            IconKind::Codex => "◎",
             IconKind::OpenCode => "◇",
             IconKind::Terminal => "❯",
             IconKind::Editor => "✎",
@@ -171,7 +166,6 @@ pub fn nerd(icon: Icon, frame: usize) -> &'static str {
     match icon {
         Icon::Kind(kind) => match kind {
             IconKind::Claude => "\u{ec82}",   // nf-cod-claude
-            IconKind::Codex => "\u{ec81}",    // nf-cod-openai
             IconKind::OpenCode => "▣",        // no Nerd Font glyph
             IconKind::Terminal => "\u{f120}", // nf-fa-terminal
             IconKind::Editor => "\u{f040}",   // nf-fa-pencil
@@ -243,7 +237,6 @@ pub fn icon_for(agent: Option<AgentKind>, program: Option<&str>) -> IconKind {
     if let Some(agent) = agent {
         return match agent {
             AgentKind::Claude => IconKind::Claude,
-            AgentKind::Codex => IconKind::Codex,
             AgentKind::OpenCode => IconKind::OpenCode,
         };
     }
@@ -275,10 +268,6 @@ mod tests {
     #[test]
     fn each_agent_has_its_own_icon() {
         assert_eq!(icon_for(Some(AgentKind::Claude), None), IconKind::Claude);
-        assert_eq!(
-            icon_for(Some(AgentKind::Codex), Some("sh")),
-            IconKind::Codex
-        );
         assert_eq!(
             icon_for(Some(AgentKind::OpenCode), Some("")),
             IconKind::OpenCode

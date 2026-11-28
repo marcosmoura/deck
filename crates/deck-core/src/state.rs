@@ -109,8 +109,9 @@ pub struct TerminalState {
     /// restored.
     #[serde(default)]
     pub exited: Option<i32>,
-    /// The agent that was in the foreground, to resume after a restart.
-    #[serde(default)]
+    /// The agent that was in the foreground, to resume after a restart. One of an agent this
+    /// build does not know (Codex) is dropped.
+    #[serde(default, deserialize_with = "crate::agents::lenient_agent")]
     pub agent: Option<AgentResume>,
 }
 
@@ -667,5 +668,19 @@ mod tests {
         let old = r#"{"id":1,"program":null,"args":[],"env":[],"cwd":null}"#;
         let parsed: TerminalState = serde_json::from_str(old).unwrap();
         assert_eq!(parsed.agent, None);
+    }
+
+    #[test]
+    fn a_saved_codex_agent_is_dropped_and_the_terminal_loads() {
+        let old = r#"{"id":1,"program":null,"args":[],"env":[],"cwd":"/w",
+            "agent":{"kind":"Codex","session_id":"abc"}}"#;
+        let parsed: TerminalState = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.agent, None);
+        assert_eq!(parsed.cwd, Some(PathBuf::from("/w")));
+        let null = r#"{"id":1,"program":null,"args":[],"env":[],"cwd":null,"agent":null}"#;
+        assert_eq!(
+            serde_json::from_str::<TerminalState>(null).unwrap().agent,
+            None
+        );
     }
 }

@@ -82,8 +82,8 @@ mod tests {
     #[test]
     fn a_cmdline_splits_at_nuls() {
         assert_eq!(
-            split_cmdline(b"node\0/x/codex.js\0"),
-            ["node", "/x/codex.js"]
+            split_cmdline(b"node\0/x/opencode.js\0"),
+            ["node", "/x/opencode.js"]
         );
         assert_eq!(split_cmdline(b"claude\0"), ["claude"]);
         assert!(split_cmdline(b"").is_empty());

@@ -1,4 +1,4 @@
-//! The Restore dialog: three columns of recent agent sessions (Claude Code, OpenCode, Codex),
+//! The Restore dialog: two columns of recent agent sessions (Claude Code, OpenCode),
 //! a filter across all of them, and the resume of the chosen one in a new panel. It opens
 //! from the sidebar's `Resume` chip, `prefix R` and `R` in sidebar focus.
 
@@ -25,7 +25,9 @@ use crate::modal::Editor;
 use crate::sidebar::{ICON_CELLS, icon_slot};
 
 /// The columns, left to right.
-pub const COLUMNS: [AgentKind; 3] = [AgentKind::Claude, AgentKind::OpenCode, AgentKind::Codex];
+pub const COLUMNS: [AgentKind; N] = [AgentKind::Claude, AgentKind::OpenCode];
+/// How many columns there are.
+const N: usize = 2;
 /// Sessions asked for per agent.
 const LIMIT: u16 = 50;
 /// Under this many window columns the dialog shows one column at a time.
@@ -72,7 +74,7 @@ impl Column {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restore {
     pub filter: Editor,
-    pub cols: [Column; 3],
+    pub cols: [Column; N],
     /// The column that has the selection.
     pub active: usize,
     /// The user moved the selection: it no longer follows the first non-empty column.
@@ -90,7 +92,7 @@ impl Restore {
             .map_or(0, |d| d.as_secs());
         Self {
             filter: Editor::default(),
-            cols: [Column::new(), Column::new(), Column::new()],
+            cols: std::array::from_fn(|_| Column::new()),
             active: 0,
             moved: false,
             hover: None,
@@ -122,8 +124,12 @@ impl Restore {
 
     /// Puts the selection on a row that exists: the first non-empty column's first row until
     /// the user moves it, the nearest column with rows after that.
+    fn lens(&self) -> [usize; N] {
+        std::array::from_fn(|i| self.len(i))
+    }
+
     fn settle(&mut self) {
-        let lens = [self.len(0), self.len(1), self.len(2)];
+        let lens = self.lens();
         if !self.moved {
             if let Some(i) = lens.iter().position(|&l| l > 0) {
                 self.active = i;
@@ -141,9 +147,9 @@ impl Restore {
     /// After the filter changed: leaves an active column that lost its rows for the nearest
     /// one that has some. Moving to an empty column on purpose (`Tab`) is not undone.
     fn relocate(&mut self) {
-        let lens = [self.len(0), self.len(1), self.len(2)];
+        let lens = self.lens();
         if self.moved && lens.get(self.active).copied().unwrap_or(0) == 0 {
-            let near = (0..3usize)
+            let near = (0..N)
                 .filter(|&i| lens.get(i).copied().unwrap_or(0) > 0)
                 .min_by_key(|&i| (i.abs_diff(self.active), i));
             if let Some(i) = near {
@@ -157,14 +163,14 @@ impl Restore {
     /// rows are skipped while any column has rows. `wrap` goes around the ends.
     fn step(&mut self, delta: isize, wrap: bool, skip_empty: bool) {
         self.moved = true;
-        let lens = [self.len(0), self.len(1), self.len(2)];
+        let lens = self.lens();
         let any = lens.iter().any(|&l| l > 0);
         let mut at = self.active;
-        for _ in 0..3 {
-            let next = at.checked_add_signed(delta).filter(|&n| n < 3);
+        for _ in 0..N {
+            let next = at.checked_add_signed(delta).filter(|&n| n < N);
             at = match (next, wrap) {
                 (Some(n), _) => n,
-                (None, true) if delta < 0 => 2,
+                (None, true) if delta < 0 => N - 1,
                 (None, true) => 0,
                 (None, false) => return,
             };
@@ -247,11 +253,14 @@ impl Geometry {
         if self.narrow {
             return (self.x, self.w);
         }
-        let each = self.w.saturating_sub(2) / 3;
-        let i16 = u16::try_from(i).unwrap_or(2);
+        // `N` is a small constant: these conversions cannot fail.
+        let n = u16::try_from(N).unwrap_or(1);
+        let last = n - 1;
+        let each = self.w.saturating_sub(last) / n;
+        let i16 = u16::try_from(i).unwrap_or(last).min(last);
         let x = self.x + i16 * (each + 1);
-        let w = if i >= 2 {
-            self.w.saturating_sub(2 * (each + 1))
+        let w = if i16 == last {
+            self.w.saturating_sub(last * (each + 1))
         } else {
             each
         };
@@ -265,16 +274,16 @@ impl Geometry {
             return (x, w);
         }
         let lead = u16::from(i > 0);
-        let trail = u16::from(i < 2);
+        let trail = u16::from(i + 1 < N);
         (x + lead, w.saturating_sub(lead + trail))
     }
 
-    /// The columns on screen: all three, or the active one alone.
+    /// The columns on screen: all of them, or the active one alone.
     pub(crate) fn shown(&self, active: usize) -> Vec<usize> {
         if self.narrow {
             vec![active]
         } else {
-            vec![0, 1, 2]
+            (0..N).collect()
         }
     }
 }
@@ -384,7 +393,7 @@ impl App {
 
     /// Scrolls the columns so every selection is in sight, after a change of rows or size.
     pub(crate) fn restore_fit(&mut self) {
-        self.restore_fit_cols(&[0, 1, 2]);
+        self.restore_fit_cols(&std::array::from_fn::<usize, N, _>(|i| i));
     }
 
     /// Scrolls only `cols` to their selections; the others keep where the wheel left them.
@@ -626,7 +635,6 @@ fn label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
         AgentKind::OpenCode => "OpenCode",
-        AgentKind::Codex => "Codex",
     }
 }
 
@@ -676,7 +684,6 @@ pub(crate) fn heading_style(theme: &Theme, accent: bool) -> Style {
 pub(crate) fn agent_icon_kind(kind: AgentKind) -> IconKind {
     match kind {
         AgentKind::Claude => IconKind::Claude,
-        AgentKind::Codex => IconKind::Codex,
         AgentKind::OpenCode => IconKind::OpenCode,
     }
 }

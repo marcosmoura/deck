@@ -1,7 +1,7 @@
 # AGENTS.md
 
 **deck** is a terminal multiplexer written in Rust, with a rich terminal UI and
-first-class support for coding agents (Claude Code, Codex, OpenCode). A
+first-class support for coding agents (Claude Code, OpenCode). A
 background daemon keeps **sessions** alive; a session holds **projects** (shown
 in the sidebar), a project holds **panels**, and a panel shows one or more
 **terminals** in an automatic grid. The product is specified in

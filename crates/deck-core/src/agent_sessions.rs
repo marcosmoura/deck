@@ -111,18 +111,51 @@ fn claude_user_text(line: &Value) -> Option<&str> {
     }
 }
 
+/// Whether a Claude Code `entrypoint` names one of its own front ends: `cli`, or `claude-*`
+/// (its IDE and desktop apps). `opencode`, `sdk-ts`, `sdk-cli` and the like are other tools
+/// using Claude as their model.
+fn is_claude_front_end(entrypoint: &str) -> bool {
+    entrypoint == "cli" || entrypoint.starts_with("claude-")
+}
+
+/// Whether the first `"entrypoint":"…"` in `bytes` names another tool, read without parsing
+/// JSON so a short prefix of a transcript is enough to skip it. `false` when there is none.
+pub fn claude_made_by_other_tool(bytes: &[u8]) -> bool {
+    const KEY: &[u8] = b"\"entrypoint\":\"";
+    let Some(at) = bytes.windows(KEY.len()).position(|w| w == KEY) else {
+        return false;
+    };
+    let rest = bytes.get(at + KEY.len()..).unwrap_or_default();
+    let Some(value) = rest
+        .split(|b| *b == b'"')
+        .next()
+        .filter(|_| rest.contains(&b'"'))
+    else {
+        return false;
+    };
+    std::str::from_utf8(value).is_ok_and(|e| !is_claude_front_end(e))
+}
+
 /// Parse the head of a Claude Code transcript. `file_stem` is the session id.
+///
+/// Only sessions the user started in Claude Code itself are kept: a transcript whose first
+/// `entrypoint` is not one of its front ends (`cli`, `claude-*`) is `None`. A transcript
+/// that records no entrypoint is kept.
 pub fn parse_claude(file_stem: &str, head: &[u8], mtime: u64) -> Option<AgentSession> {
     if !is_uuid(file_stem) || !valid_session_id(file_stem) {
         return None;
     }
     let mut cwd: Option<&str> = None;
+    let mut entrypoint: Option<&str> = None;
     let mut summary: Option<String> = None;
     let mut prompt: Option<String> = None;
     let lines: Vec<Value> = json_lines(head).collect();
     for line in &lines {
         if cwd.is_none() {
             cwd = str_field(line, "cwd").filter(|c| !c.is_empty());
+        }
+        if entrypoint.is_none() {
+            entrypoint = str_field(line, "entrypoint");
         }
         if flag(line, "isSidechain") || flag(line, "isMeta") {
             continue;
@@ -150,6 +183,9 @@ pub fn parse_claude(file_stem: &str, head: &[u8], mtime: u64) -> Option<AgentSes
             _ => {}
         }
     }
+    if entrypoint.is_some_and(|e| !is_claude_front_end(e)) {
+        return None;
+    }
     Some(AgentSession {
         kind: AgentKind::Claude,
         id: file_stem.to_string(),
@@ -157,62 +193,6 @@ pub fn parse_claude(file_stem: &str, head: &[u8], mtime: u64) -> Option<AgentSes
         cwd: PathBuf::from(cwd?),
         updated: mtime,
     })
-}
-
-/// The trailing UUID of `rollout-<timestamp>-<id>.jsonl`.
-fn codex_id_from_name(file_name: &str) -> Option<&str> {
-    let stem = file_name.strip_suffix(".jsonl")?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    is_uuid(id).then_some(id)
-}
-
-/// Parse the head of a Codex rollout file.
-pub fn parse_codex(file_name: &str, head: &[u8], mtime: u64) -> Option<AgentSession> {
-    let mut lines = json_lines_strict(head);
-    let meta = lines.next()?;
-    if str_field(&meta, "type") != Some("session_meta") {
-        return None;
-    }
-    let payload = meta.get("payload")?;
-    let id = str_field(payload, "id")
-        .filter(|id| !id.is_empty())
-        .or_else(|| codex_id_from_name(file_name))?;
-    if !valid_session_id(id) {
-        return None;
-    }
-    let cwd = str_field(payload, "cwd").filter(|c| !c.is_empty())?;
-    let title = lines
-        .filter(|l| str_field(l, "type") == Some("event_msg"))
-        .filter_map(|l| {
-            let p = l.get("payload")?;
-            (str_field(p, "type") == Some("user_message"))
-                .then(|| str_field(p, "message").map(first_line_title))
-                .flatten()
-        })
-        .find(|t| !t.is_empty())?;
-    Some(AgentSession {
-        kind: AgentKind::Codex,
-        id: id.to_string(),
-        title,
-        cwd: PathBuf::from(cwd),
-        updated: mtime,
-    })
-}
-
-/// Like [`json_lines`], but the first line must itself be an object, so a rollout whose first
-/// line is garbage yields nothing instead of starting at a later line.
-fn json_lines_strict(head: &[u8]) -> impl Iterator<Item = Value> + '_ {
-    let mut raw = head.split(|b| *b == b'\n');
-    let first = raw
-        .next()
-        .and_then(|l| serde_json::from_slice::<Value>(l).ok())
-        .filter(Value::is_object);
-    let ok = first.is_some();
-    first.into_iter().chain(
-        raw.filter(move |_| ok)
-            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-            .filter(Value::is_object),
-    )
 }
 
 /// Epoch seconds from a number in seconds or milliseconds (above 10¹¹ is milliseconds).
@@ -223,16 +203,25 @@ fn epoch_seconds(v: &Value) -> Option<u64> {
     Some(if n > 100_000_000_000 { n / 1000 } else { n })
 }
 
-/// Parse the array printed by `opencode session list --format json`.
+/// Parse what `opencode api session.list` prints: an object whose `data` array holds the
+/// sessions (`id`, `title`, `location.directory`, `time.updated` and `time.created` in
+/// milliseconds). A subagent's session (one with a `parentID`) is skipped.
 pub fn parse_opencode_list(json: &[u8]) -> Vec<AgentSession> {
-    let Ok(Value::Array(items)) = serde_json::from_slice::<Value>(json) else {
+    let Ok(body) = serde_json::from_slice::<Value>(json) else {
+        return Vec::new();
+    };
+    let Some(items) = body.get("data").and_then(Value::as_array) else {
         return Vec::new();
     };
     items
         .iter()
+        .filter(|item| item.get("parentID").is_none_or(Value::is_null))
         .filter_map(|item| {
             let id = str_field(item, "id").filter(|id| valid_session_id(id))?;
-            let directory = str_field(item, "directory").filter(|d| !d.is_empty())?;
+            let directory = item
+                .get("location")
+                .and_then(|l| str_field(l, "directory"))
+                .filter(|d| !d.is_empty())?;
             let title = clean_title(str_field(item, "title")?);
             if title.is_empty() {
                 return None;
@@ -242,10 +231,11 @@ pub fn parse_opencode_list(json: &[u8]) -> Vec<AgentSession> {
                 id: id.to_string(),
                 title,
                 cwd: PathBuf::from(directory),
-                updated: item
-                    .get("updated")
-                    .and_then(epoch_seconds)
-                    .or_else(|| item.get("created").and_then(epoch_seconds))?,
+                updated: item.get("time").and_then(|time| {
+                    time.get("updated")
+                        .and_then(epoch_seconds)
+                        .or_else(|| time.get("created").and_then(epoch_seconds))
+                })?,
             })
         })
         .collect()
@@ -335,7 +325,6 @@ mod tests {
     }
 
     const U: &str = "0a1b2c3d-1111-4222-8333-444455556666";
-    const V: &str = "0b2c3d4e-2222-4333-8444-555566667777";
 
     fn claude(head: &[u8]) -> Option<AgentSession> {
         parse_claude(U, head, 100)
@@ -466,7 +455,6 @@ mod tests {
         }
         for head in huge_lines() {
             assert_eq!(claude(&head), None);
-            assert_eq!(parse_codex("rollout.jsonl", &head, 1), None);
             assert!(parse_opencode_list(&head).is_empty());
         }
     }
@@ -495,86 +483,90 @@ mod tests {
     }
 
     #[test]
+    fn claude_keeps_only_sessions_started_in_claude_code() {
+        let line = |entrypoint: &str| {
+            format!(r#"{{"type":"user","cwd":"/w",{entrypoint}"message":{{"content":"Fix it"}}}}"#)
+        };
+        let cli = line(r#""entrypoint":"cli","#);
+        assert_eq!(title_of(cli.as_bytes()).as_deref(), Some("Fix it"));
+        // Its IDE and desktop front ends count as Claude Code.
+        let ide = line("\"entrypoint\":\"claude-vscode\",");
+        assert_eq!(title_of(ide.as_bytes()).as_deref(), Some("Fix it"));
+        // No entrypoint at all (older transcripts): kept.
+        assert_eq!(title_of(line("").as_bytes()).as_deref(), Some("Fix it"));
+        for other in ["opencode", "sdk-ts", "sdk-cli", ""] {
+            let head = line(&format!(r#""entrypoint":"{other}","#));
+            assert_eq!(claude(head.as_bytes()), None, "{other}");
+        }
+        // The first entrypoint decides, even on a line that is skipped for the title.
+        let head =
+            format!("{{\"type\":\"user\",\"isMeta\":true,\"entrypoint\":\"sdk-ts\"}}\n{cli}");
+        assert_eq!(claude(head.as_bytes()), None);
+        let head = format!("{cli}\n{}", line(r#""entrypoint":"opencode","#));
+        assert_eq!(title_of(head.as_bytes()).as_deref(), Some("Fix it"));
+    }
+
+    #[test]
+    fn other_tools_are_told_from_a_prefix() {
+        assert!(claude_made_by_other_tool(
+            b"{\"x\":1,\"entrypoint\":\"opencode\",\"y\""
+        ));
+        assert!(claude_made_by_other_tool(b"\"entrypoint\":\"sdk-ts\""));
+        assert!(!claude_made_by_other_tool(b"\"entrypoint\":\"cli\""));
+        assert!(!claude_made_by_other_tool(
+            b"\"entrypoint\":\"claude-desktop\""
+        ));
+        // None, or a value cut by the prefix: not decided here.
+        assert!(!claude_made_by_other_tool(b"{\"type\":\"user\"}"));
+        assert!(!claude_made_by_other_tool(b"\"entrypoint\":\"openc"));
+    }
+
+    #[test]
     fn opencode_updated_falls_back_to_created() {
-        let body = br#"[
-          {"id":"a","title":"t","directory":"/w","created":1766000000},
-          {"id":"b","title":"t","directory":"/w"}
-        ]"#;
+        let body = br#"{"data":[
+          {"id":"a","title":"t","location":{"directory":"/w"},"time":{"created":1766000000000}},
+          {"id":"b","title":"t","location":{"directory":"/w"}},
+          {"id":"c","title":"t","location":{"directory":"/w"},"time":{}}
+        ]}"#;
         let list = parse_opencode_list(body);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].updated, 1_766_000_000);
     }
 
     #[test]
-    fn codex_normal_rollout() {
-        let name = format!("rollout-2026-11-02T09-00-00-{V}.jsonl");
-        let s = parse_codex(&name, fixture!("codex-normal.jsonl"), 7).unwrap();
-        assert_eq!(s.kind, AgentKind::Codex);
-        assert_eq!(s.id, V);
-        assert_eq!(s.title, "Port the form to hooks");
-        assert_eq!(s.cwd, PathBuf::from("/home/u/work/web"));
-        assert_eq!(s.updated, 7);
-    }
-
-    #[test]
-    fn codex_without_user_message_is_none() {
-        let name = format!("rollout-x-{V}.jsonl");
-        assert_eq!(parse_codex(&name, fixture!("codex-no-user.jsonl"), 1), None);
-    }
-
-    #[test]
-    fn codex_id_from_file_name() {
-        let name = format!("rollout-2026-11-02T09-00-00-{V}.jsonl");
-        let s = parse_codex(&name, fixture!("codex-id-in-name.jsonl"), 1).unwrap();
-        assert_eq!(s.id, V);
-        assert_eq!(s.title, "Id only in the name");
-        assert_eq!(
-            parse_codex(
-                "rollout-nothing.jsonl",
-                fixture!("codex-id-in-name.jsonl"),
-                1
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn codex_meta_must_be_first() {
-        let name = format!("rollout-x-{V}.jsonl");
-        assert_eq!(
-            parse_codex(&name, fixture!("codex-meta-not-first.jsonl"), 1),
-            None
-        );
-        assert_eq!(
-            parse_codex(&name, b"garbage\n{\"type\":\"session_meta\"}", 1),
-            None
-        );
-        assert_eq!(parse_codex(&name, b"", 1), None);
-    }
-
-    #[test]
-    fn codex_bad_id_is_dropped() {
-        let head = br#"{"type":"session_meta","payload":{"id":"-p","cwd":"/w"}}
-{"type":"event_msg","payload":{"type":"user_message","message":"hi"}}"#;
-        assert_eq!(parse_codex("rollout.jsonl", head, 1), None);
-    }
-
-    #[test]
     fn opencode_list_fixture() {
         let list = parse_opencode_list(fixture!("opencode-list.json"));
         let ids: Vec<_> = list.iter().map(|s| s.id.as_str()).collect();
+        // The subagent's session, the blank title, the bad id and the empty directory go.
         assert_eq!(ids, ["ses_0123abc", "ses_0456def"]);
         assert_eq!(list[0].title, "Refactor the router");
         assert_eq!(list[0].cwd, PathBuf::from("/home/u/work/api"));
+        // Milliseconds are converted.
         assert_eq!(list[0].updated, 1_766_000_000);
         assert_eq!(list[0].kind, AgentKind::OpenCode);
-        // Milliseconds are converted.
         assert_eq!(list[1].updated, 1_766_000_000);
+        assert_eq!(list[1].cwd, PathBuf::from("/home/u/work/web"));
     }
 
     #[test]
-    fn opencode_non_array_is_empty() {
-        for body in [&b"{}"[..], b"", b"null", b"not json", b"\xff", b"\"x\""] {
+    fn opencode_a_null_parent_is_a_root_session() {
+        let body = br#"{"data":[{"id":"a","title":"t","parentID":null,"location":{"directory":"/w"},"time":{"updated":1}}]}"#;
+        assert_eq!(parse_opencode_list(body).len(), 1);
+    }
+
+    #[test]
+    fn opencode_without_a_data_array_is_empty() {
+        for body in [
+            &b"{}"[..],
+            b"[]",
+            br#"[{"id":"a","title":"t","directory":"/w","updated":1}]"#,
+            br#"{"data":{}}"#,
+            b"",
+            b"null",
+            b"not json",
+            b"\xff",
+            b"\"x\"",
+        ] {
             assert!(parse_opencode_list(body).is_empty());
         }
     }
@@ -600,8 +592,11 @@ mod tests {
 
     #[test]
     fn ids_follow_the_shared_rule() {
-        let item =
-            |id: &str| format!(r#"[{{"id":"{id}","title":"t","directory":"/w","updated":1}}]"#);
+        let item = |id: &str| {
+            format!(
+                r#"{{"data":[{{"id":"{id}","title":"t","location":{{"directory":"/w"}},"time":{{"updated":1}}}}]}}"#
+            )
+        };
         for bad in ["-p", "a b;rm"] {
             assert!(
                 parse_opencode_list(item(bad).as_bytes()).is_empty(),

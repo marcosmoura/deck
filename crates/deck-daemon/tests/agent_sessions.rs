@@ -1,5 +1,5 @@
 //! `Request::ListAgentSessions` and `PanelLaunch::Resume`. Every test has its own temp `HOME`,
-//! `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_DATA_HOME` in the session's environment, so the
+//! `CLAUDE_CONFIG_DIR` and `XDG_DATA_HOME` in the session's environment, so the
 //! daemon never looks at the real ones; agents are fake `#!/bin/sh` scripts; no real agent runs.
 
 #![allow(
@@ -42,7 +42,7 @@ impl Sb {
             .tempdir_in("/tmp")
             .unwrap();
         let sb = Self { base };
-        for d in ["home", "claude", "codex", "bin", "xdg"] {
+        for d in ["home", "claude", "bin", "xdg"] {
             fs::create_dir_all(sb.p(d)).unwrap();
         }
         sb
@@ -75,7 +75,6 @@ impl Sb {
             ("PATH".into(), path.into()),
             set("HOME", &self.home()),
             set("CLAUDE_CONFIG_DIR", &self.p("claude")),
-            set("CODEX_HOME", &self.p("codex")),
             set("XDG_DATA_HOME", &self.p("xdg")),
         ]
     }
@@ -124,30 +123,20 @@ fn claude_file(sb: &Sb, dir: &str, n: u32, cwd: &str, prompt: &str, secs: u64) -
     path
 }
 
-fn codex_meta(id: &str, cwd: &str) -> String {
+/// One session as `opencode api session.list` prints it (times in milliseconds).
+fn oc_item(id: &str, title: &str, updated_secs: u64, dir: &str) -> String {
     format!(
-        "{{\"timestamp\":\"2026-11-02T09:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"{cwd}\"}}}}\n"
+        "{{\"id\":\"{id}\",\"projectID\":\"p\",\"title\":\"{title}\",\"location\":{{\"directory\":\"{dir}\"}},\"time\":{{\"created\":1,\"updated\":{}}}}}",
+        updated_secs * 1000
     )
 }
 
-fn codex_user(prompt: &str) -> String {
+/// A fake `opencode` body that prints `items` as the API's answer.
+fn oc_print(items: &[String]) -> String {
     format!(
-        "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"{prompt}\"}}}}\n"
+        "printf '{{\"data\":[{}],\"cursor\":null}}'",
+        items.join(",")
     )
-}
-
-/// A Codex rollout in `sessions/<day>/`, modified at `secs`.
-fn codex_file(sb: &Sb, day: &str, n: u32, cwd: &str, prompt: &str, secs: u64) -> PathBuf {
-    let path = sb.p(&format!(
-        "codex/sessions/{day}/rollout-2026-11-22T10-00-00-{}.jsonl",
-        uuid(n)
-    ));
-    write(
-        &path,
-        &format!("{}{}", codex_meta(&uuid(n), cwd), codex_user(prompt)),
-    );
-    touch(&path, secs);
-    path
 }
 
 fn script(path: &Path, text: &str) {
@@ -376,42 +365,46 @@ async fn claude_candidates_leave_out_agent_files_and_nested_directories() {
     daemon.stop().await.unwrap();
 }
 
+/// Transcripts other tools made with Claude as their model are not listed, and the listing
+/// reads past them until it has enough.
 #[tokio::test(flavor = "multi_thread")]
-async fn codex_sessions_are_newest_first_and_old_day_directories_are_not_read() {
+async fn claude_sessions_other_tools_made_are_skipped_and_the_walk_reads_on() {
     let sb = Sb::new();
-    // Names and modification times agree: the 22nd is newest.
-    codex_file(&sb, "2026/11/22", 1, "/w/a", "Day 22", 3_000_000);
-    codex_file(&sb, "2026/11/21", 2, "/w/b", "Day 21 b", 2_000_100);
-    codex_file(&sb, "2026/11/21", 3, "/w/c", "Day 21 c", 2_000_200);
-    for n in 4..9 {
-        codex_file(
-            &sb,
-            "2026/11/20",
-            n,
-            "/w/d",
-            "Day 20",
-            1_000_000 + u64::from(n),
+    let made_by = |n: u32, entrypoint: &str, secs: u64| {
+        let path = sb.p(&format!("claude/projects/-w/{}.jsonl", uuid(n)));
+        let line = claude_line(&uuid(n), "/w", &format!("Prompt {n}"));
+        let line = line.replacen(
+            "\"type\":\"user\",",
+            &format!("\"type\":\"user\",\"entrypoint\":\"{entrypoint}\","),
+            1,
         );
+        write(&path, &line);
+        touch(&path, secs);
+    };
+    // The newest six were made by other tools.
+    for n in 1..=6 {
+        let entrypoint = ["opencode", "sdk-ts", "sdk-cli"][n as usize % 3];
+        made_by(n, entrypoint, 9_000_000 - u64::from(n));
     }
+    made_by(7, "cli", 2_000_000);
+    claude_file(&sb, "-w", 8, "/w", "Prompt 8", 1_000_000);
     let (daemon, stats, mut c) = attached(&sb, &sb.root("p"), "/bin").await;
 
-    // limit 1: two candidates, taken from the two newest days only.
-    let (sessions, error) = list(&mut c, AgentKind::Codex, 1).await;
+    let (sessions, error) = list(&mut c, AgentKind::Claude, 1).await;
     assert_eq!(error, None);
-    assert_eq!(ids(&sessions), [uuid(1)]);
+    assert_eq!(ids(&sessions), [uuid(7)]);
+    assert_eq!(sessions[0].title, "Prompt 7");
     assert_eq!(
         stats.files_opened.load(Ordering::Relaxed),
-        2,
-        "the 20th was never opened"
+        7,
+        "read on past the six, and stopped at the first found"
     );
-
-    // limit 50: everything, newest first.
-    let (sessions, _) = list(&mut c, AgentKind::Codex, 50).await;
-    assert_eq!(sessions.len(), 8);
-    assert_eq!(sessions[0].title, "Day 22");
-    assert_eq!(sessions[0].cwd, PathBuf::from("/w/a"));
-    assert_eq!(sessions[0].kind, AgentKind::Codex);
-    assert_eq!(ids(&sessions[..3]), [uuid(1), uuid(3), uuid(2)]);
+    let (sessions, _) = list(&mut c, AgentKind::Claude, 50).await;
+    assert_eq!(
+        ids(&sessions),
+        [uuid(7), uuid(8)],
+        "no entrypoint at all is kept"
+    );
     daemon.stop().await.unwrap();
 }
 
@@ -419,18 +412,18 @@ async fn codex_sessions_are_newest_first_and_old_day_directories_are_not_read() 
 async fn the_directories_come_from_the_sessions_environment() {
     let a = Sb::new();
     let b = Sb::new();
-    codex_file(&a, "2026/11/22", 1, "/w/a", "In A", 1_000_000);
-    codex_file(&b, "2026/11/22", 2, "/w/b", "In B", 1_000_000);
-    // `b` has no `CODEX_HOME`: its `HOME` is searched instead.
-    fs::rename(b.p("codex/sessions"), {
-        fs::create_dir_all(b.home().join(".codex")).unwrap();
-        b.home().join(".codex/sessions")
+    claude_file(&a, "-w-a", 1, "/w/a", "In A", 1_000_000);
+    claude_file(&b, "-w-b", 2, "/w/b", "In B", 1_000_000);
+    // `b` has no `CLAUDE_CONFIG_DIR`: its `HOME` is searched instead.
+    fs::rename(b.p("claude/projects"), {
+        fs::create_dir_all(b.home().join(".claude")).unwrap();
+        b.home().join(".claude/projects")
     })
     .unwrap();
     let (daemon, _stats) = daemon_with_stats().await;
     let mut ca = Client::attach(&daemon.paths.socket, a.attach(&a.root("p"), "/bin")).await;
     let mut env_b = b.env("/bin");
-    env_b.retain(|(k, _)| k != "CODEX_HOME");
+    env_b.retain(|(k, _)| k != "CLAUDE_CONFIG_DIR");
     let mut cb = Client::attach(
         &daemon.paths.socket,
         Attach {
@@ -442,8 +435,8 @@ async fn the_directories_come_from_the_sessions_environment() {
     )
     .await;
 
-    let (in_a, _) = list(&mut ca, AgentKind::Codex, 50).await;
-    let (in_b, _) = list(&mut cb, AgentKind::Codex, 50).await;
+    let (in_a, _) = list(&mut ca, AgentKind::Claude, 50).await;
+    let (in_b, _) = list(&mut cb, AgentKind::Claude, 50).await;
     assert_eq!(ids(&in_a), [uuid(1)]);
     assert_eq!(ids(&in_b), [uuid(2)]);
     daemon.stop().await.unwrap();
@@ -463,9 +456,10 @@ async fn a_session_without_home_or_agent_directories_lists_nothing() {
         },
     )
     .await;
-    for kind in [AgentKind::Claude, AgentKind::Codex] {
-        assert_eq!(list(&mut c, kind, 50).await, (Vec::new(), None), "{kind:?}");
-    }
+    assert_eq!(
+        list(&mut c, AgentKind::Claude, 50).await,
+        (Vec::new(), None)
+    );
     daemon.stop().await.unwrap();
 }
 
@@ -473,11 +467,11 @@ async fn a_session_without_home_or_agent_directories_lists_nothing() {
 async fn missing_roots_give_empty_lists_without_an_error() {
     let sb = Sb::new();
     fs::remove_dir_all(sb.p("claude")).unwrap();
-    fs::remove_dir_all(sb.p("codex")).unwrap();
     let (daemon, stats, mut c) = attached(&sb, &sb.root("p"), "/bin").await;
-    for kind in [AgentKind::Claude, AgentKind::Codex] {
-        assert_eq!(list(&mut c, kind, 50).await, (Vec::new(), None), "{kind:?}");
-    }
+    assert_eq!(
+        list(&mut c, AgentKind::Claude, 50).await,
+        (Vec::new(), None)
+    );
     assert_eq!(stats.files_opened.load(Ordering::Relaxed), 0);
     daemon.stop().await.unwrap();
 }
@@ -499,92 +493,12 @@ async fn a_claude_transcript_is_read_only_up_to_256_kib() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_codex_rollout_is_read_line_by_line_up_to_its_first_prompt_or_4_mib() {
-    let sb = Sb::new();
-    let dir = "codex/sessions/2026/11/22";
-    let name = |n: u32| {
-        sb.p(&format!(
-            "{dir}/rollout-2026-11-22T10-00-00-{}.jsonl",
-            uuid(n)
-        ))
-    };
-
-    // 1. Large instructions in the first line and response items before the prompt, more than
-    //    a fixed 256 KiB head holds: still listed.
-    let mut late = codex_meta(&uuid(1), "/w/late")
-        .trim_end()
-        .trim_end_matches("}}")
-        .to_string();
-    writeln!(late, ",\"instructions\":\"{}\"}}}}", "i".repeat(600 * 1024)).unwrap();
-    for _ in 0..300 {
-        writeln!(
-            late,
-            "{{\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"text\":\"{}\"}}}}",
-            "r".repeat(1024)
-        )
-        .unwrap();
-    }
-    late.push_str(&codex_user("Late prompt"));
-    late.push_str(&"z".repeat(10 * 1024 * 1024));
-    write(&name(1), &late);
-    touch(&name(1), 3_000_000);
-
-    // 2. The prompt is in the second line: the 10 MiB after it are not read.
-    let mut early = format!(
-        "{}{}",
-        codex_meta(&uuid(2), "/w/early"),
-        codex_user("Early")
-    );
-    early.push_str(&"z".repeat(10 * 1024 * 1024));
-    write(&name(2), &early);
-    touch(&name(2), 2_000_000);
-
-    // 3. No prompt at all: 10 MiB of lines, read up to 4 MiB, not listed.
-    let mut none = codex_meta(&uuid(3), "/w/none");
-    for _ in 0..(10 * 1024) {
-        writeln!(
-            none,
-            "{{\"type\":\"response_item\",\"x\":\"{}\"}}",
-            "n".repeat(1000)
-        )
-        .unwrap();
-    }
-    write(&name(3), &none);
-    touch(&name(3), 1_000_000);
-
-    let (daemon, stats, mut c) = attached(&sb, &sb.root("p"), "/bin").await;
-
-    let (sessions, error) = list(&mut c, AgentKind::Codex, 1).await;
-    assert_eq!(error, None);
-    // limit 1 reads two candidates (names descending: 3 then 2); read only the third file.
-    assert_eq!(sessions.len(), 1);
-    assert_eq!(sessions[0].id, uuid(2));
-    let read_two_and_three = stats.bytes_read.load(Ordering::Relaxed);
-    assert!(
-        (4 * 1024 * 1024..4 * 1024 * 1024 + 4096).contains(&read_two_and_three),
-        "the third file stopped at 4 MiB and the second right after its prompt: {read_two_and_three}"
-    );
-
-    stats.bytes_read.store(0, Ordering::Relaxed);
-    let (sessions, _) = list(&mut c, AgentKind::Codex, 50).await;
-    assert_eq!(ids(&sessions), [uuid(1), uuid(2)]);
-    assert_eq!(sessions[0].title, "Late prompt");
-    assert_eq!(sessions[0].cwd, PathBuf::from("/w/late"));
-    let total = stats.bytes_read.load(Ordering::Relaxed);
-    assert!(
-        total < 3 * 4 * 1024 * 1024 + 1024 * 1024,
-        "no file is read past 4 MiB: {total}"
-    );
-    daemon.stop().await.unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn opencode_runs_with_the_sessions_environment_and_path() {
     let sb = Sb::new();
     // Only in the session's `bin`; the daemon's own PATH does not have it.
     fake_opencode(
         &sb,
-        "printf '[{\"id\":\"ses_one\",\"title\":\"From the fake\",\"updated\":1766000000,\"directory\":\"/w/o\"}]'",
+        &oc_print(&[oc_item("ses_one", "From the fake", 1_766_000_000, "/w/o")]),
     );
     let root = sb.root("p");
     let (daemon, _stats, mut c) = attached(&sb, &root, &sb.path_with_system()).await;
@@ -598,7 +512,7 @@ async fn opencode_runs_with_the_sessions_environment_and_path() {
     let runs = opencode_runs(&sb);
     let want = |dir: &Path| {
         format!(
-            "{}|{}|{}|session list --max-count 7 --format json",
+            "{}|{}|{}|api session.list --param parentID=null --param limit=7",
             sb.home().display(),
             sb.p("xdg").display(),
             dir.display()
@@ -615,23 +529,18 @@ async fn opencode_runs_only_in_the_home_directory_never_in_a_space_root() {
     let sb = Sb::new();
     let (r1, r2) = (sb.root("one"), sb.root("two"));
     let home = sb.home();
-    let item = |id: &str, updated: u64| {
-        format!(
-            "{{\"id\":\"{id}\",\"title\":\"T {id}\",\"updated\":{updated},\"directory\":\"/w\"}}"
-        )
-    };
-    // A different array in each directory: only the home's may be shown.
+    let item = |id: &str, updated: u64| oc_item(id, &format!("T {id}"), updated, "/w");
+    // A different answer in each directory: only the home's may be shown.
     fake_opencode(
         &sb,
         &format!(
-            "case \"$(pwd -P)\" in\n'{r1}') printf '[{a}]';;\n'{r2}') printf '[{b}]';;\n'{home}') printf '[{c},{d}]';;\n*) printf 'nothing here';;\nesac",
+            "case \"$(pwd -P)\" in\n'{r1}') {a};;\n'{r2}') {b};;\n'{home}') {cd};;\n*) printf 'nothing here';;\nesac",
             r1 = r1.display(),
             r2 = r2.display(),
             home = home.display(),
-            a = item("ses_a", 1_766_000_009),
-            b = item("ses_b", 1_766_000_008),
-            c = item("ses_c", 1_766_000_001),
-            d = item("ses_d", 1_766_000_002),
+            a = oc_print(&[item("ses_a", 1_766_000_009)]),
+            b = oc_print(&[item("ses_b", 1_766_000_008)]),
+            cd = oc_print(&[item("ses_c", 1_766_000_001), item("ses_d", 1_766_000_002)]),
         ),
     );
     // The session was created by a shell in a space root: its `PWD` and `OLDPWD` say so. A
@@ -683,7 +592,7 @@ async fn opencode_does_not_run_without_an_absolute_home() {
     let sb = Sb::new();
     fake_opencode(
         &sb,
-        "printf '[{\"id\":\"ses_one\",\"title\":\"T\",\"updated\":1766000000,\"directory\":\"/w\"}]'",
+        &oc_print(&[oc_item("ses_one", "T", 1_766_000_000, "/w")]),
     );
     let (daemon, _stats) = daemon_with_stats().await;
     let path = sb.path_with_system();
@@ -720,7 +629,7 @@ async fn opencode_does_not_run_without_an_absolute_home() {
 #[tokio::test(flavor = "multi_thread")]
 async fn at_most_two_opencode_children_run_at_once() {
     let sb = Sb::new();
-    fake_opencode(&sb, "/bin/sleep 0.3\nprintf '[]'");
+    fake_opencode(&sb, &format!("/bin/sleep 0.3\n{}", oc_print(&[])));
     let (daemon, stats, mut c) = attached(&sb, &sb.root("r0"), &sb.path_with_system()).await;
 
     // One child per request: several requests at once still run two at a time.
@@ -731,7 +640,7 @@ async fn at_most_two_opencode_children_run_at_once() {
     let answers = answers(&mut c, AgentKind::OpenCode, start, 7).await;
     assert!(
         answers.iter().all(|(s, e)| s.is_empty() && e.is_none()),
-        "empty arrays are fine: {answers:?}"
+        "empty lists are fine: {answers:?}"
     );
     assert_eq!(opencode_runs(&sb).len(), 7, "one run per request");
     assert_eq!(stats.max_children.load(Ordering::Relaxed), 2);
@@ -742,7 +651,6 @@ async fn at_most_two_opencode_children_run_at_once() {
 async fn a_slow_opencode_never_blocks_the_connection_and_times_out_after_8_seconds() {
     let sb = Sb::new();
     claude_file(&sb, "-w-api", 1, "/w/api", "Claude one", 1_000_000);
-    codex_file(&sb, "2026/11/22", 2, "/w/a", "Codex one", 1_000_000);
     fake_opencode(&sb, "exec /bin/sleep 30");
     let (daemon, _stats, mut c) = attached(&sb, &sb.root("p"), &sb.path_with_system()).await;
 
@@ -759,10 +667,9 @@ async fn a_slow_opencode_never_blocks_the_connection_and_times_out_after_8_secon
     .unwrap();
     assert!(begun.elapsed() < Duration::from_secs(4));
 
-    // The other two agents answer before it.
+    // Claude Code answers before it.
     let (claude, _) = list(&mut c, AgentKind::Claude, 50).await;
-    let (codex, _) = list(&mut c, AgentKind::Codex, 50).await;
-    assert_eq!((claude.len(), codex.len()), (1, 1));
+    assert_eq!(claude.len(), 1);
     assert!(begun.elapsed() < Duration::from_secs(7));
     assert!(
         !c.log[pending..].iter().any(|m| matches!(
@@ -806,20 +713,22 @@ async fn garbage_or_a_missing_opencode_gives_an_empty_list_and_the_error_text() 
     assert!(sessions.is_empty());
     assert_eq!(
         error.as_deref(),
-        Some("could not run opencode session list")
+        Some("could not run opencode api session.list")
     );
 
     for body in [
-        "printf 'not json at all'",
-        "printf '{\"a\":1}'",
-        "printf '[]'; exit 3",
+        "printf 'not json at all'".to_string(),
+        "printf '{\"a\":1}'".to_string(),
+        // The array `opencode session list` printed is not the API's answer.
+        "printf '[]'".to_string(),
+        format!("{}; exit 3", oc_print(&[])),
     ] {
-        fake_opencode(&sb, body);
+        fake_opencode(&sb, &body);
         let (sessions, error) = list(&mut c, AgentKind::OpenCode, 50).await;
         assert!(sessions.is_empty(), "{body}");
         assert_eq!(
             error.as_deref(),
-            Some("could not run opencode session list"),
+            Some("could not run opencode api session.list"),
             "{body}"
         );
     }
@@ -868,7 +777,7 @@ async fn resume(c: &mut Client, kind: AgentKind, id: &str, cwd: &Path) -> Result
 async fn resume_runs_the_template_with_the_id_in_the_sessions_directory() {
     let sb = Sb::new();
     fake_agent(&sb, "claude");
-    fake_agent(&sb, "codex");
+    fake_agent(&sb, "opencode");
     let root = sb.root("p");
     let dir = sb.root("elsewhere");
     let (daemon, _stats, mut c) = attached(&sb, &root, &sb.bin().display().to_string()).await;
@@ -890,11 +799,14 @@ async fn resume_runs_the_template_with_the_id_in_the_sessions_directory() {
         "no warning when the directory exists"
     );
 
-    resume(&mut c, AgentKind::Codex, "ses_abc.1", &dir)
+    resume(&mut c, AgentKind::OpenCode, "ses_abc.1", &dir)
         .await
         .unwrap();
-    let lines = recorded(&sb, "codex").await;
-    assert_eq!(lines[2..], ["resume".to_string(), "ses_abc.1".to_string()]);
+    let lines = recorded(&sb, "opencode").await;
+    assert_eq!(
+        lines[2..],
+        ["--session".to_string(), "ses_abc.1".to_string()]
+    );
     daemon.stop().await.unwrap();
 }
 
@@ -1014,29 +926,26 @@ async fn the_daemon_log_has_no_titles_or_directories() {
         "Claude title 7731",
         1_000_000,
     );
-    codex_file(
-        &sb,
-        "2026/11/22",
-        2,
-        "/q-secret-dir-7731",
-        "Codex title 7731",
-        1_000_000,
-    );
     fake_opencode(
         &sb,
-        "printf '[{\"id\":\"ses_s\",\"title\":\"OpenCode title 7731\",\"updated\":1766000000,\"directory\":\"/q-secret-dir-7731\"}]'",
+        &oc_print(&[oc_item(
+            "ses_s",
+            "OpenCode title 7731",
+            1_766_000_000,
+            "/q-secret-dir-7731",
+        )]),
     );
     fake_agent(&sb, "claude");
     let path = sb.bin().display().to_string();
     let (daemon, _stats, mut c) = attached(&sb, &sb.root("p"), &path).await;
 
     let mut shown = 0;
-    for kind in [AgentKind::Claude, AgentKind::Codex, AgentKind::OpenCode] {
+    for kind in AgentKind::ALL {
         let (sessions, error) = list(&mut c, kind, 50).await;
         assert_eq!(error, None);
         shown += sessions.iter().filter(|s| s.title.contains("7731")).count();
     }
-    assert_eq!(shown, 3, "the client does get the titles");
+    assert_eq!(shown, 2, "the client does get the titles");
 
     // A resume whose directory is gone: the notice is sent, not logged.
     let gone = sb.p("roots/gone-q-secret-dir-7731");
@@ -1078,7 +987,7 @@ async fn closing_the_connection_during_a_listing_kills_its_children() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_two_children_limit_holds_across_concurrent_requests() {
     let sb = Sb::new();
-    fake_opencode(&sb, "/bin/sleep 0.3\nprintf '[]'");
+    fake_opencode(&sb, &format!("/bin/sleep 0.3\n{}", oc_print(&[])));
     let (daemon, stats) = daemon_with_stats().await;
     let path = sb.path_with_system();
     let mut a = Client::attach(&daemon.paths.socket, sb.attach(&sb.root("a"), &path)).await;

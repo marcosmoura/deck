@@ -108,7 +108,9 @@ pub struct Terminal {
     pub exit_status: Option<i32>,
     /// Stays after its process exits (`deck new-terminal --keep`).
     pub keep: bool,
-    /// The coding agent running in the terminal, when there is one.
+    /// The coding agent running in the terminal, when there is one. Read leniently: the
+    /// handoff file of an older build may name an agent this one does not know (Codex).
+    #[serde(default, deserialize_with = "crate::agents::lenient_agent")]
     pub agent: Option<AgentState>,
 }
 

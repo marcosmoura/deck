@@ -80,23 +80,6 @@ pub(super) fn first_line(text: &str) -> &str {
         .unwrap_or("")
 }
 
-/// The first file a Codex `apply_patch` patch names.
-fn patch_file(input: &Value) -> Option<&str> {
-    let patch = input
-        .as_str()
-        .or_else(|| str_at(input, "command"))
-        .or_else(|| str_at(input, "input"))
-        .or_else(|| str_at(input, "patch"))?;
-    patch.lines().find_map(|line| {
-        let line = line.trim();
-        ["Add File:", "Update File:", "Delete File:"]
-            .iter()
-            .find_map(|p| line.strip_prefix("*** ").and_then(|l| l.strip_prefix(p)))
-            .map(str::trim)
-            .filter(|f| !f.is_empty())
-    })
-}
-
 /// The line for a tool call, from `tool_name` and `tool_input`.
 fn tool_line(name: Option<&str>, input: &Value) -> String {
     let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
@@ -104,14 +87,14 @@ fn tool_line(name: Option<&str>, input: &Value) -> String {
     };
     let field = |key: &str| str_at(input, key);
     match name {
-        "Bash" | "shell" | "exec_command" => {
+        "Bash" => {
             if let Some(description) = field("description") {
                 let description = description.trim();
                 let mut chars = description.chars();
                 let first = chars.next().map(|c| c.to_lowercase().collect::<String>());
                 return first.unwrap_or_default() + chars.as_str();
             }
-            let command = field("command").or_else(|| field("cmd")).map(first_line);
+            let command = field("command").map(first_line);
             match command {
                 Some(c) if !c.is_empty() => format!("running {c}"),
                 _ => "running a command".to_string(),
@@ -127,10 +110,6 @@ fn tool_line(name: Option<&str>, input: &Value) -> String {
                 None => "editing a file".to_string(),
             }
         }
-        "apply_patch" => match patch_file(input) {
-            Some(path) => format!("editing {}", file_name(path)),
-            None => "editing files".to_string(),
-        },
         "Grep" | "Glob" => match field("pattern") {
             Some(pattern) => format!("searching {}", first_line(pattern)),
             None => "searching".to_string(),
@@ -223,7 +202,7 @@ pub(super) fn message_line(text: &str) -> Option<String> {
         .find_map(|l| clean_activity(&l))
 }
 
-/// What a hook event of Claude Code or Codex says the agent does: `payload` is the JSON the
+/// What a hook event of Claude Code says the agent does: `payload` is the JSON the
 /// hook received. A subagent's tool event (`agent_id` and `agent_type` in the payload) is
 /// prefixed with its type. A missing field gives a plainer line, never an error.
 pub fn describe_hook(kind: AgentKind, event: &str, payload: &Value) -> Activity {
@@ -269,7 +248,6 @@ pub fn describe_hook(kind: AgentKind, event: &str, payload: &Value) -> Activity 
             let message = str_at(payload, "last_assistant_message").and_then(message_line);
             Activity::Set(message.unwrap_or_else(|| "done".to_string()))
         }
-        "Interrupt" => Activity::Set("interrupted".to_string()),
         _ => Activity::Keep,
     }
 }
@@ -297,7 +275,7 @@ mod tests {
 
     #[test]
     fn the_tool_line_covers_every_row() {
-        use AgentKind::{Claude, Codex};
+        use AgentKind::Claude;
         let cases = [
             (
                 Claude,
@@ -318,18 +296,6 @@ mod tests {
                 "running ls",
             ),
             (Claude, "Bash", json!({}), "running a command"),
-            (
-                Codex,
-                "shell",
-                json!({"command": "git status"}),
-                "running git status",
-            ),
-            (
-                Codex,
-                "exec_command",
-                json!({"cmd": "make"}),
-                "running make",
-            ),
             (
                 Claude,
                 "Read",
@@ -362,18 +328,6 @@ mod tests {
                 "editing n.ipynb",
             ),
             (Claude, "Write", json!({}), "editing a file"),
-            (
-                Codex,
-                "apply_patch",
-                json!({"command": "*** Begin Patch\n*** Update File: src/lib/a.rs\n@@\n*** End Patch"}),
-                "editing a.rs",
-            ),
-            (
-                Codex,
-                "apply_patch",
-                json!({"command": "nothing"}),
-                "editing files",
-            ),
             (
                 Claude,
                 "Grep",
@@ -454,10 +408,6 @@ mod tests {
             line(describe_hook(AgentKind::Claude, "PreToolUse", &payload)),
             "worker: reading sidebar.rs"
         );
-        assert_eq!(
-            line(describe_hook(AgentKind::Codex, "PreToolUse", &payload)),
-            "worker: reading sidebar.rs"
-        );
         // `--agent` names the main thread's type without an `agent_id`: not a subagent.
         let main = json!({"agent_type": "worker", "tool_name": "TodoWrite"});
         assert_eq!(
@@ -466,30 +416,28 @@ mod tests {
         );
         let null_id = json!({"agent_id": null, "agent_type": null, "tool_name": "TodoWrite"});
         assert_eq!(
-            line(describe_hook(AgentKind::Codex, "PreToolUse", &null_id)),
+            line(describe_hook(AgentKind::Claude, "PreToolUse", &null_id)),
             "planning"
         );
     }
 
     #[test]
     fn the_events_cover_every_row() {
-        use AgentKind::{Claude, Codex};
+        use AgentKind::Claude;
         let none = json!({});
-        for kind in [Claude, Codex] {
-            assert_eq!(describe_hook(kind, "SessionStart", &none), Activity::Clear);
-            assert_eq!(describe_hook(kind, "SessionEnd", &none), Activity::Clear);
-            assert_eq!(describe_hook(kind, "PostToolUse", &none), Activity::Keep);
-            assert_eq!(describe_hook(kind, "Whatever", &none), Activity::Keep);
-            assert_eq!(
-                line(describe_hook(kind, "UserPromptSubmit", &none)),
-                "thinking"
-            );
-            assert_eq!(line(describe_hook(kind, "Stop", &none)), "done");
-        }
         assert_eq!(
-            line(describe_hook(Codex, "Interrupt", &none)),
-            "interrupted"
+            describe_hook(Claude, "SessionStart", &none),
+            Activity::Clear
         );
+        assert_eq!(describe_hook(Claude, "SessionEnd", &none), Activity::Clear);
+        assert_eq!(describe_hook(Claude, "PostToolUse", &none), Activity::Keep);
+        assert_eq!(describe_hook(Claude, "Whatever", &none), Activity::Keep);
+        assert_eq!(
+            line(describe_hook(Claude, "UserPromptSubmit", &none)),
+            "thinking"
+        );
+        assert_eq!(line(describe_hook(Claude, "Stop", &none)), "done");
+        assert_eq!(describe_hook(Claude, "Interrupt", &none), Activity::Keep);
         let perm = json!({"tool_name": "Bash", "tool_input": {"command": "rm x"}});
         assert_eq!(
             line(describe_hook(Claude, "PermissionRequest", &perm)),

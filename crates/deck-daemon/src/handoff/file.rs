@@ -291,6 +291,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// A handoff from a build that still knew Codex: the agent is dropped, the rest stays.
+    #[test]
+    fn a_codex_agent_from_an_older_build_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let mut old = serde_json::to_value(sample()).unwrap();
+        old["sessions"][0]["model"]["projects"][0]["panels"][0]["terminals"][0]["agent"] = serde_json::json!({
+            "kind": "Codex", "status": "Working", "source": "Hooks",
+            "session_id": "abc", "first_prompt": null,
+            "since": {"secs": 1, "nanos": 0}, "activity": null,
+        });
+        fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(read(File::open(&path).unwrap()).unwrap(), sample());
+    }
+
     /// Privacy review, P-3: the reason is logged, and serde's message would quote the value.
     #[test]
     fn a_bad_file_is_reported_without_its_contents() {

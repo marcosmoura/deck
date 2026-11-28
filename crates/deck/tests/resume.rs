@@ -349,8 +349,8 @@ fn a_template_with_a_quote_or_a_dollar_is_rejected_naming_the_key() {
             "agents.claude.resume",
         ),
         (
-            r#"{ codex = { resume_latest = "codex $HOME" } }"#,
-            "agents.codex.resume_latest",
+            r#"{ opencode = { resume_latest = "opencode $HOME" } }"#,
+            "agents.opencode.resume_latest",
         ),
     ] {
         let home = Home::with(&[("agents", template)], &[]);

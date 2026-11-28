@@ -1,5 +1,5 @@
 //! `deck agent-event` and `deck hooks`, end to end. Every test points `HOME`,
-//! `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_STATE_HOME` at temp directories: the real
+//! `CLAUDE_CONFIG_DIR`, `OPENCODE_CONFIG_DIR` and `XDG_STATE_HOME` at temp directories: the real
 //! agent config is never read or written.
 
 #![allow(
@@ -212,21 +212,21 @@ fn a_symlinked_settings_file_is_written_in_place() {
 fn the_config_directories_of_the_agents_are_honoured() {
     let sb = Sandbox::new();
     let claude = sb.path("elsewhere/claude");
-    let codex = sb.path("elsewhere/codex");
+    let opencode = sb.path("elsewhere/opencode");
     let out = sb
-        .deck(&["hooks", "install", "claude", "codex"])
+        .deck(&["hooks", "install", "claude", "opencode"])
         .env("CLAUDE_CONFIG_DIR", &claude)
-        .env("CODEX_HOME", &codex)
+        .env("OPENCODE_CONFIG_DIR", &opencode)
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(claude.join("settings.json").is_file());
-    assert!(codex.join("hooks.json").is_file());
+    assert!(opencode.join("plugins/deck/tui.js").is_file());
     assert!(!sb.path("home/.claude").exists());
-    assert!(!sb.path("home/.codex").exists());
+    assert!(!sb.path("home/.config").exists());
     // Without the variables the defaults under HOME are used.
-    sb.ok(&["hooks", "install", "codex"]);
-    assert!(sb.path("home/.codex/hooks.json").is_file());
+    sb.ok(&["hooks", "install", "claude"]);
+    assert!(sb.claude_file().is_file());
 }
 
 #[test]
@@ -243,98 +243,10 @@ fn claude_uninstall_restores_the_hooks() {
     );
 }
 
-/// Codex rejects unknown fields: this checks a file against its schema by hand.
-fn assert_codex_schema(doc: &Value) {
-    let top = doc.as_object().unwrap();
-    for key in top.keys() {
-        assert!(["description", "hooks"].contains(&key.as_str()), "{key}");
-    }
-    let events = [
-        "PreModelRequest",
-        "PostModelRequest",
-        "PreToolUse",
-        "PermissionRequest",
-        "PostToolUse",
-        "PreCompact",
-        "PostCompact",
-        "SessionStart",
-        "SessionEnd",
-        "UserPromptSubmit",
-        "SubagentStart",
-        "SubagentStop",
-        "Stop",
-        "Interrupt",
-    ];
-    for (event, groups) in top["hooks"].as_object().unwrap() {
-        assert!(events.contains(&event.as_str()), "{event}");
-        for group in groups.as_array().unwrap() {
-            for key in group.as_object().unwrap().keys() {
-                assert!(["matcher", "hooks"].contains(&key.as_str()), "{key}");
-            }
-            for handler in group["hooks"].as_array().unwrap() {
-                for key in handler.as_object().unwrap().keys() {
-                    assert!(
-                        ["type", "command", "timeout", "async"].contains(&key.as_str()),
-                        "{key}"
-                    );
-                }
-                assert_eq!(handler["type"], "command");
-                assert!(handler["command"].is_string());
-                assert!(handler["timeout"].is_u64());
-            }
-        }
-    }
-}
-
-#[test]
-fn codex_install_writes_the_hooks_json_wrapper_and_status_sees_config_toml() {
-    let sb = Sandbox::new();
-    assert!(sb.ok(&["hooks", "status"]).contains("codex: not installed"));
-    sb.ok(&["hooks", "install", "codex"]);
-    let path = sb.path("home/.codex/hooks.json");
-    let doc = read_json(&path);
-    assert_codex_schema(&doc);
-    for event in [
-        "SessionStart",
-        "UserPromptSubmit",
-        "PreToolUse",
-        "PostToolUse",
-        "PermissionRequest",
-        "Stop",
-        "Interrupt",
-        "SessionEnd",
-    ] {
-        let group = &doc["hooks"][event][0];
-        assert_eq!(group["matcher"], "", "{event}");
-        assert_eq!(group["hooks"][0]["timeout"], 2, "{event}");
-        assert!(
-            group["hooks"][0]["command"]
-                .as_str()
-                .unwrap()
-                .ends_with("agent-event --agent codex")
-        );
-    }
-    let status = sb.ok(&["hooks", "status"]);
-    assert!(
-        status.contains("codex: installed (trust them in /hooks"),
-        "{status}"
-    );
-
-    // Trusted hooks and a duplicate in config.toml.
-    write(
-        &sb.path("home/.codex/config.toml"),
-        "[hooks.state.\"x\"]\ntrusted_hash = \"abc\"\n\n[[hooks.Stop]]\ncommand = \"deck agent-event --agent codex\"\n",
-    );
-    let status = sb.ok(&["hooks", "status"]);
-    assert!(status.contains("codex: installed"), "{status}");
-    assert!(status.contains("also found in config.toml"), "{status}");
-    assert!(status.contains("claude: not installed"), "{status}");
-}
-
 #[test]
 fn print_writes_nothing_and_status_notices_a_removed_binary() {
     let sb = Sandbox::new();
-    let printed = sb.ok(&["hooks", "install", "claude", "codex", "--print"]);
+    let printed = sb.ok(&["hooks", "install", "claude", "opencode", "--print"]);
     assert!(printed.contains("\"SessionEnd\""), "{printed}");
     assert!(!sb.path("home").exists());
     assert!(!sb.path("state").exists());
@@ -419,28 +331,17 @@ fn hooks_that_run_the_bare_name_are_stale_also_with_deck_on_path() {
 #[test]
 fn an_install_without_pre_tool_use_is_stale_until_installed_again() {
     let sb = Sandbox::new();
-    for agent in ["claude", "codex"] {
-        sb.ok(&["hooks", "install", agent]);
-    }
-    let strip = |path: std::path::PathBuf| {
-        let mut doc = read_json(&path);
-        doc["hooks"].as_object_mut().unwrap().remove("PreToolUse");
-        write(&path, &doc.to_string());
-    };
-    strip(sb.claude_file());
-    strip(sb.path("home/.codex/hooks.json"));
+    sb.ok(&["hooks", "install", "claude"]);
+    let mut doc = read_json(&sb.claude_file());
+    doc["hooks"].as_object_mut().unwrap().remove("PreToolUse");
+    write(&sb.claude_file(), &doc.to_string());
     let status = sb.ok(&["hooks", "status"]);
-    for agent in ["claude", "codex"] {
-        let line = status.lines().find(|l| l.starts_with(agent)).unwrap();
-        assert!(line.contains("stale: some events have no hook"), "{status}");
-    }
-    sb.ok(&["hooks", "install", "claude", "codex"]);
+    let line = status.lines().find(|l| l.starts_with("claude")).unwrap();
+    assert!(line.contains("stale: some events have no hook"), "{status}");
+    sb.ok(&["hooks", "install", "claude"]);
     let again = sb.ok(&["hooks", "status"]);
     assert!(again.contains("claude: installed"), "{again}");
-    assert!(again.contains("codex: installed"), "{again}");
-    for path in [sb.claude_file(), sb.path("home/.codex/hooks.json")] {
-        assert!(read_json(&path)["hooks"]["PreToolUse"].is_array());
-    }
+    assert!(read_json(&sb.claude_file())["hooks"]["PreToolUse"].is_array());
 }
 
 #[test]

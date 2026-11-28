@@ -472,14 +472,14 @@ fn a_seven_row_window_has_no_bar() {
 
 // The New button and menu.
 
-/// A directory with fake `claude`, `opencode` and `codex` programs: each prints where it runs
+/// A directory with fake `claude` and `opencode` programs: each prints where it runs
 /// and with which arguments, then waits for a line.
 fn fake_agents() -> tempfile::TempDir {
     let dir = tempfile::Builder::new()
         .prefix("ag")
         .tempdir_in("/tmp")
         .unwrap();
-    for name in ["claude", "opencode", "codex"] {
+    for name in ["claude", "opencode"] {
         let script = dir.path().join(name);
         fs::write(
             &script,
@@ -539,9 +539,9 @@ fn open_menu(h: &mut Harness) {
 }
 
 /// Clicks the menu item `index` of a menu opened above the bar of a 24-row window: the menu's
-/// top border is on row 16, the items follow.
+/// top border is on row 17, the items follow.
 fn pick(h: &mut Harness, index: u16) {
-    click_at(h, 12, 17 + index);
+    click_at(h, 12, 18 + index);
 }
 
 fn panels_in_sidebar(h: &Harness) -> usize {
@@ -574,14 +574,14 @@ fn project_rows_show_no_new_button_under_the_pointer() {
 fn a_click_on_new_opens_the_menu_above_the_bar_and_a_click_on_the_name_folds() {
     let mut h = attached();
     open_menu(&mut h);
-    let items: Vec<&str> = ["Terminal", "Claude", "OpenCode", "Codex"].into();
+    let items: Vec<&str> = ["Terminal", "Claude", "OpenCode"].into();
     for (i, item) in items.iter().enumerate() {
-        let row = rows(&h)[17 + i].clone();
+        let row = rows(&h)[18 + i].clone();
         assert!(row.starts_with("│ "), "{row:?}");
         assert!(row.contains(item), "{row:?}");
         assert!(row.contains(&format!("{} ", i + 1)), "{row:?}");
     }
-    assert!(rows(&h)[16].contains("╭─ New in"));
+    assert!(rows(&h)[17].contains("╭─ New in"));
     assert!(rows(&h)[22].starts_with('╰'));
     h.capture("new-menu");
     h.send_keys("\x1b");
@@ -623,14 +623,14 @@ fn the_agent_items_add_panels_running_the_fake_agents_in_the_project_root() {
     let bin = fake_agents();
     let mut h = with_agents(&bin, SIZE, &[]);
     let home = home_name(&h);
-    for (i, name) in ["claude", "opencode", "codex"].into_iter().enumerate() {
+    for (i, name) in ["claude", "opencode"].into_iter().enumerate() {
         open_menu(&mut h);
         pick(&mut h, u16::try_from(i).unwrap() + 1);
         h.wait_for_text(&format!("FAKE-{name}-ready cwd={home} args="), TIMEOUT);
     }
-    wait_until("the three panels", TIMEOUT, || {
+    wait_until("the two agent panels", TIMEOUT, || {
         let side = side(&h);
-        ["claude", "opencode", "codex"]
+        ["claude", "opencode"]
             .iter()
             .all(|n| side.iter().any(|r| r.contains(n)))
     });
@@ -653,9 +653,13 @@ fn a_missing_program_flashes_closes_the_menu_and_adds_no_panel() {
 #[test]
 fn a_configured_agent_command_is_honoured() {
     let bin = fake_agents();
-    let mut h = with_agents(&bin, SIZE, &[("agents.codex.command", "\"codex --fast\"")]);
+    let mut h = with_agents(
+        &bin,
+        SIZE,
+        &[("agents.opencode.command", "\"opencode --fast\"")],
+    );
     open_menu(&mut h);
-    h.send_keys("4");
+    h.send_keys("3");
     h.wait_for_text("args=--fast", TIMEOUT);
 }
 
@@ -710,7 +714,7 @@ fn the_menu_sits_right_above_the_bar_in_a_short_window() {
     let screen = rows(&h);
     let top = screen.iter().position(|r| r.contains("╭─ New in")).unwrap();
     let bottom = screen.iter().rposition(|r| r.starts_with('╰')).unwrap();
-    assert_eq!((top, bottom), (4, 10), "{}", h.screen_text());
+    assert_eq!((top, bottom), (5, 10), "{}", h.screen_text());
     assert!(screen[11].starts_with("  +  New"), "{}", h.screen_text());
 }
 
@@ -724,7 +728,7 @@ fn the_menu_stays_inside_a_forty_by_twelve_window() {
     let screen = rows(&h);
     assert!(screen.iter().any(|r| r.contains('╭')), "{screen:?}");
     assert!(screen.iter().any(|r| r.contains('╰')), "{screen:?}");
-    assert!(screen.iter().any(|r| r.contains("Codex")), "{screen:?}");
+    assert!(screen.iter().any(|r| r.contains("OpenCode")), "{screen:?}");
     assert!(screen.iter().any(|r| r.contains("esc close")), "{screen:?}");
 }
 

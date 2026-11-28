@@ -20,7 +20,7 @@
 | `--terminal`                                                     | terminal ids, with the program, panel and session names      |
 | the id of `focus` and `close`                                    | terminal, panel and space ids, labelled with their kind      |
 | `new -c`, `new-space --dir`, `--cwd`                             | directories                                                  |
-| `hooks` and `skills` agents                                      | `claude`, `codex`, `opencode`                                |
+| `hooks` and `skills` agents                                      | `claude`, `opencode`                                         |
 
 In bash, a name that would need quoting is not offered: a directory or a session whose name has a space, a control character or a character the shell acts on (`$`, a backquote, quotes, `*`, `?`, brackets, `;`, `&`, `|` and the like). bash inserts what `deck` answers as it is, so such a name could run a command when you press Enter; type it yourself, quoted. zsh and fish quote what they insert and offer every name.
 

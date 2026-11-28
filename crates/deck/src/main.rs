@@ -113,13 +113,13 @@ enum Command {
         #[command(subcommand)]
         command: config_cmd::ConfigCommand,
     },
-    /// Installs, removes and checks the hooks that tell deck what Claude Code and Codex do.
+    /// Installs, removes and checks the hooks that tell deck what Claude Code and OpenCode do.
     Hooks {
         #[command(subcommand)]
         command: hooks::HooksCommand,
     },
-    /// Installs, removes and checks the skill that teaches Claude Code, Codex and OpenCode to
-    /// drive deck.
+    /// Installs, removes and checks the skill that teaches Claude Code and OpenCode to drive
+    /// deck.
     Skills {
         #[command(subcommand)]
         command: skills::SkillsCommand,

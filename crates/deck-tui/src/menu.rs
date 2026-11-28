@@ -21,18 +21,13 @@ use crate::draw::{border_type, color, selection, truncate, width};
 use crate::sidebar::{ICON_CELLS, icon_slot};
 
 /// The menu's items, in order; the digit that chooses one is its position from 1.
-pub const ITEMS: [&str; 4] = ["Terminal", "Claude", "OpenCode", "Codex"];
+pub const ITEMS: [&str; 3] = ["Terminal", "Claude", "OpenCode"];
 /// The icon of each item, in the order of [`ITEMS`].
-pub const ICONS: [IconKind; 4] = [
-    IconKind::Terminal,
-    IconKind::Claude,
-    IconKind::OpenCode,
-    IconKind::Codex,
-];
+pub const ICONS: [IconKind; 3] = [IconKind::Terminal, IconKind::Claude, IconKind::OpenCode];
 /// Columns inside the borders, at least.
 const INNER: u16 = 20;
 /// Rows with the borders: the items and the hint row.
-const HEIGHT: u16 = 7;
+const HEIGHT: u16 = 6;
 /// Columns the longest project name shown in the title may take.
 const NAME_MAX: u16 = 24;
 /// What the top border takes besides the name: the corners, a dash, `" New in "`, a space
@@ -65,7 +60,6 @@ pub fn item_action(project: ProjectId, index: usize) -> Option<Act> {
         }),
         1 => Some(agent(AgentKind::Claude)),
         2 => Some(agent(AgentKind::OpenCode)),
-        3 => Some(agent(AgentKind::Codex)),
         _ => None,
     }
 }
@@ -189,7 +183,7 @@ impl App {
                 let index = menu.selected;
                 return self.menu_choose(index);
             }
-            KeyCode::Char(c @ '1'..='4') if !ctrl => {
+            KeyCode::Char(c @ '1'..='3') if !ctrl => {
                 let index = usize::from(c as u8 - b'1');
                 return self.menu_choose(index);
             }

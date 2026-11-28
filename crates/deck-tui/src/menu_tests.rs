@@ -215,7 +215,7 @@ fn without_a_project_the_new_chip_flashes_no_project() {
 fn the_menu_sits_above_the_bottom_bar_with_its_icons_and_no_gutter() {
     let a = open_by_click();
     let buf = buffer(&a);
-    let rows: Vec<String> = (16..24).map(|y| text(&buf, y, 0, 22)).collect();
+    let rows: Vec<String> = (17..24).map(|y| text(&buf, y, 0, 22)).collect();
     assert_eq!(
         rows,
         [
@@ -223,7 +223,6 @@ fn the_menu_sits_above_the_bottom_bar_with_its_icons_and_no_gutter() {
             "│ ❯  Terminal      1 │",
             "│ ✻  Claude        2 │",
             "│ ◇  OpenCode      3 │",
-            "│ ◎  Codex         4 │",
             "│ ⏎ choose  esc close│",
             "╰────────────────────╯",
             "  +  New         ↻  Re",
@@ -235,14 +234,14 @@ fn the_menu_sits_above_the_bottom_bar_with_its_icons_and_no_gutter() {
 fn the_highlighted_row_uses_the_selection_colours_and_the_hint_is_muted() {
     let a = open_by_click();
     let buf = buffer(&a);
-    let on = &buf[(10, 17)];
+    let on = &buf[(10, 18)];
     let reversed = on.modifier.contains(Modifier::REVERSED);
     let themed = on.bg == color(a.theme.selection_bg) && on.fg == color(a.theme.selection_fg);
     assert!(reversed || themed);
     // The highlight covers the icon.
-    assert_eq!(buf[(2, 17)].modifier, on.modifier);
+    assert_eq!(buf[(2, 18)].modifier, on.modifier);
     assert_eq!(buf[(10, 21)].fg, color(a.theme.muted));
-    assert_eq!(buf[(10, 16)].fg, color(a.theme.border));
+    assert_eq!(buf[(10, 17)].fg, color(a.theme.border));
     assert_eq!(buf[(0, 18)].fg, color(a.theme.border));
 }
 
@@ -281,10 +280,10 @@ fn the_menu_sits_right_above_the_bottom_bar_whatever_the_window_height() {
     a.open_new_menu(ProjectId(1));
     let rect = a.menu_rect().unwrap();
     // 16 rows: the sidebar's bar is row 15, the menu's last row is 14.
-    assert_eq!((rect.x, rect.y, rect.y + rect.height - 1), (0, 8, 14));
+    assert_eq!((rect.x, rect.y, rect.y + rect.height - 1), (0, 9, 14));
     let buf = buffer(&a);
     assert!(text(&buf, 14, 0, 5).starts_with('╰'));
-    assert!(text(&buf, 8, 0, 5).starts_with('╭'));
+    assert!(text(&buf, 9, 0, 5).starts_with('╭'));
 }
 
 #[test]
@@ -312,7 +311,7 @@ fn the_menu_stays_inside_a_small_window_and_over_a_narrow_sidebar() {
     let mut a = app_with(&config, (100, 24), mockup());
     a.open_new_menu(ProjectId(2));
     let rect = a.menu_rect().unwrap();
-    assert_eq!((rect.x, rect.y, rect.width), (0, 16, 22));
+    assert_eq!((rect.x, rect.y, rect.width), (0, 17, 22));
 }
 
 #[test]
@@ -321,7 +320,7 @@ fn with_the_sidebar_hidden_the_menu_is_at_the_top_right_of_the_window() {
     prefix(&mut a);
     ch(&mut a, 'N');
     let rect = a.menu_rect().unwrap();
-    assert_eq!((rect.x, rect.y, rect.width, rect.height), (67, 0, 33, 7));
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (67, 0, 33, 6));
     assert!(text(&buffer(&a), 0, 67, 100).contains("New in terminal-multiplexer"));
 }
 
@@ -397,7 +396,7 @@ fn the_keys_move_and_choose() {
     for _ in 0..6 {
         press(&mut a, ct::KeyCode::Down);
     }
-    assert_eq!(sel(&a), 3);
+    assert_eq!(sel(&a), 2);
     // Other letters, the prefix and the sidebar's keys do nothing while it is open.
     assert!(ch(&mut a, 'c').is_empty());
     prefix(&mut a);
@@ -407,7 +406,7 @@ fn the_keys_move_and_choose() {
         press(&mut a, ct::KeyCode::Enter),
         [act(Act::NewPanelWith {
             project: ProjectId(2),
-            launch: PanelLaunch::Agent(AgentKind::Codex)
+            launch: PanelLaunch::Agent(AgentKind::OpenCode)
         })]
     );
     assert!(a.menu.is_none());
@@ -433,11 +432,9 @@ fn the_digits_choose_the_items_and_esc_and_q_close() {
     assert_eq!(ch(&mut a, '2'), [launch(AgentKind::Claude)]);
     let mut a = open_by_click();
     assert_eq!(ch(&mut a, '3'), [launch(AgentKind::OpenCode)]);
-    let mut a = open_by_click();
-    assert_eq!(ch(&mut a, '4'), [launch(AgentKind::Codex)]);
     assert!(a.menu.is_none());
     let mut a = open_by_click();
-    assert!(ch(&mut a, '5').is_empty() && a.menu.is_some());
+    assert!(ch(&mut a, '4').is_empty() && a.menu.is_some());
     press(&mut a, ct::KeyCode::Esc);
     assert!(a.menu.is_none());
     let mut a = open_by_click();
@@ -496,16 +493,16 @@ fn choosing_on_a_folded_project_also_unfolds_it() {
 fn hover_moves_the_highlight_and_a_click_on_an_item_chooses_it() {
     let mut a = open_by_click();
     moved(&mut a, 12, 20);
-    assert_eq!(a.menu.as_ref().unwrap().selected, 3);
+    assert_eq!(a.menu.as_ref().unwrap().selected, 2);
     assert!(a.take_dirty());
     moved(&mut a, 13, 20);
     assert!(!a.take_dirty());
     // The border and the hint row are not items.
-    moved(&mut a, 12, 16);
-    moved(&mut a, 12, 22);
-    assert_eq!(a.menu.as_ref().unwrap().selected, 3);
+    moved(&mut a, 12, 17);
+    moved(&mut a, 12, 21);
+    assert_eq!(a.menu.as_ref().unwrap().selected, 2);
     assert_eq!(
-        down(&mut a, 12, 19),
+        down(&mut a, 12, 20),
         [act(Act::NewPanelWith {
             project: ProjectId(2),
             launch: PanelLaunch::Agent(AgentKind::OpenCode)
@@ -651,12 +648,11 @@ fn logo_at(buf: &Buffer, x: u16, y: u16) -> Option<u32> {
 fn with_images_the_menu_items_draw_logos_sent_before_the_frame() {
     let mut a = menu_with_images();
     // Not sent yet: text icons.
-    assert_eq!(text(&buffer(&a), 18, 2, 4), "\u{ec82} ");
+    assert_eq!(text(&buffer(&a), 19, 2, 4), "\u{ec82} ");
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let buf = buffer(&a);
-    // The terminal and the three agents have images at columns 2 and 3.
-    assert!(logo_at(&buf, 2, 17).is_some());
+    // The terminal and the two agents have images at columns 2 and 3.
     let ids: Vec<u32> = (18..21)
         .map(|y| logo_at(&buf, 2, y).unwrap_or_else(|| panic!("no logo on row {y}")))
         .collect();
@@ -666,8 +662,8 @@ fn with_images_the_menu_items_draw_logos_sent_before_the_frame() {
         assert!(images.order.iter().any(|(i, _)| i == id), "{id:x}");
     }
     // Labels and digits sit where they did.
-    assert_eq!(text(&buf, 18, 5, 11), "Claude");
-    assert_eq!(text(&buf, 18, 19, 20), "2");
+    assert_eq!(text(&buf, 19, 5, 11), "Claude");
+    assert_eq!(text(&buf, 19, 19, 20), "2");
 }
 
 #[test]
@@ -679,7 +675,7 @@ fn the_highlighted_logo_is_sent_in_the_selection_colour() {
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let buf = buffer(&a);
-    let id = logo_at(&buf, 2, 19).expect("logo on the highlighted row");
+    let id = logo_at(&buf, 2, 20).expect("logo on the highlighted row");
     let (_, pair) = *a
         .images
         .as_ref()
@@ -697,7 +693,7 @@ fn the_highlighted_logo_is_sent_in_the_selection_colour() {
         .0;
     assert_eq!(pair.rgb, shown);
     // An unselected logo is sent in another colour.
-    let other = logo_at(&buf, 2, 20).unwrap();
+    let other = logo_at(&buf, 2, 19).unwrap();
     let (_, other_pair) = *a
         .images
         .as_ref()

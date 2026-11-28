@@ -1,6 +1,6 @@
 //! The Resume button and dialog, end to end: the real `deck` in a PTY, fixture trees in a
-//! temp `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, and fake `claude`, `codex` and `opencode`
-//! `#!/bin/sh` scripts on a `PATH` that holds only them. Every
+//! temp `CLAUDE_CONFIG_DIR`, and fake `claude` and `opencode` `#!/bin/sh` scripts on a
+//! `PATH` that holds only them. Every
 //! test has its own `HOME`; no real agent runs and nothing of the user's is read.
 
 #![allow(
@@ -24,7 +24,6 @@ const SIZE: (u16, u16) = (100, 24);
 const PREFIX: &[u8] = b"\x1b ";
 const UUID_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const UUID_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
-const UUID_X: &str = "11111111-1111-4111-8111-111111111111";
 /// The bar row of the 24-row window, 0-based.
 const BAR_ROW: u16 = 23;
 /// A column on the `Resume` chip of the 28-column sidebar.
@@ -42,7 +41,7 @@ impl Sandbox {
             .tempdir_in("/tmp")
             .unwrap();
         let root = Self { root };
-        for dir in ["home", "claude", "codex", "bin"] {
+        for dir in ["home", "claude", "bin"] {
             fs::create_dir_all(root.path(dir)).unwrap();
         }
         root
@@ -60,7 +59,6 @@ impl Sandbox {
             .config_unset("sidebar")
             .env("HOME", &self.path("home").to_string_lossy())
             .env("CLAUDE_CONFIG_DIR", &self.path("claude").to_string_lossy())
-            .env("CODEX_HOME", &self.path("codex").to_string_lossy())
             .env("XDG_DATA_HOME", &self.path("home/data").to_string_lossy())
             .env(
                 "XDG_CONFIG_HOME",
@@ -79,39 +77,24 @@ impl Sandbox {
         age_file(&dir.join(format!("{id}.jsonl")), &line, age);
     }
 
-    /// A Codex rollout `age` seconds old.
-    fn codex(&self, id: &str, title: &str, cwd: &str, age: u64) {
-        let dir = self.path("codex/sessions/2026/11/22");
-        fs::create_dir_all(&dir).unwrap();
-        let meta = format!(
-            "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\",\"cwd\":\"{cwd}\"}}}}\n"
-        );
-        let msg = format!(
-            "{{\"type\":\"event_msg\",\"payload\":{{\"type\":\"user_message\",\"message\":\"{title}\"}}}}\n"
-        );
-        age_file(
-            &dir.join(format!("rollout-2026-11-22T10-00-00-{id}.jsonl")),
-            &(meta + &msg),
-            age,
-        );
-    }
-
     fn script(&self, name: &str, body: &str) {
         let path = self.path("bin").join(name);
         fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
-    /// A fake `claude` or `codex`: records `<directory>|<arguments>` and waits for input.
-    fn agent(&self, name: &str) {
+    /// What a fake agent runs: records `<directory>|<arguments>` and waits for input.
+    fn recording(&self, name: &str) -> String {
         let rec = self.path(&format!("bin/{name}.rec"));
-        self.script(
-            name,
-            &format!(
-                "printf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> '{}'\nread line\n",
-                rec.display()
-            ),
-        );
+        format!(
+            "printf '%s|%s\\n' \"$(pwd -P)\" \"$*\" >> '{}'\nread line\n",
+            rec.display()
+        )
+    }
+
+    /// A fake `claude`.
+    fn agent(&self, name: &str) {
+        self.script(name, &self.recording(name));
     }
 
     /// The recorded starts of a fake agent.
@@ -128,8 +111,8 @@ impl Sandbox {
         self.starts(name).remove(0)
     }
 
-    /// A fake `opencode` whose `session list` prints `sessions` after `delay` seconds, or
-    /// fails.
+    /// A fake `opencode` whose `api session.list` prints `sessions` after `delay` seconds, or
+    /// fails. Run otherwise (a resume), it records its start as [`Sandbox::agent`] does.
     fn opencode(&self, sessions: &[(&str, &str, &str, u64)], delay: u32, fail: bool) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -139,9 +122,8 @@ impl Sandbox {
             .iter()
             .map(|(id, title, dir, age)| {
                 format!(
-                    "{{\"id\":\"{id}\",\"title\":\"{title}\",\"updated\":{},\"created\":{},\"projectId\":\"p\",\"directory\":\"{dir}\"}}",
-                    now - age,
-                    now - age
+                    "{{\"id\":\"{id}\",\"projectID\":\"p\",\"title\":\"{title}\",\"location\":{{\"directory\":\"{dir}\"}},\"time\":{{\"created\":{ms},\"updated\":{ms}}}}}",
+                    ms = (now - age) * 1000
                 )
             })
             .collect();
@@ -153,11 +135,15 @@ impl Sandbox {
         let body = if fail {
             "exit 1\n".to_string()
         } else {
-            format!("printf '%s\\n' '[{}]'\n", items.join(","))
+            format!(
+                "printf '%s\\n' '{{\"data\":[{}],\"cursor\":null}}'\n",
+                items.join(",")
+            )
         };
+        let resume = self.recording("opencode");
         self.script(
             "opencode",
-            &format!("if [ \"$1\" = session ] && [ \"$2\" = list ]; then\n{sleep}{body}exit 0\nfi\nread line\n"),
+            &format!("if [ \"$1\" = api ] && [ \"$2\" = session.list ]; then\n{sleep}{body}exit 0\nfi\n{resume}"),
         );
     }
 }
@@ -170,19 +156,20 @@ fn age_file(path: &std::path::Path, text: &str, age: u64) {
         .unwrap();
 }
 
-/// The fixtures most tests use: two Claude sessions, one OpenCode, one Codex.
+/// The fixtures most tests use: two Claude sessions and two OpenCode ones.
 fn fixtures(sb: &Sandbox) {
     let root = sb.path("home").display().to_string();
     sb.claude(UUID_A, "Fix the login redirect", &root, 2 * 3600);
     sb.claude(UUID_B, "Add the rate limit", &root, 5 * 86_400);
-    sb.codex(UUID_X, "Write the parser", &root, 60);
     sb.opencode(
-        &[("ses_one", "Rework login form", &root, 3 * 86_400)],
+        &[
+            ("ses_two", "Write the parser", &root, 60),
+            ("ses_one", "Rework login form", &root, 3 * 86_400),
+        ],
         0,
         false,
     );
     sb.agent("claude");
-    sb.agent("codex");
 }
 
 fn start(sb: &Sandbox) -> Harness {
@@ -279,7 +266,7 @@ fn panel_names(h: &Harness, project: &str) -> Vec<String> {
 }
 
 #[test]
-fn clicking_restore_opens_three_columns_newest_first_with_title_directory_and_age() {
+fn clicking_restore_opens_two_columns_newest_first_with_title_directory_and_age() {
     let sb = Sandbox::new();
     fixtures(&sb);
     let mut h = start(&sb);
@@ -294,8 +281,7 @@ fn clicking_restore_opens_three_columns_newest_first_with_title_directory_and_ag
     }
     for text in [
         "Claude Code (2)",
-        "OpenCode (1)",
-        "Codex (1)",
+        "OpenCode (2)",
         "2h ago",
         "5d ago",
         "3d ago",
@@ -306,11 +292,12 @@ fn clicking_restore_opens_three_columns_newest_first_with_title_directory_and_ag
     }
     let screen = h.screen_text();
     assert!(screen.contains("Claude Code (2)"), "{screen}");
-    assert!(screen.contains("OpenCode (1)") && screen.contains("Codex (1)"));
+    assert!(screen.contains("OpenCode (2)") && !screen.contains("Codex"));
     assert!(screen.contains("2h ago") && screen.contains("5d ago") && screen.contains("3d ago"));
     assert!(screen.contains("1m ago"));
     // The newest Claude session is above the older one; the directory line is below a title.
     assert!(row_of(&h, "Fix the login redirect") < row_of(&h, "Add the rate limit"));
+    assert!(row_of(&h, "Write the parser") < row_of(&h, "Rework login form"));
     assert!(rows(&h)[row_of(&h, "Fix the login redirect") + 1].contains("2h ago"));
     assert!(screen.contains("⏎ resume  ←→ column  ↑↓ row  type to filter  esc close"));
     h.capture("restore");
@@ -366,9 +353,7 @@ fn a_slow_opencode_leaves_its_column_loading_while_the_others_fill() {
     open_by_click(&mut h);
     wait_until("the other columns and the loading one", TIMEOUT, || {
         let s = h.screen_text();
-        s.contains("Fix the login redirect")
-            && s.contains("Write the parser")
-            && s.contains("loading…")
+        s.contains("Fix the login redirect") && s.contains("loading…")
     });
     assert!(!h.screen_text().contains("Rework login form"));
     // It joins in once its list is done.
@@ -404,7 +389,7 @@ fn typing_filters_all_columns_escape_clears_and_a_second_escape_closes() {
     });
     let s = h.screen_text();
     assert!(s.contains("Fix the login redirect") && s.contains("Rework login form"));
-    assert!(s.contains("Claude Code (1)") && s.contains("OpenCode (1)") && s.contains("Codex (0)"));
+    assert!(s.contains("Claude Code (1)") && s.contains("OpenCode (1)"));
     h.send_keys(ESC);
     h.wait_for_text("Write the parser", TIMEOUT);
     assert!(h.screen_text().contains("> █"));
@@ -413,29 +398,25 @@ fn typing_filters_all_columns_escape_clears_and_a_second_escape_closes() {
 }
 
 #[test]
-fn right_down_enter_on_the_codex_column_resumes_that_session_in_a_new_active_panel() {
+fn right_down_enter_on_the_opencode_column_resumes_that_session_in_a_new_active_panel() {
     let sb = Sandbox::new();
     fixtures(&sb);
-    // No OpenCode sessions: the arrow skips the empty column.
-    sb.opencode(&[], 0, false);
     let mut h = start(&sb);
     open_by_click(&mut h);
-    h.wait_for_text("Write the parser", TIMEOUT);
+    h.wait_for_text("Rework login form", TIMEOUT);
     h.wait_for_text("Fix the login redirect", TIMEOUT);
-    // The dialog's OpenCode column must be answered before the arrow skips it.
-    h.wait_for_text("OpenCode (0)", TIMEOUT);
     h.send_keys(RIGHT);
     h.send_keys(DOWN);
     h.send_keys("\r");
-    let start = sb.wait_start("codex");
+    let start = sb.wait_start("opencode");
     assert_eq!(
         start,
-        format!("{}|resume {UUID_X}", sb.path("home").display())
+        format!("{}|--session ses_one", sb.path("home").display())
     );
     wait_gone(&h, "Restore agent session");
     wait_until("the new panel active", TIMEOUT, || {
         rows(&h).iter().enumerate().any(|(y, r)| {
-            h.is_active_row(y) && r.chars().take(28).collect::<String>().contains("codex")
+            h.is_active_row(y) && r.chars().take(28).collect::<String>().contains("opencode")
         })
     });
     assert!(sb.starts("claude").is_empty());
@@ -450,10 +431,8 @@ fn a_session_opens_in_the_project_that_holds_its_directory_else_in_the_active_on
     let inside = site.join("pkg").display().to_string();
     let outside = sb.path("home/elsewhere").display().to_string();
     sb.claude(UUID_A, "Fix the login redirect", &inside, 600);
-    sb.codex(UUID_X, "Write the parser", &outside, 1200);
-    sb.opencode(&[], 0, false);
+    sb.opencode(&[("ses_two", "Write the parser", &outside, 1200)], 0, false);
     sb.agent("claude");
-    sb.agent("codex");
     let mut h = start(&sb);
     let out = h.run_deck(&["new-space", "zeta-site", "--dir", &site.to_string_lossy()]);
     assert!(out.status.success(), "{}", support::stderr(&out));
@@ -483,19 +462,18 @@ fn a_session_opens_in_the_project_that_holds_its_directory_else_in_the_active_on
     // The first project, the one that was active, got no panel from the Claude session.
     assert!(!projects(&h)[0].1.iter().any(|r| r.contains("claude")));
 
-    // The Codex session is in neither project's root... but the first project holds the home
-    // directory, so the session goes where the longest root says: the first project.
+    // The OpenCode session is in neither project's root... but the first project holds the
+    // home directory, so the session goes where the longest root says: the first project.
     click_at(&mut h, 10, 3);
     open_by_click(&mut h);
     h.wait_for_text("Write the parser", TIMEOUT);
     h.send_keys(RIGHT);
-    h.send_keys(RIGHT);
     h.send_keys("\r");
-    sb.wait_start("codex");
+    sb.wait_start("opencode");
     wait_until("the panel in the active project", TIMEOUT, || {
         projects(&h)
             .first()
-            .is_some_and(|(_, panels)| panels.iter().any(|r| r.contains("codex")))
+            .is_some_and(|(_, panels)| panels.iter().any(|r| r.contains("opencode")))
     });
 }
 
@@ -504,19 +482,26 @@ fn a_session_outside_every_project_opens_in_the_active_project() {
     let sb = Sandbox::new();
     let elsewhere = sb.path("elsewhere");
     fs::create_dir_all(&elsewhere).unwrap();
-    sb.codex(UUID_X, "Write the parser", &elsewhere.to_string_lossy(), 60);
-    sb.opencode(&[], 0, false);
-    sb.agent("codex");
+    sb.opencode(
+        &[(
+            "ses_two",
+            "Write the parser",
+            &elsewhere.to_string_lossy(),
+            60,
+        )],
+        0,
+        false,
+    );
     let mut h = start(&sb);
     open_by_click(&mut h);
     h.wait_for_text("Write the parser", TIMEOUT);
     h.send_keys("\r");
-    let start = sb.wait_start("codex");
-    assert_eq!(start, format!("{}|resume {UUID_X}", elsewhere.display()));
+    let start = sb.wait_start("opencode");
+    assert_eq!(start, format!("{}|--session ses_two", elsewhere.display()));
     wait_until("the panel in the only project", TIMEOUT, || {
         projects(&h)
             .first()
-            .is_some_and(|(_, panels)| panels.iter().any(|r| r.contains("codex")))
+            .is_some_and(|(_, panels)| panels.iter().any(|r| r.contains("opencode")))
     });
 }
 
@@ -555,8 +540,14 @@ fn mouse_selects_resumes_closes_and_the_wheel_scrolls_one_column() {
         let id = format!("{i:08}-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
         sb.claude(&id, &format!("Session {i:02} of many"), &root, 60 * (i + 1));
     }
-    sb.codex(UUID_X, "Write the parser", &root, 60);
-    sb.opencode(&[("ses_one", "Rework login form", &root, 120)], 0, false);
+    sb.opencode(
+        &[
+            ("ses_two", "Write the parser", &root, 60),
+            ("ses_one", "Rework login form", &root, 120),
+        ],
+        0,
+        false,
+    );
     sb.agent("claude");
     let mut h = start(&sb);
     open_by_click(&mut h);
@@ -682,7 +673,7 @@ fn a_narrow_window_shows_one_column_and_tab_switches() {
     h.wait_for_text("Fix the login redirect", TIMEOUT);
     assert!(!h.screen_text().contains("Write the parser"));
     h.send_keys("\t");
-    h.wait_for_text("‹ ◇  OpenCode (1) ›", TIMEOUT);
+    h.wait_for_text("‹ ◇  OpenCode (2) ›", TIMEOUT);
     h.wait_for_text("Rework login form", TIMEOUT);
     assert!(!h.screen_text().contains("Fix the login redirect"));
     h.capture("restore-narrow");

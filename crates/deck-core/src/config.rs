@@ -329,7 +329,6 @@ pub struct AgentConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentsConfig {
     pub claude: AgentConfig,
-    pub codex: AgentConfig,
     pub opencode: AgentConfig,
 }
 
@@ -337,7 +336,6 @@ impl AgentsConfig {
     pub fn get(&self, kind: AgentKind) -> &AgentConfig {
         match kind {
             AgentKind::Claude => &self.claude,
-            AgentKind::Codex => &self.codex,
             AgentKind::OpenCode => &self.opencode,
         }
     }
@@ -345,7 +343,6 @@ impl AgentsConfig {
     fn get_mut(&mut self, kind: AgentKind) -> &mut AgentConfig {
         match kind {
             AgentKind::Claude => &mut self.claude,
-            AgentKind::Codex => &mut self.codex,
             AgentKind::OpenCode => &mut self.opencode,
         }
     }
@@ -365,7 +362,6 @@ impl Default for AgentsConfig {
                 "claude --resume {session_id}",
                 "claude --continue",
             ),
-            codex: one("codex", "codex resume {session_id}", "codex resume --last"),
             opencode: one(
                 "opencode",
                 "opencode --session {session_id}",
@@ -629,6 +625,11 @@ fn apply(
                 .as_table()
                 .ok_or_else(|| bad(key, "expected a table"))?;
             for (name, value) in agents {
+                // Codex was dropped (DECK-53): its section in an old config is ignored
+                // without a warning, whatever it holds.
+                if name == "codex" {
+                    continue;
+                }
                 let path = format!("agents.{name}");
                 let Some(kind) = AgentKind::parse(name) else {
                     warnings.push(Warning::unknown_key(&path));
@@ -858,12 +859,11 @@ mod tests {
     #[test]
     fn agent_commands_are_checked() {
         let p = Config::parse(
-            "[agents.claude]\ncommand = \"claude --model fast\"\n[agents.codex]\ncommand = \"/opt/bin/codex\"",
+            "[agents.claude]\ncommand = \"claude --model fast\"\n[agents.opencode]\ncommand = \"/opt/bin/opencode\"",
         )
         .unwrap();
         assert_eq!(p.config.agents.claude.command, "claude --model fast");
-        assert_eq!(p.config.agents.codex.command, "/opt/bin/codex");
-        assert_eq!(p.config.agents.opencode.command, "opencode");
+        assert_eq!(p.config.agents.opencode.command, "/opt/bin/opencode");
         for text in [
             "[agents.claude]\ncommand = \"claude $HOME\"",
             "[agents.claude]\ncommand = \"claude 'x'\"",
@@ -889,10 +889,9 @@ mod tests {
         let c = Config::default();
         assert!(c.resume_agents);
         assert_eq!(c.agents.claude.command, "claude");
-        assert_eq!(c.agents.codex.command, "codex");
         assert_eq!(c.agents.opencode.command, "opencode");
         assert_eq!(c.agents.claude.resume, "claude --resume {session_id}");
-        assert_eq!(c.agents.codex.resume_latest, "codex resume --last");
+        assert_eq!(c.agents.opencode.resume_latest, "opencode --continue");
         let p = Config::parse(
             "resume_agents = false\n[agents.claude]\nresume = \"cc -r {session_id}\"\nresume_latest = \"cc -c\"",
         )
@@ -900,17 +899,17 @@ mod tests {
         assert!(!p.config.resume_agents);
         assert_eq!(p.config.agents.claude.resume, "cc -r {session_id}");
         assert_eq!(p.config.agents.claude.resume_latest, "cc -c");
-        assert_eq!(p.config.agents.codex, c.agents.codex);
+        assert_eq!(p.config.agents.opencode, c.agents.opencode);
         for (text, key) in [
             (
                 "[agents.claude]\nresume = \"claude 'x'\"",
                 "agents.claude.resume",
             ),
             (
-                "[agents.codex]\nresume = \"codex $HOME\"",
-                "agents.codex.resume",
+                "[agents.opencode]\nresume = \"opencode $HOME\"",
+                "agents.opencode.resume",
             ),
-            ("[agents.codex]\nresume = \"\"", "agents.codex.resume"),
+            ("[agents.opencode]\nresume = \"\"", "agents.opencode.resume"),
             (
                 "[agents.opencode]\nresume_latest = \"oc \\\\x\"",
                 "agents.opencode.resume_latest",
@@ -933,14 +932,13 @@ mod tests {
     fn the_agent_process_lists_default_and_can_be_set() {
         let c = Config::default();
         assert_eq!(c.agents.claude.process, ["claude"]);
-        assert_eq!(c.agents.codex.process, ["codex"]);
         assert_eq!(c.agents.opencode.process, ["opencode"]);
         let p = Config::parse(
-            "[agents.claude]\nprocess = [\"claude\", \"cc\"]\n[agents.vim]\nx = 1\n[agents.codex]\nrun = 1",
+            "[agents.claude]\nprocess = [\"claude\", \"cc\"]\n[agents.vim]\nx = 1\n[agents.opencode]\nrun = 1",
         )
         .unwrap();
         assert_eq!(p.config.agents.claude.process, ["claude", "cc"]);
-        assert_eq!(p.config.agents.codex.process, ["codex"]);
+        assert_eq!(p.config.agents.opencode.process, ["opencode"]);
         assert_eq!(p.warnings.len(), 2, "{:?}", p.warnings);
         for text in [
             "agents = 1",
@@ -950,6 +948,16 @@ mod tests {
         ] {
             assert!(Config::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn an_old_codex_section_is_ignored_silently() {
+        let p = Config::parse(
+            "[agents.codex]\nprocess = [\"codex\"]\ncommand = \"codex $HOME\"\nresume = 1\nrun = 1",
+        )
+        .unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert_eq!(p.config.agents, AgentsConfig::default());
     }
 
     #[test]

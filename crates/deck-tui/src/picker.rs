@@ -807,7 +807,7 @@ mod tests {
         a.open_picker();
         // The listing of another request arrives before the picker's own answer.
         a.on_server(ServerMsg::Response(Response::AgentSessions {
-            kind: deck_core::agents::AgentKind::Codex,
+            kind: deck_core::agents::AgentKind::OpenCode,
             sessions: Vec::new(),
             error: Some("timed out".into()),
         }));

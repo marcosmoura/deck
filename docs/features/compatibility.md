@@ -54,7 +54,7 @@ The check has limits. It does not see an e-mail or IP address, text that is enco
 
 Programs that need an account or show private data are not recorded. Check them by hand after a change to the terminal, input or rendering code, in deck inside a Ghostty or kitty window and inside a plain terminal:
 
-- Claude Code, Codex and OpenCode: start; type a multi-line prompt with Shift+Enter; scroll their output (wheel and Page Up); open a permission dialog and answer it.
+- Claude Code and OpenCode: start; type a multi-line prompt with Shift+Enter; scroll their output (wheel and Page Up); open a permission dialog and answer it.
 - `ssh localhost`: the prompt, a full-screen program inside it, resize.
 - tmux inside deck: start, split, detach and re-attach, the prefix keys.
 - vim or neovim with `:set mouse=a`: click, drag-select, wheel.

@@ -1,5 +1,5 @@
 //! `deck skills`: installs, removes and checks the agent skill deck ships (`skills/deck`,
-//! built into the binary) in the skills directories of Claude Code, Codex and OpenCode.
+//! built into the binary) in the skills directories of Claude Code and OpenCode.
 //!
 //! A skill directory is deck's when it holds only a `SKILL.md` whose front matter names the
 //! skill, or when it is a symlink to such a directory (the old `ln -s` install) or to nothing.
@@ -46,17 +46,15 @@ pub enum SkillsCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum SkillAgent {
     Claude,
-    Codex,
     Opencode,
 }
 
 impl SkillAgent {
-    const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Opencode];
+    const ALL: [Self; 2] = [Self::Claude, Self::Opencode];
 
     fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
-            Self::Codex => "codex",
             Self::Opencode => "opencode",
         }
     }
@@ -69,7 +67,6 @@ impl SkillAgent {
             Self::Claude => set("CLAUDE_CONFIG_DIR")
                 .map_or_else(|| home().map(|h| h.join(".claude")), Ok)?
                 .join("skills"),
-            Self::Codex => home()?.join(".agents").join("skills"),
             Self::Opencode => set("OPENCODE_CONFIG_DIR")
                 .map_or_else(
                     || {

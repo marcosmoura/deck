@@ -23,7 +23,7 @@ use crate::sidebar::Hover;
 
 const LEFT: ct::MouseButton = ct::MouseButton::Left;
 /// The window the dialog tests use: the dialog is 90 columns wide at column 5 and 24 rows high
-/// at row 3; its list starts on row 8, its columns at 7, 36 and 65.
+/// at row 3; its list starts on row 8, the text of its columns at 7 and 51.
 const SIZE: (u16, u16) = (100, 30);
 const NOW: u64 = 1_700_000_000;
 
@@ -102,16 +102,6 @@ fn opencode() -> Vec<AgentSession> {
     )]
 }
 
-fn codex() -> Vec<AgentSession> {
-    vec![session(
-        AgentKind::Codex,
-        "x1",
-        "Write the parser",
-        "/elsewhere/deep/dir",
-        60,
-    )]
-}
-
 fn answer(a: &mut App, kind: AgentKind, sessions: Vec<AgentSession>, error: Option<&str>) {
     a.on_server(ServerMsg::Response(Response::AgentSessions {
         kind,
@@ -120,13 +110,12 @@ fn answer(a: &mut App, kind: AgentKind, sessions: Vec<AgentSession>, error: Opti
     }));
 }
 
-/// Opens the dialog by `prefix R` and answers all three columns.
+/// Opens the dialog by `prefix R` and answers both columns.
 fn opened() -> App {
     let mut a = app();
     open(&mut a);
     answer(&mut a, AgentKind::Claude, claude(), None);
     answer(&mut a, AgentKind::OpenCode, opencode(), None);
-    answer(&mut a, AgentKind::Codex, codex(), None);
     a
 }
 
@@ -242,41 +231,30 @@ fn opening_asks_each_agent_at_once_and_routes_answers_by_kind_never_by_the_queue
             limit: 50,
         }))
     };
-    assert_eq!(
-        outs,
-        [
-            ask(AgentKind::Claude),
-            ask(AgentKind::OpenCode),
-            ask(AgentKind::Codex)
-        ]
-    );
+    assert_eq!(outs, [ask(AgentKind::Claude), ask(AgentKind::OpenCode)]);
     assert!(a.requests.is_empty(), "the picker's queue is not used");
     // Answers in any order land in their own columns.
-    answer(&mut a, AgentKind::Codex, codex(), None);
+    answer(&mut a, AgentKind::OpenCode, opencode(), None);
     let restore = a.restore.as_ref().unwrap();
     assert_eq!(restore.cols[0].load, Load::Loading);
-    assert_eq!(restore.cols[1].load, Load::Loading);
-    assert!(matches!(restore.cols[2].load, Load::Ready(_)));
+    assert!(matches!(restore.cols[1].load, Load::Ready(_)));
     assert!(a.requests.is_empty());
 }
 
 #[test]
-fn the_dialog_draws_three_columns_with_title_directory_and_age() {
+fn the_dialog_draws_two_columns_with_title_directory_and_age() {
     let a = opened();
     let text = dialog(&a);
     for want in [
         "Restore agent session",
         "Claude Code (2)",
         "OpenCode (1)",
-        "Codex (1)",
         "Fix the login redirect",
-        "…Projects/budget · 2h ago",
+        "~/Projects/budget · 2h ago",
         "Add rate limit",
         "/w/web/api · 5d ago",
         "Rework login form",
         "~/Projects/web · 3d ago",
-        "Write the parser",
-        "…ewhere/deep/dir · 1m ago",
         "> █",
         "⏎ resume  ←→ column  ↑↓ row  type to filter  esc close",
     ] {
@@ -295,30 +273,30 @@ fn the_dialog_draws_three_columns_with_title_directory_and_age() {
     assert_eq!(buf[(7, 6)].fg, ratatui::style::Color::Rgb(0xd9, 0x77, 0x57));
     assert!(buf[(10, 6)].modifier.contains(Modifier::BOLD));
     assert_eq!(buf[(10, 6)].fg, color(a.theme.accent));
-    assert_ne!(buf[(36, 6)].fg, color(a.theme.accent));
-    assert_ne!(buf[(39, 6)].fg, color(a.theme.accent));
+    assert_ne!(buf[(51, 6)].fg, color(a.theme.accent));
+    assert_ne!(buf[(54, 6)].fg, color(a.theme.accent));
+    assert!(!text.contains("Codex"), "{text}");
 }
 
 #[test]
 fn a_column_shows_loading_its_error_or_no_sessions() {
     let mut a = app();
     open(&mut a);
-    answer(&mut a, AgentKind::Claude, claude(), None);
     answer(&mut a, AgentKind::OpenCode, vec![], Some("opencode: boom"));
     let text = dialog(&a);
     assert!(text.contains("opencode: boom"), "{text}");
     assert!(text.contains("loading…"), "{text}");
     let buf = buffer(&a);
-    assert_eq!(buf[(37, 8)].fg, color(a.theme.warning));
-    assert_eq!(buf[(66, 8)].fg, color(a.theme.muted));
-    answer(&mut a, AgentKind::Codex, vec![], None);
+    assert_eq!(buf[(51, 8)].fg, color(a.theme.warning));
+    assert_eq!(buf[(7, 8)].fg, color(a.theme.muted));
+    answer(&mut a, AgentKind::Claude, vec![], None);
     let text = dialog(&a);
     assert!(!text.contains("loading…"));
     assert!(
-        text.contains("Codex (0)") && text.contains("no sessions"),
+        text.contains("Claude Code (0)") && text.contains("no sessions"),
         "{text}"
     );
-    assert_eq!(buffer(&a)[(66, 8)].fg, color(a.theme.muted));
+    assert_eq!(buffer(&a)[(7, 8)].fg, color(a.theme.muted));
 }
 
 #[test]
@@ -326,7 +304,6 @@ fn a_slow_column_never_blocks_the_others() {
     let mut a = app();
     open(&mut a);
     answer(&mut a, AgentKind::Claude, claude(), None);
-    answer(&mut a, AgentKind::Codex, codex(), None);
     assert!(dialog(&a).contains("loading…"));
     // Keys work while it loads, and its late answer joins in.
     press(&mut a, ct::KeyCode::Down);
@@ -343,7 +320,6 @@ fn typing_filters_all_columns_and_escape_clears_before_it_closes() {
     let text = dialog(&a);
     assert!(text.contains("> login█"), "{text}");
     assert!(text.contains("Claude Code (1)") && text.contains("OpenCode (1)"));
-    assert!(text.contains("Codex (0)") && text.contains("no sessions"));
     assert!(!text.contains("Add rate limit"));
     // The filter matches the directory too, every word separately.
     ctrl(&mut a, 'u');
@@ -369,40 +345,43 @@ fn the_selection_moves_to_the_nearest_row_when_the_filter_changes() {
     assert_eq!(selected(&a).as_deref(), Some("c1"));
     // The active column empties: the selection goes to the nearest column with rows.
     ctrl(&mut a, 'u');
-    typed(&mut a, "parser");
-    assert_eq!(selected(&a).as_deref(), Some("x1"));
-    assert_eq!(a.restore.as_ref().unwrap().active, 2);
+    typed(&mut a, "rework");
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
+    assert_eq!(a.restore.as_ref().unwrap().active, 1);
 }
 
 #[test]
 fn arrows_tab_and_ctrl_keys_move_and_empty_columns_are_skipped() {
     let mut a = app();
     open(&mut a);
-    answer(&mut a, AgentKind::Claude, claude(), None);
-    answer(&mut a, AgentKind::OpenCode, vec![], None);
-    answer(&mut a, AgentKind::Codex, codex(), None);
-    // Right skips the empty OpenCode column.
-    press(&mut a, ct::KeyCode::Right);
-    assert_eq!(selected(&a).as_deref(), Some("x1"));
-    press(&mut a, ct::KeyCode::Right);
-    assert_eq!(selected(&a).as_deref(), Some("x1"));
+    answer(&mut a, AgentKind::Claude, vec![], None);
+    answer(&mut a, AgentKind::OpenCode, opencode(), None);
+    // The first column with rows has the selection; Left skips the empty Claude column.
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
     press(&mut a, ct::KeyCode::Left);
-    assert_eq!(selected(&a).as_deref(), Some("c1"));
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
     // Tab visits every column, empty ones too, and wraps; Shift+Tab goes back.
     press(&mut a, ct::KeyCode::Tab);
-    assert_eq!(a.restore.as_ref().unwrap().active, 1);
+    assert_eq!(a.restore.as_ref().unwrap().active, 0);
     assert_eq!(selected(&a), None);
     press(&mut a, ct::KeyCode::Tab);
-    assert_eq!(selected(&a).as_deref(), Some("x1"));
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
     press(&mut a, ct::KeyCode::Tab);
-    assert_eq!(selected(&a).as_deref(), Some("c1"));
+    assert_eq!(selected(&a), None);
     a.on_event(
         key(ct::KeyCode::Tab, ct::KeyModifiers::SHIFT),
         Instant::now(),
     );
-    assert_eq!(selected(&a).as_deref(), Some("x1"));
-    // Rows: Down and Ctrl+n, Up and Ctrl+p, clamped.
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
+    // Right and Left move between columns with rows, and stop at the ends.
+    let mut a = opened();
+    press(&mut a, ct::KeyCode::Right);
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
+    press(&mut a, ct::KeyCode::Right);
+    assert_eq!(selected(&a).as_deref(), Some("o1"));
     press(&mut a, ct::KeyCode::Left);
+    assert_eq!(selected(&a).as_deref(), Some("c1"));
+    // Rows: Down and Ctrl+n, Up and Ctrl+p, clamped.
     ctrl(&mut a, 'n');
     ctrl(&mut a, 'n');
     assert_eq!(selected(&a).as_deref(), Some("c2"));
@@ -425,8 +404,9 @@ fn with_every_column_empty_the_arrows_still_move_between_columns() {
     press(&mut a, ct::KeyCode::Right);
     assert_eq!(a.restore.as_ref().unwrap().active, 1);
     press(&mut a, ct::KeyCode::Right);
-    press(&mut a, ct::KeyCode::Right);
-    assert_eq!(a.restore.as_ref().unwrap().active, 2);
+    assert_eq!(a.restore.as_ref().unwrap().active, 1);
+    press(&mut a, ct::KeyCode::Left);
+    assert_eq!(a.restore.as_ref().unwrap().active, 0);
 }
 
 #[test]
@@ -448,16 +428,20 @@ fn the_prefix_is_ordinary_text_and_keys_never_reach_the_terminal() {
 }
 
 #[test]
-fn enter_on_the_codex_column_resumes_that_session_in_the_active_project() {
+fn enter_on_the_opencode_column_resumes_that_session_in_the_active_project() {
     let mut a = opened();
-    press(&mut a, ct::KeyCode::Right);
     press(&mut a, ct::KeyCode::Right);
     press(&mut a, ct::KeyCode::Down);
     let outs = press(&mut a, ct::KeyCode::Enter);
     // The session is outside every project: the active one (1) gets it.
     assert_eq!(
         outs,
-        [resume(AgentKind::Codex, "x1", "/elsewhere/deep/dir", 1)]
+        [resume(
+            AgentKind::OpenCode,
+            "o1",
+            "/home/me/Projects/web",
+            1
+        )]
     );
     assert!(a.restore.is_none());
     assert!(a.requests.is_empty());
@@ -529,7 +513,7 @@ fn closing_drops_late_answers_and_changes_nothing() {
     assert!(a.restore.is_none());
     let before = a.flash.clone();
     answer(&mut a, AgentKind::OpenCode, opencode(), None);
-    answer(&mut a, AgentKind::Codex, vec![], Some("late"));
+    answer(&mut a, AgentKind::OpenCode, vec![], Some("late"));
     assert!(a.restore.is_none());
     assert_eq!(a.flash, before);
     assert!(a.requests.is_empty());
@@ -578,15 +562,18 @@ fn a_click_selects_a_second_click_resumes_and_a_click_outside_closes() {
     // The second Claude row: list rows 8-9 are the first session, 10-11 the second.
     assert!(click(&mut a, 10, 10).is_empty());
     assert_eq!(selected(&a).as_deref(), Some("c2"));
-    // A row of another column.
-    click(&mut a, 40, 8);
+    // A row of the other column.
+    assert!(click(&mut a, 55, 9).is_empty());
     assert_eq!(selected(&a).as_deref(), Some("o1"));
-    click(&mut a, 70, 9);
-    assert_eq!(selected(&a).as_deref(), Some("x1"));
-    let outs = click(&mut a, 70, 8);
+    let outs = click(&mut a, 55, 8);
     assert_eq!(
         outs,
-        [resume(AgentKind::Codex, "x1", "/elsewhere/deep/dir", 1)]
+        [resume(
+            AgentKind::OpenCode,
+            "o1",
+            "/home/me/Projects/web",
+            1
+        )]
     );
     assert!(a.restore.is_none());
 
@@ -603,7 +590,7 @@ fn a_click_inside_the_dialog_but_off_a_row_keeps_it_open_and_a_header_moves_the_
     click(&mut a, 20, 20);
     click(&mut a, 20, 5);
     assert!(a.restore.is_some());
-    click(&mut a, 40, 6);
+    click(&mut a, 55, 6);
     assert_eq!(selected(&a).as_deref(), Some("o1"));
     assert_eq!(a.restore.as_ref().unwrap().active, 1);
 }
@@ -611,12 +598,12 @@ fn a_click_inside_the_dialog_but_off_a_row_keeps_it_open_and_a_header_moves_the_
 #[test]
 fn hover_marks_a_row_with_muted_reversed_and_the_wheel_scrolls_the_column_under_it() {
     let mut a = opened();
-    moved(&mut a, 40, 8);
+    moved(&mut a, 55, 8);
     assert_eq!(a.restore.as_ref().unwrap().hover, Some((1, 0)));
     let buf = buffer(&a);
-    assert_eq!(buf[(37, 8)].fg, color(a.theme.muted));
-    assert!(buf[(37, 8)].modifier.contains(Modifier::REVERSED));
-    moved(&mut a, 40, 20);
+    assert_eq!(buf[(51, 8)].fg, color(a.theme.muted));
+    assert!(buf[(51, 8)].modifier.contains(Modifier::REVERSED));
+    moved(&mut a, 55, 20);
     assert_eq!(a.restore.as_ref().unwrap().hover, None);
 
     let many: Vec<_> = (0..30)
@@ -635,12 +622,12 @@ fn hover_marks_a_row_with_muted_reversed_and_the_wheel_scrolls_the_column_under_
         let r = a.restore.as_ref().unwrap();
         r.cols.clone().map(|c| c.offset)
     };
-    mouse(&mut a, ct::MouseEventKind::ScrollDown, 40, 10);
-    assert_eq!(offsets(&a), [0, 2, 0]);
+    mouse(&mut a, ct::MouseEventKind::ScrollDown, 55, 10);
+    assert_eq!(offsets(&a), [0, 2]);
     mouse(&mut a, ct::MouseEventKind::ScrollDown, 10, 10);
-    assert_eq!(offsets(&a), [0, 2, 0], "the other column is short");
-    mouse(&mut a, ct::MouseEventKind::ScrollUp, 40, 10);
-    assert_eq!(offsets(&a), [0, 0, 0]);
+    assert_eq!(offsets(&a), [0, 2], "the other column is short");
+    mouse(&mut a, ct::MouseEventKind::ScrollUp, 55, 10);
+    assert_eq!(offsets(&a), [0, 0]);
     // The selection did not move with the wheel.
     assert_eq!(selected(&a).as_deref(), Some("c1"));
 }
@@ -651,7 +638,6 @@ fn a_narrow_window_shows_one_column_and_tab_switches() {
     open(&mut a);
     answer(&mut a, AgentKind::Claude, claude(), None);
     answer(&mut a, AgentKind::OpenCode, opencode(), None);
-    answer(&mut a, AgentKind::Codex, codex(), None);
     let text = dialog(&a);
     assert!(text.contains("‹ ✻  Claude Code (2) ›"), "{text}");
     assert!(text.contains("Fix the login redirect"));
@@ -737,7 +723,7 @@ fn at_a_sidebar_of_twenty_columns_the_button_is_a_single_glyph() {
     assert_eq!(a.hover, None);
     let outs = click(&mut a, 17, y);
     assert!(a.restore.is_some());
-    assert_eq!(outs.len(), 3);
+    assert_eq!(outs.len(), 2);
 }
 
 #[test]
@@ -745,7 +731,7 @@ fn clicking_the_button_opens_the_dialog_and_a_press_released_elsewhere_does_not(
     let mut a = app();
     let y = chip_row(&a);
     let outs = click(&mut a, 20, y);
-    assert_eq!(outs.len(), 3);
+    assert_eq!(outs.len(), 2);
     assert!(a.restore.is_some());
     assert_eq!(a.hover, None);
 
@@ -760,7 +746,7 @@ fn r_in_sidebar_focus_and_the_binding_open_the_dialog() {
     let mut a = app();
     a.sidebar_focus = true;
     let outs = ch(&mut a, 'R');
-    assert_eq!(outs.len(), 3);
+    assert_eq!(outs.len(), 2);
     assert!(a.restore.is_some());
     // The dialog has the keyboard, not the sidebar.
     press(&mut a, ct::KeyCode::Esc);
@@ -852,21 +838,20 @@ fn a_short_window_draws_without_panicking_or_leaving_the_dialog() {
     ] {
         let mut a = app_with(&config(), size, two_projects());
         open(&mut a);
-        // Claude loading, OpenCode empty, Codex failed.
-        answer(&mut a, AgentKind::OpenCode, vec![], None);
+        // Claude loading, OpenCode failed.
         answer(
             &mut a,
-            AgentKind::Codex,
+            AgentKind::OpenCode,
             vec![],
-            Some("could not run codex"),
+            Some("could not run opencode api session.list"),
         );
-        for active in 0..3 {
+        for active in 0..2 {
             a.restore.as_mut().unwrap().active = active;
             nothing_outside(&mut a);
         }
         // Loaded rows too.
         answer(&mut a, AgentKind::Claude, claude(), None);
-        for active in 0..3 {
+        for active in 0..2 {
             a.restore.as_mut().unwrap().active = active;
             nothing_outside(&mut a);
         }
@@ -890,13 +875,12 @@ fn tab_reaches_a_failed_column_in_the_narrow_mode() {
         vec![],
         Some("could not run opencode"),
     );
-    answer(&mut a, AgentKind::Codex, codex(), None);
     press(&mut a, ct::KeyCode::Tab);
     let text = dialog(&a);
     assert!(text.contains("OpenCode"), "{text}");
     assert!(text.contains("could not run opencode"), "{text}");
     press(&mut a, ct::KeyCode::Tab);
-    assert!(dialog(&a).contains("Codex"));
+    assert!(dialog(&a).contains("Claude Code"));
 }
 
 #[test]
@@ -963,7 +947,7 @@ fn with_images_the_headings_draw_logos_sent_before_the_frame() {
     let buf = buffer(&a);
     // Each column's heading starts with its logo: the active column in the accent colour.
     let starts: Vec<u16> = (3..95).filter(|&x| whole(&buf, x)).collect();
-    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert_eq!(starts.len(), 2, "{starts:?}");
     assert_eq!(starts[0], 7);
     let sent = &a.images.as_ref().unwrap().order;
     for x in starts {

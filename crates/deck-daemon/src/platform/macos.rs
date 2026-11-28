@@ -168,8 +168,8 @@ mod tests {
     #[test]
     fn procargs_split_into_the_arguments() {
         let mut buf = 2i32.to_ne_bytes().to_vec();
-        buf.extend_from_slice(b"/usr/bin/node\0\0\0node\0/x/codex.js\0HOME=/h\0");
-        assert_eq!(parse_procargs(&buf).unwrap(), ["node", "/x/codex.js"]);
+        buf.extend_from_slice(b"/usr/bin/node\0\0\0node\0/x/opencode.js\0HOME=/h\0");
+        assert_eq!(parse_procargs(&buf).unwrap(), ["node", "/x/opencode.js"]);
         // More arguments announced than present.
         let mut short = 3i32.to_ne_bytes().to_vec();
         short.extend_from_slice(b"/bin/sh\0sh\0");

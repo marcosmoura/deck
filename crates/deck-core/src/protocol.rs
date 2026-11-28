@@ -815,7 +815,7 @@ mod tests {
                         pid: Some(77),
                         keep: true,
                         agent: Some(AgentState {
-                            kind: AgentKind::Codex,
+                            kind: AgentKind::OpenCode,
                             status: AgentStatus::Waiting,
                             source: AgentSource::Hooks,
                             session_id: Some("s1".into()),
@@ -1101,7 +1101,7 @@ mod tests {
             }),
             ClientMsg::Request(Request::AgentEvent {
                 terminal: TerminalId(4),
-                kind: AgentKind::Codex,
+                kind: AgentKind::OpenCode,
                 status: None,
                 session_id: None,
                 prompt: None,
@@ -1130,8 +1130,8 @@ mod tests {
             ClientMsg::Action(Action::NewPanelWith {
                 project: crate::model::ProjectId(2),
                 launch: crate::action::PanelLaunch::Resume {
-                    kind: AgentKind::Codex,
-                    session_id: "0b2c3d4e-2222".into(),
+                    kind: AgentKind::OpenCode,
+                    session_id: "ses_0b2c3d4e".into(),
                     cwd: PathBuf::from(OsString::from_vec(b"/w/\xe9".to_vec())),
                 },
             }),

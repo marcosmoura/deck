@@ -117,11 +117,7 @@ fn every_icon_but_the_drop_caret_has_a_mask_of_64_by_64_that_is_not_empty() {
         assert_eq!(mask.len(), 4096);
         assert!(mask.iter().any(|&a| a != 0), "{icon:?}");
     }
-    // Codex uses OpenAI's mark; the masks of different icons differ.
-    assert_eq!(
-        mask(Icon::Kind(IconKind::Codex)),
-        Some(include_bytes!("../assets/icons/openai.mask"))
-    );
+    // The masks of different icons differ.
     assert_ne!(mask(Icon::Idle), mask(Icon::Quiet));
     assert_ne!(mask(Icon::Quiet), mask(Icon::Unseen));
     assert!(has_image(Icon::Waiting) && has_image(Icon::Spinner) && !has_image(Icon::DropTarget));
@@ -215,7 +211,7 @@ fn ids_count_up_from_a_fixed_start_and_each_pair_is_sent_once() {
     i.send_pending(&mut out).unwrap();
     assert_eq!(out.len(), first);
     let c = Pair {
-        icon: Icon::Kind(IconKind::Codex),
+        icon: Icon::Kind(IconKind::OpenCode),
         rgb: (1, 1, 1),
         frame: 0,
     };
@@ -294,17 +290,17 @@ fn agent_rows_draw_placeholders() {
     // drawn in its own colour on every row.
     let inactive = placeholder_cell(&buf, 1, 8).expect("placeholder on the second row");
     assert_eq!(active, inactive);
-    // Every program icon is an image of its own: Codex, the editor, git.
-    let codex = placeholder_cell(&buf, 1, 6).expect("Codex");
+    // Every program icon is an image of its own: OpenCode, the editor, git.
+    let opencode = placeholder_cell(&buf, 1, 6).expect("OpenCode");
     let editor = placeholder_cell(&buf, 1, 5).expect("editor");
     let git = placeholder_cell(&buf, 1, 10).expect("git");
-    assert!(codex != editor && editor != git && codex != git);
+    assert!(opencode != editor && editor != git && opencode != git);
     // The status marks: the spinner is an image of its own (frame 0), the waiting mark is an
     // image and not the row's icon; the space's caret is an image too.
     let spinner = placeholder_cell(&buf, 25, 3).expect("spinner");
-    assert!(spinner != codex && spinner != active);
+    assert!(spinner != opencode && spinner != active);
     let waiting = placeholder_cell(&buf, 25, 6).expect("waiting mark");
-    assert!(waiting != codex && waiting != active);
+    assert!(waiting != opencode && waiting != active);
     // The idle mark of the sixth row is an image of its own, not the waiting mark nor the
     // row's icon.
     let idle = placeholder_cell(&buf, 25, 8).expect("idle mark");
@@ -313,7 +309,9 @@ fn agent_rows_draw_placeholders() {
     // The names did not move.
     assert_eq!(buf[(4, 3)].symbol(), "F");
     // Every id drawn was sent.
-    for id in [spinner, active, inactive, codex, editor, git, waiting, idle] {
+    for id in [
+        spinner, active, inactive, opencode, editor, git, waiting, idle,
+    ] {
         assert!((0xDEC001..0xDEC001 + 80).contains(&id), "{id:x}");
         assert!(
             a.images
@@ -372,7 +370,7 @@ fn images_are_sent_once_before_the_frame_and_follow_a_reload() {
     let mut a = ghostty("");
     let mut out = Vec::new();
     a.send_images(&mut out).unwrap();
-    // Claude in its colour (both rows), then in `sidebar_fg` the editor, Codex and git, the
+    // Claude in its colour (both rows), then in `sidebar_fg` the editor, OpenCode and git, the
     // waiting and idle marks and the caret, and the two bar chips and the collapse chip in
     // `muted`: ten pairs, none twice, and the 8 frames of the loader in its one colour.
     let first = a.images.as_ref().unwrap().order.len();
@@ -451,7 +449,7 @@ fn a_selected_row_draws_its_visible_colours_without_reverse() {
 #[test]
 fn names_start_at_the_same_column_with_logos_and_with_text_icons() {
     let name_column = |rows: &[String]| {
-        // Panel rows of the first project: Claude, nvim, Codex, shell, git.
+        // Panel rows of the first project: Claude, nvim, OpenCode, shell, git.
         (3..11)
             .map(|y| {
                 rows[y]

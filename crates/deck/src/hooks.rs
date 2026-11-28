@@ -1,5 +1,5 @@
-//! `deck hooks`: installs, removes and checks the hooks that make Claude Code and Codex
-//! report to `deck agent-event`, and the plugin file that does it for OpenCode.
+//! `deck hooks`: installs, removes and checks the hooks that make Claude Code report to
+//! `deck agent-event`, and the plugin file that does it for OpenCode.
 //!
 //! Only the user's own agent config files are touched, and only here. A file is parsed and
 //! rewritten with its key order kept, through its symlink, after a backup, by renaming a
@@ -46,17 +46,15 @@ pub enum HooksCommand {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum HookAgent {
     Claude,
-    Codex,
     Opencode,
 }
 
 impl HookAgent {
-    const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::Opencode];
+    const ALL: [Self; 2] = [Self::Claude, Self::Opencode];
 
     fn kind(self) -> AgentKind {
         match self {
             Self::Claude => AgentKind::Claude,
-            Self::Codex => AgentKind::Codex,
             Self::Opencode => AgentKind::OpenCode,
         }
     }
@@ -73,9 +71,6 @@ impl HookAgent {
             Self::Claude => set("CLAUDE_CONFIG_DIR")
                 .map_or_else(|| home().map(|h| h.join(".claude")), Ok)?
                 .join("settings.json"),
-            Self::Codex => set("CODEX_HOME")
-                .map_or_else(|| home().map(|h| h.join(".codex")), Ok)?
-                .join("hooks.json"),
             Self::Opencode => set("OPENCODE_CONFIG_DIR")
                 .map_or_else(
                     || {
@@ -91,31 +86,20 @@ impl HookAgent {
         })
     }
 
-    /// Codex also loads hooks from its `config.toml`.
-    fn config_toml(self, env: EnvLookup<'_>) -> Option<PathBuf> {
-        let file = self.file(env).ok()?;
-        (self == Self::Codex).then(|| file.with_file_name("config.toml"))
-    }
-
     /// One entry of an event's list, running `command`.
     fn group(self, command: &str) -> Value {
         match self {
             Self::Claude => json!({
                 "hooks": [{ "type": "command", "command": command, "async": true }]
             }),
-            Self::Codex => json!({
-                "matcher": "",
-                "hooks": [{ "type": "command", "command": command, "timeout": 2 }]
-            }),
             Self::Opencode => Value::Null,
         }
     }
 
-    /// A new file: Codex wants a wrapper with a description; Claude Code a bare object.
+    /// A new file: Claude Code wants a bare object.
     fn empty(self) -> Value {
         match self {
             Self::Claude => json!({}),
-            Self::Codex => json!({ "description": "Reports what Codex does to deck" }),
             Self::Opencode => Value::Null,
         }
     }
@@ -746,9 +730,6 @@ fn install(agents: &[HookAgent], print: bool, env: EnvLookup<'_>) -> anyhow::Res
                 agent.name()
             );
         }
-        if agent == HookAgent::Codex {
-            println!("  Codex asks you to review new hooks: open /hooks in Codex and trust them");
-        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -798,19 +779,12 @@ fn agent_status(agent: HookAgent, env: EnvLookup<'_>) -> anyhow::Result<String> 
     } else {
         Vec::new()
     };
-    let toml = agent
-        .config_toml(env)
-        .and_then(|p| fs::read_to_string(p).ok())
-        .unwrap_or_default();
-    let in_toml = toml
-        .lines()
-        .any(|l| l.contains("deck") && l.contains(MARKER.trim()));
     let wanted = hook_events(agent.kind());
     let events: Vec<&str> = found.iter().map(|(e, _)| e.as_str()).collect();
     let stale = found.iter().any(|(_, c)| binary_missing(c, env));
     let bare = found.iter().any(|(_, c)| command_binary(c).is_none());
     let complete = wanted.iter().all(|e| events.contains(e));
-    let mut line = if found.is_empty() {
+    let line = if found.is_empty() {
         "not installed".to_string()
     } else if stale {
         "stale: the deck binary of a hook is gone; run \"deck hooks install\" again".to_string()
@@ -820,15 +794,9 @@ fn agent_status(agent: HookAgent, env: EnvLookup<'_>) -> anyhow::Result<String> 
             .to_string()
     } else if !complete {
         "stale: some events have no hook; run \"deck hooks install\" again".to_string()
-    } else if agent == HookAgent::Codex {
-        // Codex keys a trust entry by a hash deck cannot compute, so it cannot tell.
-        "installed (trust them in /hooks if Codex asks)".to_string()
     } else {
         "installed".to_string()
     };
-    if in_toml {
-        line.push_str(" (deck entries also found in config.toml)");
-    }
     Ok(format!("{}: {line}", agent.name()))
 }
 
@@ -864,14 +832,14 @@ mod tests {
     #[test]
     fn deck_commands_are_recognised() {
         assert!(is_deck_command("deck agent-event --agent claude"));
-        assert!(is_deck_command("/opt/x/deck agent-event --agent codex"));
+        assert!(is_deck_command("/opt/x/deck agent-event --agent claude"));
         assert!(is_deck_command(
-            "'/opt/my dir/deck' agent-event --agent codex"
+            "'/opt/my dir/deck' agent-event --agent claude"
         ));
         assert!(!is_deck_command("echo agent-event --agent claude"));
         assert!(!is_deck_command("deckhand agent-event --agent claude"));
         assert_eq!(
-            command_binary("'/opt/my dir/deck' agent-event --agent codex"),
+            command_binary("'/opt/my dir/deck' agent-event --agent claude"),
             Some(PathBuf::from("/opt/my dir/deck"))
         );
         assert_eq!(command_binary(CMD), None);
@@ -929,22 +897,6 @@ mod tests {
     }
 
     #[test]
-    fn the_codex_group_has_a_matcher_and_a_timeout() {
-        let mut root = HookAgent::Codex.empty();
-        install_into(
-            &mut root,
-            HookAgent::Codex,
-            "deck agent-event --agent codex",
-        )
-        .unwrap();
-        let group = &root["hooks"]["Interrupt"][0];
-        assert_eq!(group["matcher"], "");
-        assert_eq!(group["hooks"][0]["timeout"], 2);
-        assert!(group["hooks"][0].get("async").is_none());
-        assert!(root["hooks"].get("SessionEnd").is_some());
-    }
-
-    #[test]
     fn uninstall_leaves_the_users_own_empty_lists_and_groups() {
         let before = r#"{"hooks":{"Custom":[],"Stop":[{"hooks":[]}]}}"#;
         let mut root = installed(before);
@@ -958,7 +910,7 @@ mod tests {
     #[test]
     fn the_binary_of_a_quoted_command_is_unquoted() {
         let path = "/opt/it's here/deck";
-        let command = format!("{} agent-event --agent codex", shell_quote(path));
+        let command = format!("{} agent-event --agent claude", shell_quote(path));
         assert!(is_deck_command(&command));
         assert_eq!(command_binary(&command), Some(PathBuf::from(path)));
     }
@@ -1180,7 +1132,7 @@ await new Promise((r) => setTimeout(r, 2500));
         // Another file's backups, and a file that is no backup, are left alone.
         for other in [
             "claude-settings.local.json-100",
-            "codex-hooks.json-100",
+            "opencode-tui.js-100",
             "claude-settings.json-notes",
         ] {
             fs::write(dir.path().join(other), b"x").unwrap();
@@ -1199,7 +1151,7 @@ await new Promise((r) => setTimeout(r, 2500));
                 "claude-settings.json-200",
                 "claude-settings.json-notes",
                 "claude-settings.local.json-100",
-                "codex-hooks.json-100",
+                "opencode-tui.js-100",
             ],
             "the newest three, by time and then by number"
         );

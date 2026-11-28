@@ -43,7 +43,7 @@ pub(crate) fn titled() -> SessionView {
     panels[0].terminals[0].agent = Some(agent(AgentKind::Claude, AgentStatus::Working));
     panels[0].terminals[0].program = "node".into();
     panels[1].terminals[0].program = "nvim".into();
-    panels[2].terminals[0].agent = Some(agent(AgentKind::Codex, AgentStatus::Waiting));
+    panels[2].terminals[0].agent = Some(agent(AgentKind::OpenCode, AgentStatus::Waiting));
     panels[3].terminals[0].program = "zsh".into();
     panels[4].name_source = NameSource::Manual;
     panels[4].terminals[0].program = "lazygit".into();
@@ -105,7 +105,7 @@ fn the_sidebar_of_the_spec_at_28_columns() {
     assert_eq!(side[3], pad(&st(" ✻  Fix login bug", "⠋")));
     assert_eq!(side[4], pad("    working"));
     assert_eq!(side[5], pad(" ✎  nvim"));
-    assert_eq!(side[6], pad(&st(" ◎  Review the API chan…", "!")));
+    assert_eq!(side[6], pad(&st(" ◇  Review the API chan…", "!")));
     assert_eq!(side[7], pad("    needs you"));
     assert_eq!(side[8], pad(" ❯  ~/Projects/terminal-mu…"));
     assert_eq!(side[9], pad(" ±  api"));
@@ -138,10 +138,7 @@ fn the_nerd_tier_draws_the_nerd_glyphs_in_the_same_cells() {
     assert_eq!(side[2], pad(" terminal-multiplexer    \u{eab4}"));
     assert_eq!(side[3], pad(&st(" \u{ec82}  Fix login bug", "\u{ee06}")));
     assert_eq!(side[5], pad(" \u{f040}  nvim"));
-    assert_eq!(
-        side[6],
-        pad(&st(" \u{ec81}  Review the API chan…", "\u{f06a}"))
-    );
+    assert_eq!(side[6], pad(&st(" ▣  Review the API chan…", "\u{f06a}")));
     assert_eq!(side[9], pad(" \u{f126}  api"));
 }
 
@@ -221,7 +218,7 @@ fn agent_icons_take_their_icon_colour() {
         assert!(buf[(1, 3)].modifier.contains(Modifier::REVERSED));
         assert_eq!(buf[(1, 3)].bg, claude, "{tier:?}");
         assert_ne!(buf[(4, 3)].bg, claude);
-        // Codex takes the row's colour, so does an editor.
+        // OpenCode takes the row's colour, so does an editor.
         assert_eq!(buf[(1, 6)].fg, buf[(4, 6)].fg);
         assert_eq!(buf[(1, 5)].fg, buf[(4, 5)].fg);
         // Outside the band the colour is the text's.
@@ -231,7 +228,7 @@ fn agent_icons_take_their_icon_colour() {
         a.tier = tier;
         let (buf, _) = render(&a);
         assert_eq!(buf[(1, 3)].fg, claude, "{tier:?}");
-        // Codex on the active row is in the row's colour, not a brand colour.
+        // OpenCode on the active row is in the row's colour, not a brand colour.
         let mut view = titled();
         view.active_panel = Some(PanelId(5));
         let mut a = app_with("", view);

@@ -86,4 +86,4 @@ deck also restores the terminal on errors, panics, `SIGTERM` and `SIGHUP`.
 
 ## Colours and clipboard
 
-At attach, deck asks your terminal for its foreground and background colours, so programs that ask the same question (Codex, OpenCode, nvim) pick a matching theme. A program's copy (OSC 52, iTerm2's OSC 1337 `Copy` and kitty's OSC 5522) reaches your terminal's clipboard when it is plain text of at most 4 MiB; a larger one, or one with no `text/plain` part, is dropped. Clipboard reads are denied. Text you select with the mouse is copied the same way ([keys](keys.md#selecting-and-copying)).
+At attach, deck asks your terminal for its foreground and background colours, so programs that ask the same question (OpenCode, nvim) pick a matching theme. A program's copy (OSC 52, iTerm2's OSC 1337 `Copy` and kitty's OSC 5522) reaches your terminal's clipboard when it is plain text of at most 4 MiB; a larger one, or one with no `text/plain` part, is dropped. Clipboard reads are denied. Text you select with the mouse is copied the same way ([keys](keys.md#selecting-and-copying)).

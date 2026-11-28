@@ -1,23 +1,47 @@
-[
-  {
-    "id": "ses_0123abc",
-    "title": "Refactor the router",
-    "updated": 1766000000,
-    "created": 1765000000,
-    "projectId": "p1",
-    "directory": "/home/u/work/api",
-    "extra": { "x": 1 }
-  },
-  {
-    "id": "ses_0456def",
-    "title": "Seconds vs millis",
-    "updated": 1766000000000,
-    "created": 1765000000000,
-    "projectId": "p1",
-    "directory": "/home/u/work/web"
-  },
-  { "id": "ses_0789ghi", "title": "", "updated": 1766000000, "directory": "/home/u/work/api" },
-  { "id": "-p", "title": "Bad id", "updated": 1766000000, "directory": "/home/u/work/api" },
-  { "id": "ses_nodir", "title": "No directory", "updated": 1766000000, "directory": "" },
-  "junk"
-]
+{
+  "data": [
+    {
+      "id": "ses_0123abc",
+      "projectID": "p1",
+      "title": "Refactor the router",
+      "location": { "directory": "/home/u/work/api" },
+      "time": { "created": 1765000000000, "updated": 1766000000000 },
+      "extra": { "x": 1 }
+    },
+    {
+      "id": "ses_0456def",
+      "projectID": "p2",
+      "title": "Seconds vs millis",
+      "location": { "directory": "/home/u/work/web" },
+      "time": { "created": 1765000000, "updated": 1766000000 }
+    },
+    {
+      "id": "ses_0999sub",
+      "projectID": "p1",
+      "title": "A subagent's session",
+      "location": { "directory": "/home/u/work/api" },
+      "time": { "created": 1766000000000, "updated": 1766000000000 },
+      "parentID": "ses_0123abc"
+    },
+    {
+      "id": "ses_0789ghi",
+      "title": "",
+      "location": { "directory": "/home/u/work/api" },
+      "time": { "updated": 1766000000000 }
+    },
+    {
+      "id": "-p",
+      "title": "Bad id",
+      "location": { "directory": "/home/u/work/api" },
+      "time": { "updated": 1766000000000 }
+    },
+    {
+      "id": "ses_nodir",
+      "title": "No directory",
+      "location": { "directory": "" },
+      "time": { "updated": 1766000000000 }
+    },
+    "junk"
+  ],
+  "cursor": "c1"
+}
