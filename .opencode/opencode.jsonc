@@ -12,13 +12,15 @@
     {
       "package": "github:marcosmoura/agent-workflow#main",
       "options": {
-        "disable": ["plan", "explore", "general"],
         "restrictLead": true,
       },
     },
   ],
 
   "agents": {
+    "plan": { "disabled": true },
+    "explore": { "disabled": true },
+    "general": { "disabled": true },
     "spec-reviewer": {
       "model": "claude-agent/opus#medium",
     },
