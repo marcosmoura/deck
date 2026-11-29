@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 01 — The capped Linux VM

@@ -4,10 +4,10 @@ Read first; then open only the pages your task needs.
 
 | Page                                   | Read when                                                                             |
 | -------------------------------------- | ------------------------------------------------------------------------------------- |
-| [workflow.md](workflow.md)             | A request changes the product or the repo, or you pick up a backlog task              |
-| [backlog.md](backlog.md)               | You decide what to build next, pick up a task, or add or finish one                   |
+| [workflow.md](workflow.md)             | You need where deck's agent-workflow settings and lead rules live                     |
+| [backlog.md](backlog.md)               | You decide what to build next, pick up a task, or add or finish one (data only)       |
 | [architecture.md](architecture.md)     | You write a spec or touch code: crates, model, protocol, paths, deps                  |
-| [specs/README.md](specs/README.md)     | You write, build or check the status of a spec                                        |
+| [specs/README.md](specs/README.md)     | You write or build a spec: deck's additions to the plugin's spec format               |
 | [specs/TEMPLATE.md](specs/TEMPLATE.md) | You write a spec                                                                      |
 | [features/](features/README.md)        | You need how a shipped feature behaves (one page per feature, added as features land) |
 | [reviews/](reviews/README.md)          | You need what a security, privacy or performance review found and what became of it   |

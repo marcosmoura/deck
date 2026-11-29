@@ -1,0 +1,76 @@
+{
+  "$schema": "https://raw.githubusercontent.com/marcosmoura/agent-workflow/main/schema/workflow.schema.json",
+  "mainBranch": "main",
+  "paths": {
+    "roadmap": "docs/backlog.md"
+  },
+  "roadmap": {
+    "enabled": true,
+    "specKey": "backlog"
+  },
+  "sizing": {
+    "simpleTaskTokens": 500000
+  },
+  "workers": {
+    "maxParallel": 1
+  },
+  "review": {
+    "scope": "sub-spec"
+  },
+  "agents": {
+    "explorer": {
+      "model": "haiku"
+    },
+    "worker": {
+      "model": "sonnet",
+      "effort": "medium"
+    },
+    "reviewer": {
+      "model": "opus",
+      "effort": "medium"
+    },
+    "spec-reviewer": {
+      "model": "opus",
+      "effort": "medium"
+    }
+  },
+  "worktrees": {
+    "setup": [
+      "if [ \"$(uname)\" = Darwin ] && [ -d {root}/target ]; then cp -c -R {root}/target {worktree}/target; fi"
+    ]
+  },
+  "checks": {
+    "gate": "just check",
+    "package": [
+      "cargo clippy -p {package} --all-targets -- -D warnings",
+      "just test-crate {package}"
+    ],
+    "format": "cargo fmt -p {package}",
+    "conditional": [
+      {
+        "when": "Cargo.toml, Cargo.lock or deny.toml changed",
+        "command": "just audit"
+      },
+      {
+        "when": ".github/, install.sh or packaging/ changed",
+        "command": "just lint-ci"
+      }
+    ]
+  },
+  "guard": {
+    "deny": [
+      {
+        "pattern": "^\\s*just\\s+test\\s*$",
+        "reason": "no test run of every crate. Run `just test-crate <crate> [filter]`."
+      },
+      {
+        "pattern": "^\\s*just\\s+lint\\s*$",
+        "reason": "`just lint` runs Clippy on every crate. Run `cargo clippy -p <crate> --all-targets -- -D warnings`."
+      },
+      {
+        "pattern": "\\bcargo\\s+(nextest\\s+run|test|clippy)\\b.*--workspace",
+        "reason": "no run of every crate. Run `cargo nextest run -p <crate> <filter>`, `cargo clippy -p <crate> --all-targets -- -D warnings` or `just test-crate <crate>`."
+      }
+    ]
+  }
+}

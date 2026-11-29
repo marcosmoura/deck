@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 06 — Client image memory (DECK-44, DECK-45)

@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 04 — Output read while the emulator works (DECK-46)

@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 02 — macOS baseline

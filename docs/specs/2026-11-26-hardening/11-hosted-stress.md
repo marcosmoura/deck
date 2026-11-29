@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 11 — Hosted stress numbers (DECK-28)

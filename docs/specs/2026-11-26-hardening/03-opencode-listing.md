@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: todo
+status: draft
 ---
 
 # 03 — OpenCode sessions without loading repositories (DECK-40)

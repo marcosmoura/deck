@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 05 — State lock never held across emulator calls (DECK-43)

@@ -1,40 +1,31 @@
 {
   "$schema": "https://opencode.ai/config.json",
 
-  // `build` is the only primary agent and the lead of docs/workflow.md.
-  // Role prompts live in .agents/roles/; .opencode/agents/*.md are thin wrappers.
-  // `steps` caps each subagent's turns (docs/workflow.md, harness table).
+  // The agent-workflow plugin provides the lead flow and the worker, reviewer,
+  // spec-reviewer and explorer agents (.agents/workflow.json holds deck's settings,
+  // .agents/roles/ deck's additions). `build` is the lead.
   // Shell allows below add to the user's global rules, which ask for every other
   // command; the cargo/just allows are this repo's build and check commands.
   "default_agent": "build",
 
-  "agents": {
-    "plan": {
-      "disabled": true,
+  "plugins": [
+    {
+      "package": "github:marcosmoura/agent-workflow#main",
+      "options": {
+        "disable": ["plan", "explore", "general"],
+        "restrictLead": true,
+      },
     },
-    "explore": {
-      "disabled": true,
-    },
-    "general": {
-      "disabled": true,
-    },
+  ],
 
+  "agents": {
     "spec-reviewer": {
-      "mode": "subagent",
       "model": "claude-agent/opus#medium",
-      "steps": 60,
-      "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-      ],
     },
 
     "worker": {
-      "mode": "subagent",
       "model": "claude-agent/sonnet#medium",
-      "steps": 200,
       "permissions": [
-        { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "shell", "resource": "cargo *", "effect": "allow" },
         { "action": "shell", "resource": "just *", "effect": "allow" },
         { "action": "shell", "resource": "git status*", "effect": "allow" },
@@ -44,12 +35,8 @@
     },
 
     "reviewer": {
-      "mode": "subagent",
       "model": "claude-agent/opus#medium",
-      "steps": 60,
       "permissions": [
-        { "action": "edit", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "shell", "resource": "cargo nextest *", "effect": "allow" },
         { "action": "shell", "resource": "cargo clippy *", "effect": "allow" },
       ],
@@ -61,10 +48,6 @@
     "build": {
       "model": "claude-agent/opus#medium",
       "permissions": [
-        { "action": "subagent", "resource": "*", "effect": "deny" },
-        { "action": "subagent", "resource": "spec-reviewer", "effect": "allow" },
-        { "action": "subagent", "resource": "worker", "effect": "allow" },
-        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
         { "action": "shell", "resource": "cargo *", "effect": "allow" },
         { "action": "shell", "resource": "just *", "effect": "allow" },
       ],

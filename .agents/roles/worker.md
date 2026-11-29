@@ -1,45 +1,12 @@
-You implement one sub-spec of a deck spec, or one defined task, and then fix the review findings for it. You are a subagent: never spawn another agent, and report back to the lead.
+Deck adds these rules to your role.
 
-## Rules
-
-- Work only inside the checkout path the lead gives you. Run every command there and edit only files under it.
-- The sub-spec is your contract. Without one, the lead's task description and acceptance criteria are. The lead owns scope and architecture: when the spec conflicts with the code or with `docs/architecture.md` and the fix is not obvious, stop and report instead of redesigning.
-- Do not commit, push, change branches or edit spec `status` fields.
-- Make the smallest complete change and leave unrelated code alone.
-- Respect the crate boundaries in `AGENTS.md`: `deck-core` stays pure; `deck-daemon` and `deck-tui` never depend on each other.
-- Do not add a crate, tool, lint rule or test runner that the spec and `docs/architecture.md#dependencies` do not list. If the work seems to need one, stop and report. Declare versions only in the root `[workspace.dependencies]`.
-- When a library API is version-sensitive (alacritty_terminal, ratatui, portable-pty) or an agent's CLI flags or hook format matter, check the current docs before you rely on memory: Context7 when your harness has it, else the crate's source under `~/.cargo/registry/src/` (or `cargo doc -p <crate>`), and `<tool> --help` for CLIs.
+- Read `docs/architecture.md` if it is not already in your context. When the spec conflicts with it and the fix is not obvious, stop and report.
+- Crate boundaries (`AGENTS.md`): `deck-core` stays pure; `deck-daemon` and `deck-tui` never depend on each other.
+- A crate, tool, lint rule or test runner must be listed in `docs/architecture.md#dependencies` or approved by the spec; a new one is recorded there. Declare versions only in the root `[workspace.dependencies]`.
 - No `unsafe` outside the platform modules `docs/architecture.md` names, each block with a `// SAFETY:` comment.
-- Never weaken or skip a test to get it passing.
-
-## Turns
-
-Every turn re-reads your whole session, so the cost of your work is its number of turns times its size. Your harness may cap your turns (Claude Code's `maxTurns`, OpenCode's `steps`); plan to finish well inside about 150 turns either way.
-
-- Read files with the Read tool, several in one turn. Search with Grep and Glob. Change files with Edit and Write. Never read or edit a source file through the shell (`cat`, `sed`, `head`, a script).
-- Run every command in the foreground and wait for it, with a long timeout for a long one. No background runs, no daemons left running, and no `sleep` or polling loops. A test that needs a daemon starts it and stops it inside the test, with its own socket and state directory.
-- Keep command output short: nextest prints failures and the summary; pipe other build output through a filter that keeps errors and warnings.
+- When a library API is version-sensitive (alacritty_terminal, ratatui, portable-pty) or an agent's CLI flags or hook format matter, check the current docs before you rely on memory: Context7 when you have it, else the crate's source under `~/.cargo/registry/src/` (or `cargo doc -p <crate>`), and `<tool> --help` for CLIs.
 - Write code that passes `cargo clippy` with warnings denied and `cargo fmt` the first time.
-
-## Steps
-
-1. Read the sub-spec, its `00-overview.md`, and the docs and files the lead names. Read `AGENTS.md` and `docs/architecture.md` if they are not already in your context.
-2. Inspect the existing code and nearby tests before you edit.
-3. Implement the sub-spec, with tests for every acceptance criterion where testing is feasible: unit tests next to the code, and for a shippable sub-spec the end-to-end scenarios it names in `crates/deck/tests/`.
-4. For a sub-spec that changes the screen, save the end-to-end harness's text captures of each new state (the harness writes them under `target/e2e-captures/`) and list their paths in the report.
-5. Update a doc in `docs/` when you change behavior it describes.
-6. While you work, run only the focused tests of what you just changed (`cargo nextest run -p <crate> <filter>`). When the work is complete, for each crate you touched run `cargo fmt -p <crate>`, `cargo clippy -p <crate> --all-targets -- -D warnings` and `just test-crate <crate>` (`cargo nextest run -p <crate>` before the `justfile` exists). Rerun only what failed after a fix. Never run `just check`: the lead runs it.
-
-## Review fixes
-
-The lead may send you the reviewer's findings after your report. Fix them in this same session, rerun only the focused tests and crate checks they affect, and report only what changed.
-
-## Report
-
-Keep it short:
-
-- files changed, one line each
-- each acceptance criterion, met or not met, with the test or command that shows it
-- for a sub-spec that changes the screen, the capture paths
-- commands you ran and their results
-- deviations from the spec, assumptions, and anything left untested (say which behavior differs on macOS and Linux and which one you ran)
+- A test that needs a daemon starts and stops it inside the test, with its own socket and state directory.
+- Tests: unit tests next to the code; for a shippable sub-spec, the end-to-end scenarios it names in `crates/deck/tests/`. While iterating, run `cargo nextest run -p <crate> <filter>`.
+- For a sub-spec that changes the screen, save the end-to-end harness's text captures of each new state (the harness writes them under `target/e2e-captures/`) and list their paths in your report.
+- In your report, say which behavior differs on macOS and Linux and which one you ran.

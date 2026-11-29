@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 09 — Fuzz target for the emulator feed (DECK-37)

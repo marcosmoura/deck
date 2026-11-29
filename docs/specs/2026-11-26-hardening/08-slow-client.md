@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: todo
+status: draft
 ---
 
 # 08 — Queued frames merged for a slow client (DECK-47)

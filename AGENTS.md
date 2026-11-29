@@ -79,36 +79,13 @@ Lefthook `commit-msg` hook once DECK-01 is merged.
 
 ## Workflow
 
-The session the user talks to is the **lead** and runs the repo flow itself;
-there is no orchestrator agent. Read [docs/workflow.md](docs/workflow.md) before
-you start it. In short:
-
-- A question or a fix of a line or two: just do it. A request for a backlog
-  task ("the next task", `DECK-NN`) is already a yes to the repo flow. For
-  anything else, think it through, size it (a **simple task** fits one focused
-  session of under about 500k tokens; anything bigger needs a **spec**) and ask
-  the user whether to run it through the repo flow.
-- Spec: write it (split into shippable or foundation sub-specs when big), run
-  `spec-reviewer`, commit the draft, show the user a summary, change it until
-  they approve, commit it, then ask whether to start the work.
-- Work: inline when it fits one session, otherwise one `worker` per sub-spec,
-  one sub-spec at a time, in the spec's worktree. Parallel work happens across
-  backlog tasks in separate sessions.
-- While a subagent runs, end the turn and wait to be woken; never poll.
-- After work that went through the repo flow, always run `reviewer`. The lead
-  fixes inline work; delegated work goes back to the same worker, which keeps
-  its context.
-- This workflow authorizes the lead to start `spec-reviewer`, `worker` and
-  `reviewer` subagents without asking again (Codex and OpenCode included).
-- "Pick the next task" means: walk the queue in [docs/backlog.md](docs/backlog.md#picking-the-next-task).
+This repository uses the agent-workflow plugin (Claude Code and OpenCode). Its settings are in
+`.agents/workflow.json`, and its backlog is [docs/backlog.md](docs/backlog.md). The session the
+user talks to is the lead: for anything beyond a question or a fix of a line or two, it follows
+the plugin's `workflow` skill, with deck's additions in `.agents/roles/lead.md`.
 
 ## Hard rules
 
-- Ask approval of a spec before implementing it. Commit an approved spec on
-  `main` right after the approval, before any other step.
-- Never merge a branch while a sub-spec of its spec is not `done`.
-- When merging, squash the commits, following
-  [docs/workflow.md](docs/workflow.md#finish).
 - Update the docs that describe a behavior in the same change as the behavior
   (`docs/features/`, `docs/architecture.md`).
 - Do not add a crate, tool, lint rule or test runner the approved task did not
@@ -121,11 +98,6 @@ you start it. In short:
 - No `unsafe` outside the small platform modules named in
   [docs/architecture.md](docs/architecture.md); each `unsafe` block has a
   `// SAFETY:` comment.
-- The user's yes to the repo flow, the approval of a spec, or a request for a
-  backlog task authorizes the commits listed in
-  [docs/workflow.md](docs/workflow.md#commits-the-flow-may-make) for that task,
-  and no others.
-- The backlog is read and edited only on `main`, in the main checkout.
 - Releases: the user merges the release pull request that release-please keeps
   open on `main`; never bump the version or push a tag by hand.
 - Never set git identity. Never push, merge or delete a branch without the

@@ -37,18 +37,18 @@ Make deck safe to use as the only terminal multiplexer, day in, day out: close t
 
 | Sub-spec                     | Type       | Crate        | Summary                                                                      | Depends | Status |
 | ---------------------------- | ---------- | ------------ | ---------------------------------------------------------------------------- | ------- | ------ |
-| [01](01-linux-vm.md)         | foundation | repo         | `just` recipes for the capped Linux VM; the tool recorded                    | —       | todo   |
-| [02](02-macos-baseline.md)   | foundation | deck, daemon | `just stress` on macOS at `9aedd08`; the macOS baseline                      | —       | todo   |
-| [03](03-opencode-listing.md) | shippable  | daemon       | OpenCode sessions of repositories listed without loading them (DECK-40)      | 01      | todo   |
-| [04](04-reader-ahead.md)     | foundation | daemon       | Output read while the emulator works (DECK-46)                               | 01      | todo   |
-| [05](05-state-lock.md)       | foundation | daemon       | State lock never held across emulator calls (DECK-43)                        | 04      | todo   |
-| [06](06-client-images.md)    | foundation | tui          | Client image memory released; images kept across a switch (DECK-44, DECK-45) | 01      | todo   |
-| [07](07-history-width.md)    | foundation | daemon       | Terminal history sized by width (DECK-42)                                    | 01      | todo   |
-| [08](08-slow-client.md)      | foundation | daemon       | Queued frames merged for a slow client (DECK-47)                             | 05      | todo   |
-| [09](09-fuzzing.md)          | foundation | daemon, repo | Fuzz target for the emulator feed (DECK-37)                                  | 01      | todo   |
-| [10](10-soak.md)             | foundation | deck         | 24-hour soak in the VM (DECK-28)                                             | 03–09   | todo   |
-| [11](11-hosted-stress.md)    | foundation | deck         | The hosted stress workflow's numbers (DECK-28)                               | 10      | todo   |
-| [12](12-macos-final.md)      | foundation | deck         | `just stress` on macOS on the finished branch                                | 02, 11  | todo   |
+| [01](01-linux-vm.md)         | foundation | repo         | `just` recipes for the capped Linux VM; the tool recorded                    | —       | draft  |
+| [02](02-macos-baseline.md)   | foundation | deck, daemon | `just stress` on macOS at `9aedd08`; the macOS baseline                      | —       | draft  |
+| [03](03-opencode-listing.md) | shippable  | daemon       | OpenCode sessions of repositories listed without loading them (DECK-40)      | 01      | draft  |
+| [04](04-reader-ahead.md)     | foundation | daemon       | Output read while the emulator works (DECK-46)                               | 01      | draft  |
+| [05](05-state-lock.md)       | foundation | daemon       | State lock never held across emulator calls (DECK-43)                        | 04      | draft  |
+| [06](06-client-images.md)    | foundation | tui          | Client image memory released; images kept across a switch (DECK-44, DECK-45) | 01      | draft  |
+| [07](07-history-width.md)    | foundation | daemon       | Terminal history sized by width (DECK-42)                                    | 01      | draft  |
+| [08](08-slow-client.md)      | foundation | daemon       | Queued frames merged for a slow client (DECK-47)                             | 05      | draft  |
+| [09](09-fuzzing.md)          | foundation | daemon, repo | Fuzz target for the emulator feed (DECK-37)                                  | 01      | draft  |
+| [10](10-soak.md)             | foundation | deck         | 24-hour soak in the VM (DECK-28)                                             | 03–09   | draft  |
+| [11](11-hosted-stress.md)    | foundation | deck         | The hosted stress workflow's numbers (DECK-28)                               | 10      | draft  |
+| [12](12-macos-final.md)      | foundation | deck         | `just stress` on macOS on the finished branch                                | 02, 11  | draft  |
 
 ## Affected docs
 
