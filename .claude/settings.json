@@ -1,6 +1,8 @@
 {
   "extraKnownMarketplaces": {
-    "agent-workflow": { "source": { "source": "github", "repo": "marcosmoura/agent-workflow" } }
+    "agent-workflow": {
+      "source": { "source": "github", "repo": "marcosmoura/agent-workflow", "ref": "release" }
+    }
   },
   "enabledPlugins": { "agent-workflow@agent-workflow": true }
 }
