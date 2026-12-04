@@ -21,6 +21,7 @@ Open tasks the user has not placed in the queue:
 - DECK-35 Setting for program clipboard writes
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
+- DECK-55 Google Antigravity CLI as an agent
 
 ## Tasks
 
@@ -70,6 +71,7 @@ Open tasks the user has not placed in the queue:
 | DECK-52 | Notification clicks that reach the terminal      | done       | —                                                             | —                                                                            |
 | DECK-53 | Drop Codex, fix the restore listings             | done       | —                                                             | —                                                                            |
 | DECK-54 | Agents working while background work runs        | done       | —                                                             | —                                                                            |
+| DECK-55 | Google Antigravity CLI as an agent               | needs spec | —                                                             | —                                                                            |
 
 ### Withdrawn
 
@@ -87,6 +89,14 @@ Open tasks the user has not placed in the queue:
 | DECK-47 | Queued frames merged for a slow client              | 26 Nov 2026 | Taken over by [DECK-49](specs/2026-11-26-hardening/00-overview.md) sub-spec 08                                |
 
 ## Notes
+
+### DECK-55
+
+**Google Antigravity CLI as an agent.** Asked by the user on 4 Dec 2026: support Google Antigravity in the same way as OpenCode and Claude; the user chose the `agy` CLI only, since the desktop app and IDE do not run as panels.
+
+- What: add `antigravity` as a third agent kind — detection of the `agy` process, hook-sourced status and activity, the sidebar icon, starting and resuming a conversation, the restore column, skills, config, completion and docs. Antigravity's hooks live in `~/.gemini/config/hooks.json`, use camelCase payloads and fail closed on `PreToolUse` unless the hook prints a decision.
+- Why: `agy` is installed on the user's Mac and runs in a terminal like the two agents deck already supports; without hooks its panel shows only process-based `active`/`quiet`, and it cannot be resumed or restored.
+- Acceptance: `deck hooks install antigravity` writes deck's hooks without breaking Antigravity's tool gating; a real `agy` session shows working/waiting/idle and an activity line; a panel can start and resume a conversation and the restore dialog lists existing ones; every crate's checks pass and the feature docs describe it.
 
 ### DECK-54
 
