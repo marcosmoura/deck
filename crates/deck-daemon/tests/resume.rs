@@ -43,6 +43,7 @@ impl Fakes {
         let dir = workdir();
         let fakes = Self { dir };
         fakes.script("claude");
+        fakes.script("agy");
         fakes.script("shell");
         fakes
     }
@@ -95,6 +96,9 @@ impl Fakes {
         let claude = self.path("claude");
         config.agents.claude.resume = format!("{claude} --resume {{session_id}}");
         config.agents.claude.resume_latest = format!("{claude} --continue");
+        let agy = self.path("agy");
+        config.agents.antigravity.resume = format!("{agy} --conversation {{session_id}}");
+        config.agents.antigravity.resume_latest = format!("{agy} -c");
         config
     }
 }
@@ -120,6 +124,13 @@ fn terminal(
 fn claude(id: Option<&str>) -> Option<AgentResume> {
     Some(AgentResume {
         kind: AgentKind::Claude,
+        session_id: id.map(Into::into),
+    })
+}
+
+fn antigravity(id: Option<&str>) -> Option<AgentResume> {
+    Some(AgentResume {
+        kind: AgentKind::Antigravity,
         session_id: id.map(Into::into),
     })
 }
@@ -310,6 +321,51 @@ async fn an_explicit_agent_command_is_replaced_by_the_resume_command() {
     );
     // No shell was involved.
     assert!(!fakes.ran("shell"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_explicit_agy_terminal_resumes_its_conversation_in_its_directory() {
+    let fakes = Fakes::new();
+    let work = workdir();
+    let root = workdir();
+    let id = "0a1b2c3d-1111-4222-8333-444455556666";
+    let file = state(
+        root.path(),
+        terminal(
+            Some(&fakes.path("agy")),
+            &["--sandbox"],
+            work.path(),
+            antigravity(Some(id)),
+        ),
+    );
+    let daemon = restore(&file, fakes.config()).await;
+    assert_eq!(
+        fakes.recorded("agy").await,
+        [real(work.path()).as_str(), "--conversation", id]
+    );
+    assert!(!fakes.ran("shell"));
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agy_without_a_saved_id_resumes_the_latest_conversation() {
+    let fakes = Fakes::new();
+    let work = workdir();
+    let file = state(
+        work.path(),
+        terminal(
+            Some(&fakes.path("agy")),
+            &[],
+            work.path(),
+            antigravity(None),
+        ),
+    );
+    let daemon = restore(&file, fakes.config()).await;
+    assert_eq!(
+        fakes.recorded("agy").await,
+        [real(work.path()).as_str(), "-c"]
+    );
     daemon.stop().await.unwrap();
 }
 

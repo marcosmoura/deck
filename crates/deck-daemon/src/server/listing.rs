@@ -14,10 +14,10 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use deck_core::agent_sessions::{
-    AgentSession, claude_made_by_other_tool, is_claude_session_file, parse_claude,
-    parse_opencode_list, recent,
+    AgentSession, claude_made_by_other_tool, is_claude_session_file, parse_antigravity,
+    parse_claude, parse_opencode_list, recent,
 };
-use deck_core::agents::{AgentKind, check_template, render_template};
+use deck_core::agents::{AgentKind, check_template, render_template, valid_session_id};
 use deck_core::protocol::{Response, ServerMsg};
 use serde_json::Value;
 use tokio::io::AsyncReadExt;
@@ -37,6 +37,12 @@ const CLAUDE_PREFIX: u64 = 16 * 1024;
 /// The most Claude transcripts opened by one listing: most transcripts can be made by other
 /// tools (and are skipped), so the walk reads on until it has enough, but not without end.
 const CLAUDE_FILES_MAX: usize = 500;
+/// The most read from Antigravity's conversation cache.
+const ANTIGRAVITY_CACHE_MAX: u64 = 1024 * 1024;
+/// The most read from the head of an Antigravity transcript.
+const ANTIGRAVITY_HEAD_MAX: u64 = 256 * 1024;
+/// The most Antigravity transcripts opened by one listing.
+const ANTIGRAVITY_FILES_MAX: usize = 500;
 /// The most read from an OpenCode listing's output.
 const OUTPUT_MAX: u64 = 4 * 1024 * 1024;
 /// OpenCode listings that run at the same time.
@@ -114,6 +120,14 @@ impl Shared {
                     .and_then(|()| render_template(&command, None).into_iter().next());
                 opencode(program, env, limit, &stats, &self.opencode_slots).await
             }
+            AgentKind::Antigravity => {
+                let root = antigravity_root(&env);
+                blocking(move || {
+                    root.map(|r| antigravity(&r, limit, &stats))
+                        .unwrap_or_default()
+                })
+                .await
+            }
         }
     }
 }
@@ -136,6 +150,36 @@ fn agent_root(env: &Env, var: &str, home_sub: &str, leaf: &str) -> Option<PathBu
         None => Path::new(set("HOME")?).join(home_sub),
     };
     Some(base.join(leaf))
+}
+
+/// Antigravity's data directory: `$HOME/.gemini/antigravity-cli`; `None` without an absolute
+/// `HOME`, so a relative one never names a directory under the daemon's own.
+fn antigravity_root(env: &Env) -> Option<PathBuf> {
+    let home = env::lookup(env, "HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute())?;
+    Some(home.join(".gemini/antigravity-cli"))
+}
+
+/// Reads at most `max` bytes from the head of `path`, counted.
+fn read_head(path: &Path, max: u64, stats: &ListingStats) -> Option<Vec<u8>> {
+    let file = open(path, stats)?;
+    let mut head = Vec::new();
+    let n = file.take(max).read_to_end(&mut head).ok()?;
+    stats.bytes_read.fetch_add(n, Ordering::Relaxed);
+    Some(head)
+}
+
+/// Whether `id` names one of Antigravity's conversation directories: a UUID, as
+/// [`parse_antigravity`] requires, so no other directory name is joined into a path.
+fn is_antigravity_id(id: &str) -> bool {
+    id.len() == 36
+        && valid_session_id(id)
+        && id.bytes().enumerate().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => c.is_ascii_hexdigit(),
+        })
 }
 
 fn epoch_secs(time: SystemTime) -> u64 {
@@ -162,7 +206,7 @@ fn names_desc(dir: &Path, want_dir: bool, keep: impl Fn(&str) -> bool) -> Vec<(S
     found
 }
 
-/// Opens a session file, counted.
+/// Opens a file of a listing, counted.
 fn open(path: &Path, stats: &ListingStats) -> Option<fs::File> {
     let file = fs::File::open(path).ok()?;
     stats.files_opened.fetch_add(1, Ordering::Relaxed);
@@ -227,6 +271,65 @@ fn claude_walk(
             continue;
         };
         sessions.extend(parse_claude(stem, &head, epoch_secs(modified)));
+    }
+    recent(sessions, limit)
+}
+
+/// Antigravity: `$HOME/.gemini/antigravity-cli/cache/last_conversations.json` maps an absolute
+/// workspace to its latest conversation id; each conversation's
+/// `brain/<id>/.system_generated/logs/transcript.jsonl` head gives the title. The newest
+/// modification first, at most [`ANTIGRAVITY_FILES_MAX`] transcripts and `limit` sessions, all
+/// read without a child process: a transcript read cannot run a repository's code.
+fn antigravity(root: &Path, limit: usize, stats: &ListingStats) -> Vec<AgentSession> {
+    antigravity_walk(root, limit, ANTIGRAVITY_FILES_MAX, stats)
+}
+
+fn antigravity_walk(
+    root: &Path,
+    limit: usize,
+    max_files: usize,
+    stats: &ListingStats,
+) -> Vec<AgentSession> {
+    let cache = root.join("cache/last_conversations.json");
+    let Some(head) = read_head(&cache, ANTIGRAVITY_CACHE_MAX, stats) else {
+        return Vec::new();
+    };
+    let Ok(Value::Object(cached)) = serde_json::from_slice::<Value>(&head) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(SystemTime, String, PathBuf, PathBuf)> = Vec::new();
+    for (workspace, value) in &cached {
+        let Some(id) = value.as_str().filter(|id| is_antigravity_id(id)) else {
+            continue;
+        };
+        let cwd = PathBuf::from(workspace);
+        if !cwd.is_absolute() {
+            continue;
+        }
+        let path = root
+            .join("brain")
+            .join(id)
+            .join(".system_generated/logs/transcript.jsonl");
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if meta.is_file() {
+            found.push((modified, id.to_string(), path, cwd));
+        }
+    }
+    found.sort_by(|a, b| (Reverse(a.0), &a.1).cmp(&(Reverse(b.0), &b.1)));
+    let mut sessions = Vec::new();
+    for (modified, id, path, cwd) in found.into_iter().take(max_files) {
+        if sessions.len() >= limit {
+            break;
+        }
+        let Some(head) = read_head(&path, ANTIGRAVITY_HEAD_MAX, stats) else {
+            continue;
+        };
+        sessions.extend(parse_antigravity(&id, &head, epoch_secs(modified), cwd));
     }
     recent(sessions, limit)
 }
@@ -490,5 +593,246 @@ mod tests {
             ],
             "the session's variables, `PWD` of the child's own directory, no `OLDPWD`"
         );
+    }
+
+    fn ag_id(n: u32) -> String {
+        format!("{n:08x}-1111-4222-8333-444455556666")
+    }
+
+    /// A cache mapping each `(workspace, id)` of `entries`.
+    fn ag_cache(root: &Path, entries: &[(String, String)]) {
+        let map: serde_json::Map<String, Value> = entries
+            .iter()
+            .cloned()
+            .map(|(workspace, id)| (workspace, Value::String(id)))
+            .collect();
+        let path = root.join("cache/last_conversations.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, serde_json::to_vec(&Value::Object(map)).unwrap()).unwrap();
+    }
+
+    /// A transcript of conversation `id` in `root`, modified at `secs`.
+    fn ag_transcript(root: &Path, id: &str, text: &str, secs: u64) -> PathBuf {
+        let path = root
+            .join("brain")
+            .join(id)
+            .join(".system_generated/logs/transcript.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        path
+    }
+
+    #[test]
+    fn antigravity_lists_each_cached_workspace_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (api, web) = (ag_id(1), ag_id(2));
+        ag_transcript(
+            root,
+            &api,
+            r#"{"type":"USER_INPUT","content":"Fix the API\nsecond line"}"#,
+            1_000_000,
+        );
+        ag_transcript(
+            root,
+            &web,
+            r#"{"type":"USER_INPUT","content":"Fix the web"}"#,
+            2_000_000,
+        );
+        ag_cache(
+            root,
+            &[
+                ("/w/api".into(), api.clone()),
+                ("/w/web".into(), web.clone()),
+            ],
+        );
+        let stats = ListingStats::default();
+        let found = antigravity(root, 50, &stats);
+        assert_eq!(
+            found.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            [web.as_str(), api.as_str()]
+        );
+        assert_eq!(found[0].kind, AgentKind::Antigravity);
+        assert_eq!(found[0].title, "Fix the web");
+        assert_eq!(found[0].cwd, PathBuf::from("/w/web"));
+        assert_eq!(found[0].updated, 2_000_000);
+        assert_eq!(found[1].title, "Fix the API");
+        assert_eq!(found[1].cwd, PathBuf::from("/w/api"));
+        // The limit cuts the newest first; zero lists nothing.
+        let one = antigravity(root, 1, &stats);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].id, web);
+        assert!(antigravity(root, 0, &stats).is_empty());
+    }
+
+    #[test]
+    fn antigravity_skips_an_invalid_id_a_relative_workspace_and_a_malformed_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let good = ag_id(1);
+        ag_transcript(
+            root,
+            &good,
+            r#"{"type":"USER_INPUT","content":"Good"}"#,
+            1_000_000,
+        );
+        // A file under an id that is not a UUID is still not looked at.
+        ag_transcript(
+            root,
+            "not-a-uuid",
+            r#"{"type":"USER_INPUT","content":"Bad"}"#,
+            2_000_000,
+        );
+        ag_cache(
+            root,
+            &[
+                ("/w/good".into(), good.clone()),
+                ("/w/bad".into(), "not-a-uuid".into()),
+                ("relative".into(), good.clone()),
+            ],
+        );
+        let stats = ListingStats::default();
+        let found = antigravity(root, 50, &stats);
+        assert_eq!(
+            found.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            [good]
+        );
+
+        // A cache that is not an object is an empty list, not an error.
+        let cache = root.join("cache/last_conversations.json");
+        for text in [
+            "not json",
+            "[]",
+            "null",
+            r#"{"/w":"not a uuid"}"#,
+            r#"{"/w":42}"#,
+        ] {
+            fs::write(&cache, text).unwrap();
+            assert!(antigravity(root, 50, &stats).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn antigravity_skips_a_cut_off_transcript_and_reads_past_a_bad_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cut = ag_id(1);
+        ag_transcript(
+            root,
+            &cut,
+            r#"{"type":"USER_INPUT","content":"only a cut"#,
+            1_000_000,
+        );
+        let later = ag_id(2);
+        ag_transcript(
+            root,
+            &later,
+            "not json\n{\"type\":\"USER_INPUT\",\"content\":\"after the bad line\"}\n",
+            2_000_000,
+        );
+        ag_cache(
+            root,
+            &[("/w/cut".into(), cut), ("/w/later".into(), later.clone())],
+        );
+        let found = antigravity(root, 50, &ListingStats::default());
+        assert_eq!(
+            found.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            [later]
+        );
+        assert_eq!(found[0].title, "after the bad line");
+    }
+
+    #[test]
+    fn antigravity_without_a_cache_or_a_transcript_lists_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let stats = ListingStats::default();
+        assert!(antigravity(root, 50, &stats).is_empty());
+        // A cached conversation with no transcript is skipped.
+        let id = ag_id(1);
+        ag_cache(root, &[("/w".into(), id.clone())]);
+        assert!(antigravity(root, 50, &stats).is_empty());
+
+        // A missing, empty or relative HOME gives no data directory at all.
+        let env = |home: Option<&str>| -> Env {
+            home.map(|h| vec![("HOME".into(), h.into())])
+                .unwrap_or_default()
+        };
+        assert_eq!(antigravity_root(&env(None)), None);
+        assert_eq!(antigravity_root(&env(Some(""))), None);
+        assert_eq!(antigravity_root(&env(Some("."))), None);
+        assert_eq!(
+            antigravity_root(&env(Some("/home/u"))),
+            Some(PathBuf::from("/home/u/.gemini/antigravity-cli"))
+        );
+    }
+
+    #[test]
+    fn antigravity_reads_at_most_1_mib_of_the_cache_and_256_kib_of_a_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = ag_id(1);
+        let cache = root.join("cache/last_conversations.json");
+        fs::create_dir_all(cache.parent().unwrap()).unwrap();
+        let big = format!(r#"{{"/w":"{id}","pad":"{}"}}"#, "x".repeat((1 << 20) + 1));
+        fs::write(&cache, big).unwrap();
+        let stats = ListingStats::default();
+        assert!(antigravity(root, 50, &stats).is_empty(), "cut mid-object");
+        assert_eq!(
+            stats.bytes_read.load(Ordering::Relaxed),
+            ANTIGRAVITY_CACHE_MAX as usize
+        );
+        assert_eq!(stats.files_opened.load(Ordering::Relaxed), 1);
+
+        ag_cache(root, &[("/w".into(), id.clone())]);
+        let transcript = r#"{"type":"USER_INPUT","content":"From the head"}"#;
+        ag_transcript(
+            root,
+            &id,
+            &format!("{transcript}\n{}", "y".repeat(10 << 20)),
+            1_000_000,
+        );
+        let cache_len = fs::metadata(&cache).unwrap().len() as usize;
+        let stats = ListingStats::default();
+        let found = antigravity(root, 50, &stats);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "From the head");
+        assert_eq!(
+            stats.bytes_read.load(Ordering::Relaxed),
+            cache_len + ANTIGRAVITY_HEAD_MAX as usize
+        );
+        assert_eq!(stats.files_opened.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn antigravity_stops_at_500_transcripts_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut entries = Vec::new();
+        let mut ids = Vec::new();
+        for n in 1..=501u32 {
+            let id = ag_id(n);
+            let line = format!(r#"{{"type":"USER_INPUT","content":"Session {n}"}}"#);
+            ag_transcript(root, &id, &line, 1_000_000 + u64::from(n));
+            entries.push((format!("/w/{n}"), id.clone()));
+            ids.push(id);
+        }
+        ag_cache(root, &entries);
+        let stats = ListingStats::default();
+        let found = antigravity(root, 1000, &stats);
+        assert_eq!(found.len(), 500);
+        assert_eq!(found[0].id, ids[500], "the newest is first");
+        assert!(
+            !found.iter().any(|s| s.id == ids[0]),
+            "the oldest transcript was not opened"
+        );
+        assert_eq!(stats.files_opened.load(Ordering::Relaxed), 1 + 500);
     }
 }

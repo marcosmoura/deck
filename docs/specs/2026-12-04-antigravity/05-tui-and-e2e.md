@@ -1,15 +1,15 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 05 — Third column, New menu and end-to-end proof
 
 ## Scope
 
-What the user sees: `Antigravity` as the third restore column, `Antigravity` in the New menu, `✦` as
-the agent's icon in the program slot and headings, plus the end-to-end scenarios that prove a fake
-`agy` panel behaves like the other agents. Owning crates: `deck-tui`, with the end-to-end tests in
+What the user sees: `Antigravity` as the third restore column, `Antigravity` in the New menu, its
+official mark as the agent's icon (the logo as an image where images are on, `✦` elsewhere), plus
+the end-to-end scenarios that prove a fake `agy` panel behaves like the other agents. Owning crates: `deck-tui`, with the end-to-end tests in
 `deck`.
 
 Files to start from: `crates/deck-tui/src/restore.rs`, `crates/deck-tui/src/menu.rs`,
@@ -25,12 +25,17 @@ Files to start from: `crates/deck-tui/src/restore.rs`, `crates/deck-tui/src/menu
    selection and scroll offset, and the filter applies to all three. Wide layouts use `←→` to change
    column, narrow ones use `Tab`; both cycle the third column. `docs/features/agents.md` gains the
    third column in its restore-dialog section.
-2. The column heading, the New menu item and the sidebar program slot draw `✦` through the existing
-   `IconKind::Antigravity` path. The status slot keeps the status icon, and a grid border title reads
-   `⠹  antigravity · <name>` (the status icon followed by the agent kind's name), never `✦` in the
-   status slot. The image tier draws `✦` as text; `graphics_tests` is updated so only the drop
-   caret and the Antigravity icon have no mask, with a test that the image tier still draws a
-   one-cell glyph for it.
+2. The column heading, the New menu item and the sidebar program slot draw `IconKind::Antigravity`.
+   The status slot keeps the status icon, and a grid border title reads `⠹  antigravity · <name>`
+   (the status icon followed by the agent kind's name), never the agent icon in the status slot.
+   Add the official mark: `crates/deck-tui/assets/icons/antigravity.svg` (the user-provided
+   `https://antigravity.google/assets/image/brand/antigravity-icon__full-color.svg`, `viewBox`
+   cropped to `22 28 136 125`) and its 64×64 `antigravity.mask`, generated with `rsvg-convert` and
+   the README's mask script; `graphics::mask` returns it and `has_image` is true again. The icon is
+   always Antigravity's brand blue `#3186ff` in every tier (`convert::antigravity_color`, used by
+   `sidebar::icon_style` like Claude's orange). The assets README gains the source URL, crop,
+   generation command and Google trademark note. The image tier draws the logo, not `✦`; the
+   Unicode and Nerd tiers keep the glyph.
 3. `menu::ITEMS` and `menu::ICONS` grow to four entries, with `Antigravity` / `IconKind::Antigravity`
    last; `HEIGHT` grows by one row; the digit shortcut is `4`; `item_action(3)` sends
    `PanelLaunch::Agent(AgentKind::Antigravity)`. The menu keeps its bounds in a tiny window.
@@ -82,7 +87,7 @@ Restore dialog, 100 columns, three columns of two-line rows:
   ⏎ resume  ←→ column  ↑↓ row  type to filter  esc close
 ```
 
-Under 60 columns (the same state, one column at a time):
+Under 77 columns (the same state, one column at a time):
 
 ```text
   ‹ ✦  Antigravity (1) ›
@@ -91,7 +96,8 @@ Under 60 columns (the same state, one column at a time):
   ⏎ resume  tab column  esc close
 ```
 
-Sidebar row while the agent works (program slot, name, unseen slot, status slot):
+Sidebar row while the agent works (program slot, name, unseen slot, status slot); in Ghostty and
+kitty the first two cells are the logo image, elsewhere the `✦` glyph:
 
 ```text
   ✦  Import antigravity     ⠹  │
@@ -99,16 +105,17 @@ Sidebar row while the agent works (program slot, name, unseen slot, status slot)
 
 ## Acceptance criteria
 
-- [ ] The restore dialog has three columns with correct counts, selection, filter, scrolling and
+- [x] The restore dialog has three columns with correct counts, selection, filter, scrolling and
       `←→`/`Tab` behaviour in wide, narrow and tiny windows, including a resize while it is open and
       a late answer after it closed.
-- [ ] The New menu has four items, the digit `4` and the `✦` icon; it stays inside a small window.
-- [ ] The image-tier test draws a one-cell `✦` for Antigravity; no blank image placeholder appears.
-- [ ] The three end-to-end scenarios above pass and their captures are listed in the report; the
+- [x] The New menu has four items, the digit `4` and the `✦` icon; it stays inside a small window.
+- [x] The image-tier test draws the two-cell Antigravity logo image (not a blank placeholder or
+      `✦`), and the three tiers draw the brand blue in both the normal and reversed row.
+- [x] The three end-to-end scenarios above pass and their captures are listed in the report; the
       title of a grid border with an Antigravity agent reads `⠹  antigravity · <name>`.
-- [ ] The real-session check of requirement 6 is recorded in the worker's report as verified or as
+- [x] The real-session check of requirement 6 is recorded in the worker's report as verified or as
       not run, with the reason.
-- [ ] `cargo fmt -p <deck-tui|deck>`, `cargo clippy -p <deck-tui|deck> --all-targets -- -D warnings`
+- [x] `cargo fmt -p <deck-tui|deck>`, `cargo clippy -p <deck-tui|deck> --all-targets -- -D warnings`
       and `just test-crate <deck-tui|deck>` pass.
 
 ## Tests

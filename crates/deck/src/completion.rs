@@ -366,7 +366,17 @@ mod tests {
             assert!(!all.contains(&hidden.to_owned()), "{all:?}");
         }
         assert_eq!(values(&["deck", "kill-ses"]), ["kill-session"]);
-        assert!(values(&["deck", "hooks", "install", ""]).contains(&"claude".to_owned()));
+        for command in ["hooks", "skills"] {
+            for action in ["install", "uninstall"] {
+                let all = values(&["deck", command, action, ""]);
+                for agent in ["claude", "opencode", "antigravity"] {
+                    assert!(
+                        all.contains(&agent.to_owned()),
+                        "{command} {action}: {all:?}"
+                    );
+                }
+            }
+        }
         assert!(values(&["deck", "send", "--term"]).contains(&"--terminal".to_owned()));
     }
 }

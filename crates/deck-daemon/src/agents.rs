@@ -832,6 +832,81 @@ mod tests {
         assert!(!rt.opencode.waiting_on_subagents());
     }
 
+    fn antigravity_event(event: &str, payload: serde_json::Value) -> Event {
+        let update = deck_core::agents::map_antigravity_event(event, &payload).unwrap();
+        Event {
+            kind: AgentKind::Antigravity,
+            status: Some(update.status),
+            session_id: update.session_id,
+            prompt: update.prompt,
+            activity: update.activity,
+            at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn antigravity_hook_payloads_drive_the_state_and_the_activity_line() {
+        let id = "0a1b2c3d-1111-4222-8333-444455556666";
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        let thinking = antigravity_event(
+            "PreInvocation",
+            serde_json::json!({
+                "conversationId": id,
+                "lastUserInput": "Fix the login redirect\nsecond line",
+            }),
+        );
+        assert!(apply_event(&mut agent, &mut rt, &thinking, secs(1)));
+        let state = agent.clone().unwrap();
+        assert_eq!(state.kind, AgentKind::Antigravity);
+        assert_eq!(state.status, AgentStatus::Working);
+        assert_eq!(state.source, AgentSource::Hooks);
+        assert_eq!(state.session_id.as_deref(), Some(id));
+        assert_eq!(
+            state.first_prompt.as_deref(),
+            Some("Fix the login redirect")
+        );
+        assert_eq!(state.activity.as_deref(), Some("thinking"));
+
+        let running = antigravity_event(
+            "PreToolUse",
+            serde_json::json!({
+                "conversationId": id,
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test\nmore"}},
+            }),
+        );
+        assert!(apply_event(&mut agent, &mut rt, &running, secs(2)));
+        assert_eq!(agent.as_ref().unwrap().status, AgentStatus::Working);
+        assert_eq!(
+            agent.as_ref().unwrap().activity.as_deref(),
+            Some("running cargo test")
+        );
+
+        let asking = antigravity_event(
+            "PreToolUse",
+            serde_json::json!({
+                "conversationId": id,
+                "toolCall": {
+                    "name": "ask_question",
+                    "args": {"questions": [{"question": "Which database?\nmore"}]},
+                },
+            }),
+        );
+        assert!(apply_event(&mut agent, &mut rt, &asking, secs(3)));
+        assert_eq!(agent.as_ref().unwrap().status, AgentStatus::Waiting);
+        assert_eq!(
+            agent.as_ref().unwrap().activity.as_deref(),
+            Some("asking: Which database?")
+        );
+
+        let done = antigravity_event(
+            "Stop",
+            serde_json::json!({"conversationId": id, "fullyIdle": true}),
+        );
+        assert!(apply_event(&mut agent, &mut rt, &done, secs(4)));
+        assert_eq!(agent.as_ref().unwrap().status, AgentStatus::Idle);
+        assert_eq!(agent.as_ref().unwrap().activity.as_deref(), Some("done"));
+    }
+
     #[test]
     fn each_terminal_has_its_own_opencode_tracker() {
         let json = |raw: &str| serde_json::from_str::<serde_json::Value>(raw).unwrap();

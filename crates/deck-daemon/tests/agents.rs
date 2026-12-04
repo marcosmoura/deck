@@ -146,6 +146,53 @@ async fn a_fake_agent_script_is_detected_while_it_runs() {
 }
 
 #[tokio::test]
+async fn a_fake_agy_script_is_detected_as_antigravity() {
+    let dir = tempfile::Builder::new()
+        .prefix("ag")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let script = dir.path().join("agy");
+    fs::write(&script, "#!/bin/sh\necho agy-ready\nread line\n").unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut env = support::hello_env();
+    let path = std::env::var("PATH").unwrap_or_default();
+    env.retain(|(k, _)| k != "PATH");
+    env.push((
+        "PATH".into(),
+        format!("{}:{path}", dir.path().display()).into(),
+    ));
+
+    let options = Options {
+        agent_poll: Duration::from_millis(50),
+        ..Options::default()
+    };
+    let daemon = TestDaemon::start_with(support::config(), options).await;
+    let mut client = Client::attach(
+        &daemon.paths.socket,
+        Attach {
+            env,
+            ..Attach::default()
+        },
+    )
+    .await;
+    let terminal = client.terminal();
+
+    client.type_line("agy").await;
+    client.wait_row("agy-ready").await;
+    client
+        .wait(|c| is(c, terminal, AgentStatus::Active, AgentSource::Process))
+        .await;
+    assert_eq!(
+        agent(&client, terminal).unwrap().kind,
+        AgentKind::Antigravity
+    );
+    client
+        .wait(|c| is(c, terminal, AgentStatus::Quiet, AgentSource::Process))
+        .await;
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn hook_events_set_the_state_and_typing_answers_a_waiting_agent() {
     let (daemon, _clock, _fg) = manual(argv(&["claude"])).await;
     let mut client = Client::attach(&daemon.paths.socket, Attach::default()).await;

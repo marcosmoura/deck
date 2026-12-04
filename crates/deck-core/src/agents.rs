@@ -1,11 +1,12 @@
-//! Coding agents (Claude Code, OpenCode) in terminals: the per-terminal state, the
-//! urgency order and the matching of a process's argv to an agent.
+//! Coding agents (Claude Code, OpenCode, Antigravity) in terminals: the per-terminal state,
+//! the urgency order and the matching of a process's argv to an agent.
 
 use std::path::Path;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::config::AgentsConfig;
 
@@ -13,7 +14,8 @@ mod describe;
 mod opencode;
 
 pub use describe::{
-    ACTIVITY_MAX, Activity, background_tasks, clean_activity, describe_hook, describe_status,
+    ACTIVITY_MAX, Activity, background_tasks, clean_activity, describe_antigravity_hook,
+    describe_hook, describe_status,
 };
 pub use opencode::{OPENCODE_EVENTS, OpenCodeTracker, OpenCodeUpdate, reduce_opencode_event};
 
@@ -22,16 +24,19 @@ pub use opencode::{OPENCODE_EVENTS, OpenCodeTracker, OpenCodeUpdate, reduce_open
 pub enum AgentKind {
     Claude,
     OpenCode,
+    /// The Google Antigravity CLI, `agy`.
+    Antigravity,
 }
 
 impl AgentKind {
-    pub const ALL: [Self; 2] = [Self::Claude, Self::OpenCode];
+    pub const ALL: [Self; 3] = [Self::Claude, Self::OpenCode, Self::Antigravity];
 
     /// The name used in `config.toml` (`[agents.<name>]`), in `ls --json` and in titles.
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -130,7 +135,7 @@ pub fn clip_prompt(prompt: &str) -> Option<String> {
     Some(line.chars().take(PROMPT_MAX).collect())
 }
 
-/// What a hook event of Claude Code tells deck.
+/// What a hook event tells deck.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HookUpdate {
     pub status: AgentStatus,
@@ -154,6 +159,14 @@ pub fn hook_events(kind: AgentKind) -> &'static [&'static str] {
             "SessionEnd",
         ],
         AgentKind::OpenCode => &[],
+        AgentKind::Antigravity => &[
+            "SessionStart",
+            "PreInvocation",
+            "PostInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        ],
     }
 }
 
@@ -172,6 +185,7 @@ pub fn map_hook_event(
 ) -> Option<HookUpdate> {
     let status = match (kind, event) {
         (AgentKind::OpenCode, _) => return None,
+        (AgentKind::Antigravity, _) => return None,
         (_, "SessionStart") => AgentStatus::Idle,
         (_, "UserPromptSubmit" | "PreToolUse" | "PostToolUse") => AgentStatus::Working,
         (_, "PermissionRequest") => AgentStatus::Waiting,
@@ -195,6 +209,53 @@ pub fn map_hook_event(
             None
         },
         activity,
+    })
+}
+
+/// Maps an Antigravity hook event to what it tells deck; `None` for an event deck ignores and
+/// for a payload that is not a JSON object. Only `conversationId`, `lastUserInput`,
+/// `toolCall.name` and `fullyIdle` are read here. The prompt is the raw `lastUserInput` on
+/// `SessionStart` and `PreInvocation` (the CLI keeps its first line, at most [`PROMPT_MAX`]
+/// characters); the activity is the line [`describe_antigravity_hook`] builds from the event.
+/// A missing or non-boolean `fullyIdle` counts as false, so an unusual payload never reports
+/// the agent as finished early.
+pub fn map_antigravity_event(event: &str, payload: &Value) -> Option<HookUpdate> {
+    if !payload.is_object() {
+        return None;
+    }
+    let tool = payload
+        .get("toolCall")
+        .and_then(|call| call.get("name"))
+        .and_then(Value::as_str)
+        .filter(|name| !name.trim().is_empty());
+    let fully_idle = payload
+        .get("fullyIdle")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let status = match event {
+        "SessionStart" => AgentStatus::Idle,
+        "PreInvocation" | "PostInvocation" | "PostToolUse" => AgentStatus::Working,
+        "PreToolUse" if tool == Some("ask_question") => AgentStatus::Waiting,
+        "PreToolUse" => AgentStatus::Working,
+        "Stop" if fully_idle => AgentStatus::Idle,
+        "Stop" => AgentStatus::Working,
+        _ => return None,
+    };
+    let prompt = match event {
+        "SessionStart" | "PreInvocation" => payload
+            .get("lastUserInput")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        _ => None,
+    };
+    Some(HookUpdate {
+        status,
+        session_id: payload
+            .get("conversationId")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        prompt,
+        activity: describe_antigravity_hook(event, payload),
     })
 }
 
@@ -376,6 +437,8 @@ pub fn resume_command(agents: &AgentsConfig, resume: &AgentResume) -> Option<Vec
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn argv(items: &[&str]) -> Vec<String> {
@@ -397,6 +460,11 @@ mod tests {
             (&["/bin/sh", "/tmp/fake/claude"], AgentKind::Claude),
             (&["bash", "./opencode"], AgentKind::OpenCode),
             (&["-claude"], AgentKind::Claude),
+            (&["agy"], AgentKind::Antigravity),
+            (&["/opt/homebrew/bin/agy", "-c"], AgentKind::Antigravity),
+            (&["antigravity"], AgentKind::Antigravity),
+            (&["node", "agy.js"], AgentKind::Antigravity),
+            (&["node", "/x/agy.js"], AgentKind::Antigravity),
         ] {
             assert_eq!(matches(items), Some(kind), "{items:?}");
         }
@@ -630,10 +698,188 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_installs_its_six_events() {
+        assert_eq!(
+            hook_events(AgentKind::Antigravity),
+            &[
+                "SessionStart",
+                "PreInvocation",
+                "PostInvocation",
+                "PreToolUse",
+                "PostToolUse",
+                "Stop",
+            ][..]
+        );
+        assert!(hook_events(AgentKind::OpenCode).is_empty());
+        assert_eq!(hook_events(AgentKind::Claude).len(), 8);
+    }
+
+    fn antigravity(event: &str, payload: Value) -> Option<HookUpdate> {
+        map_antigravity_event(event, &payload)
+    }
+
+    #[test]
+    fn antigravity_events_map_to_statuses() {
+        use AgentStatus::{Idle, Waiting, Working};
+        let rows = [
+            ("SessionStart", json!({}), Idle),
+            ("PreInvocation", json!({}), Working),
+            ("PostInvocation", json!({}), Working),
+            (
+                "PreToolUse",
+                json!({"toolCall": {"name": "run_command"}}),
+                Working,
+            ),
+            (
+                "PreToolUse",
+                json!({"toolCall": {"name": "ask_question"}}),
+                Waiting,
+            ),
+            (
+                "PostToolUse",
+                json!({"toolCall": {"name": "run_command"}}),
+                Working,
+            ),
+            ("Stop", json!({"fullyIdle": false}), Working),
+            ("Stop", json!({"fullyIdle": true}), Idle),
+            ("Stop", json!({}), Working),
+        ];
+        for (event, payload, status) in rows {
+            assert_eq!(
+                antigravity(event, payload).map(|u| u.status),
+                Some(status),
+                "{event}"
+            );
+        }
+        // A non-boolean flag is false: never finished early.
+        for flag in [json!(null), json!("true"), json!(1)] {
+            let update = antigravity("Stop", json!({"fullyIdle": flag}));
+            assert_eq!(update.map(|u| u.status), Some(Working), "{flag}");
+        }
+    }
+
+    #[test]
+    fn antigravity_carries_the_conversation_and_only_a_turn_prompt() {
+        for event in ["SessionStart", "PreInvocation"] {
+            let payload = json!({
+                "conversationId": "conv-1",
+                "lastUserInput": "\n  fix it\nsecond line",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}},
+            });
+            let update = antigravity(event, payload).unwrap();
+            assert_eq!(update.session_id.as_deref(), Some("conv-1"), "{event}");
+            assert_eq!(
+                update.prompt.as_deref().and_then(clip_prompt).as_deref(),
+                Some("fix it"),
+                "{event}"
+            );
+        }
+        // The prompt is clipped to its first line and 200 characters by the CLI.
+        let long = format!("\n{}", "p".repeat(10_000));
+        let update = antigravity("PreInvocation", json!({"lastUserInput": long})).unwrap();
+        assert_eq!(
+            update
+                .prompt
+                .as_deref()
+                .and_then(clip_prompt)
+                .map(|p| p.chars().count()),
+            Some(PROMPT_MAX)
+        );
+        // An ordinary event does not carry the user's text.
+        for event in ["PostInvocation", "PreToolUse", "PostToolUse", "Stop"] {
+            let payload = json!({"conversationId": "conv-1", "lastUserInput": "secret"});
+            let update = antigravity(event, payload).unwrap();
+            assert_eq!(update.session_id.as_deref(), Some("conv-1"), "{event}");
+            assert_eq!(update.prompt, None, "{event}");
+        }
+        let no_id = antigravity("SessionStart", json!({})).unwrap();
+        assert_eq!(no_id.session_id, None);
+    }
+
+    #[test]
+    fn antigravity_updates_carry_the_activity_line() {
+        let payload = json!({
+            "toolCall": {"name": "read_file", "args": {"Path": "/a/b/sidebar.rs"}},
+        });
+        let update = antigravity("PreToolUse", payload).unwrap();
+        assert_eq!(update.activity, Activity::Set("reading sidebar.rs".into()));
+        let stop = antigravity("Stop", json!({"fullyIdle": true})).unwrap();
+        assert_eq!(stop.activity, Activity::Set("done".into()));
+    }
+
+    #[test]
+    fn antigravity_ignores_unknown_events_and_non_object_payloads() {
+        for payload in [Value::Null, json!([]), json!("text"), json!(1)] {
+            assert_eq!(antigravity("SessionStart", payload), None);
+        }
+        for event in ["UserPromptSubmit", "Notification", "SessionEnd", ""] {
+            assert_eq!(
+                antigravity(event, json!({"conversationId": "c1"})),
+                None,
+                "{event}"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_events_do_not_go_through_the_claude_mapping() {
+        let payload = json!({
+            "conversationId": "c1",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}},
+            "fullyIdle": true,
+        });
+        for event in ["SessionStart", "PreToolUse", "Stop"] {
+            assert_eq!(
+                map_hook_event(
+                    AgentKind::Antigravity,
+                    event,
+                    Some("permission_prompt"),
+                    0,
+                    Some("c1"),
+                    Some("p"),
+                    Activity::Keep,
+                ),
+                None,
+                "{event}"
+            );
+            assert_eq!(
+                describe_hook(AgentKind::Antigravity, event, &payload),
+                Activity::Keep,
+                "{event}"
+            );
+        }
+        // Claude's own events still map and describe.
+        assert!(
+            map_hook_event(
+                AgentKind::Claude,
+                "PreToolUse",
+                None,
+                0,
+                Some("s1"),
+                None,
+                Activity::Keep,
+            )
+            .is_some()
+        );
+    }
+
+    #[test]
     fn names_round_trip() {
+        assert_eq!(
+            AgentKind::ALL,
+            [
+                AgentKind::Claude,
+                AgentKind::OpenCode,
+                AgentKind::Antigravity
+            ]
+        );
         for kind in AgentKind::ALL {
             assert_eq!(AgentKind::parse(kind.name()), Some(kind));
         }
+        assert_eq!(
+            AgentKind::parse("antigravity"),
+            Some(AgentKind::Antigravity)
+        );
         assert_eq!(AgentKind::parse("vim"), None);
         assert_eq!(AgentKind::parse("codex"), None);
     }
@@ -723,6 +969,14 @@ mod tests {
         assert_eq!(
             cmd(AgentKind::OpenCode, Some("ses_1")),
             Some(vec!["opencode".into(), "--session".into(), "ses_1".into()])
+        );
+        assert_eq!(
+            cmd(AgentKind::Antigravity, Some("conv_1")),
+            Some(vec!["agy".into(), "--conversation".into(), "conv_1".into()])
+        );
+        assert_eq!(
+            cmd(AgentKind::Antigravity, None),
+            Some(vec!["agy".into(), "-c".into()])
         );
         assert_eq!(
             cmd(AgentKind::Claude, Some("abc; rm -rf ~")),

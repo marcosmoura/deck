@@ -4,6 +4,7 @@ use std::collections::HashMap;
 
 use deck_core::agents::{AgentKind, AgentStatus};
 use deck_core::config::Config;
+use deck_core::model::PanelId;
 use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 
@@ -117,12 +118,14 @@ fn colours_resolve_to_rgb() {
 }
 
 #[test]
-fn every_icon_but_the_drop_caret_has_a_mask_of_64_by_64_that_is_not_empty() {
+fn every_image_icon_has_a_mask_of_64_by_64_that_is_not_empty() {
     for icon in Icon::ALL {
         let Some(mask) = mask(icon) else {
             assert_eq!(icon, Icon::DropTarget);
+            assert!(!has_image(icon), "{icon:?}");
             continue;
         };
+        assert!(has_image(icon), "{icon:?}");
         assert_eq!(mask.len(), 4096);
         assert!(mask.iter().any(|&a| a != 0), "{icon:?}");
     }
@@ -130,6 +133,46 @@ fn every_icon_but_the_drop_caret_has_a_mask_of_64_by_64_that_is_not_empty() {
     assert_ne!(mask(Icon::Idle), mask(Icon::Quiet));
     assert_ne!(mask(Icon::Quiet), mask(Icon::Unseen));
     assert!(has_image(Icon::Waiting) && has_image(Icon::Spinner) && !has_image(Icon::DropTarget));
+    // Antigravity has its own official mark, not the text fallback.
+    assert!(mask(Icon::Kind(IconKind::Antigravity)).is_some());
+    assert!(has_image(Icon::Kind(IconKind::Antigravity)));
+}
+
+#[test]
+fn antigravity_is_an_image_in_the_image_tier() {
+    // The first panel is active in `titled`; panel 4 makes it a normal row.
+    for active in [PanelId(3), PanelId(4)] {
+        let mut view = titled();
+        view.projects[0].panels[0].terminals[0].agent = Some(agent(
+            AgentKind::Antigravity,
+            deck_core::agents::AgentStatus::Working,
+        ));
+        view.active_panel = Some(active);
+        let mut a = app_with("", view);
+        a.truecolor = true;
+        a.images = Some(images());
+        a.tier = Tier::Image;
+        let mut sink = Vec::new();
+        a.send_images(&mut sink).unwrap();
+        let (buf, _) = render(&a);
+        // The program slot is the two-cell image placeholder.
+        placeholder_cell(&buf, 1, 3).expect("the Antigravity icon is an image");
+        // The status slot is the spinner, which is still an image in this tier.
+        placeholder_cell(&buf, 25, 3).expect("the status spinner is an image");
+        let pairs: Vec<Pair> = a
+            .images
+            .as_ref()
+            .unwrap()
+            .order
+            .iter()
+            .map(|(_, pair)| *pair)
+            .filter(|pair| pair.icon == Icon::Kind(IconKind::Antigravity))
+            .collect();
+        assert!(!pairs.is_empty(), "Antigravity image was not registered");
+        for pair in pairs {
+            assert_eq!(pair.rgb, (0x31, 0x86, 0xff), "{active:?}");
+        }
+    }
 }
 
 fn decode(text: &str) -> Vec<u8> {

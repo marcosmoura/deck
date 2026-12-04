@@ -112,7 +112,7 @@ All four take `--terminal <id>`. Without it the target is the calling terminal (
 
 ## Agent events
 
-`deck agent-event --agent <claude|opencode> [--event <name>]` is the command the agents' hooks run to report an event (payload on stdin) for `DECK_TERMINAL_ID`. It is hidden from `deck --help`, prints nothing, exits 0 whatever happens and does nothing outside deck or when no daemon runs. See [agents](agents.md#hooks), which also covers `deck hooks`.
+`deck agent-event --agent <claude|opencode|antigravity> [--event <name>]` is the command the agents' hooks run to report an event (payload on stdin) for `DECK_TERMINAL_ID`. It is hidden from `deck --help`, prints nothing, exits 0 whatever happens and does nothing outside deck or when no daemon runs. The exception is Antigravity's `PreToolUse`: Antigravity blocks the tool when the hook prints no decision, so deck prints `{"decision":"allow"}` and exits 0 on every path of that event, delegating the permission decision to Antigravity's own rules. Remove deck's hooks with `deck hooks uninstall antigravity` before removing the binary: a stale handler blocks every `PreToolUse`. See [agents](agents.md#hooks), which also covers `deck hooks`.
 
 ## Kept terminals
 
@@ -136,7 +136,7 @@ The socket lives in the user's own runtime directory, so any process of that use
 | `deck skills uninstall <agent>...` | Removes only deck's skill.                                                                  |
 | `deck skills status`               | One line per agent: `installed`, `not installed`, `stale` or `linked to <path>`.            |
 
-- **Where**: Claude Code `$CLAUDE_CONFIG_DIR/skills/deck` (default `~/.claude/skills/deck`); OpenCode `$OPENCODE_CONFIG_DIR/skills/deck` (default `$XDG_CONFIG_HOME/opencode`, then `~/.config/opencode`). The directory holds one file, `SKILL.md`, written through a temp file renamed into place.
+- **Where**: Claude Code `$CLAUDE_CONFIG_DIR/skills/deck` (default `~/.claude/skills/deck`); OpenCode `$OPENCODE_CONFIG_DIR/skills/deck` (default `$XDG_CONFIG_HOME/opencode`, then `~/.config/opencode`); Antigravity `~/.gemini/config/skills/deck`, the shared global directory (the CLI also reads `~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`, which deck does not write). The directory holds one file, `SKILL.md`, written through a temp file renamed into place.
 - **Whose it is**: deck's skill is a directory holding only a `SKILL.md` whose front matter says `name: deck`, or a symlink to one (the `ln -s` install of earlier READMEs) or to nothing. `install` replaces such a symlink with a copy, keeping its target; `uninstall` removes the link alone. Any other `deck` there is the user's: both commands refuse it, with an error, and `status` says it is not deck's skill.
 - **`stale`**: deck's copy differs from the one built into the running `deck`, as after an upgrade; `install` refreshes it.
 - **OpenCode** also reads `~/.claude/skills` and `~/.agents/skills`: without its own copy, `status` says `not installed (OpenCode reads the copy in ~/.claude/skills)` when one is there.

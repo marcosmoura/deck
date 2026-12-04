@@ -9,7 +9,7 @@ use crate::model::{NameSource, Panel, PanelId, PanelView, Session, Terminal, Ter
 pub const NAME_MAX_CELLS: usize = 32;
 
 /// The names agents give themselves when they have nothing better to say.
-const PRODUCT_NAMES: [&str; 3] = ["claude", "claude code", "opencode"];
+const PRODUCT_NAMES: [&str; 5] = ["claude", "claude code", "opencode", "agy", "antigravity"];
 
 /// What the name of a panel is chosen from: its source terminal.
 #[derive(Debug, Clone, Copy)]
@@ -254,6 +254,9 @@ mod tests {
             "Claude Code",
             "⠹ opencode",
             "✳ OpenCode",
+            "agy",
+            "Antigravity",
+            "✦ agy",
             "",
             "✳ ",
         ] {

@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::keys::KeySpec;
 use crate::model::{LaunchSpec, PanelId, SessionId, SessionView, TerminalId};
 
-pub const PROTOCOL_VERSION: u32 = 31;
+pub const PROTOCOL_VERSION: u32 = 32;
 
 /// Largest accepted payload.
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
@@ -1108,6 +1108,16 @@ mod tests {
                 raw: None,
                 activity: Activity::Keep,
                 at_ms: u64::MAX,
+            }),
+            ClientMsg::Request(Request::AgentEvent {
+                terminal: TerminalId(4),
+                kind: AgentKind::Antigravity,
+                status: Some(AgentStatus::Idle),
+                session_id: Some("conv_1".into()),
+                prompt: None,
+                raw: None,
+                activity: Activity::Keep,
+                at_ms: 1_764_000_000_124,
             }),
             ClientMsg::Request(Request::ListAgentSessions {
                 kind: AgentKind::OpenCode,

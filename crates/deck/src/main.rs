@@ -113,18 +113,20 @@ enum Command {
         #[command(subcommand)]
         command: config_cmd::ConfigCommand,
     },
-    /// Installs, removes and checks the hooks that tell deck what Claude Code and OpenCode do.
+    /// Installs, removes and checks the hooks that tell deck what Claude Code, OpenCode and
+    /// Antigravity do.
     Hooks {
         #[command(subcommand)]
         command: hooks::HooksCommand,
     },
-    /// Installs, removes and checks the skill that teaches Claude Code and OpenCode to drive
-    /// deck.
+    /// Installs, removes and checks the skill that teaches Claude Code, OpenCode and
+    /// Antigravity to drive deck.
     Skills {
         #[command(subcommand)]
         command: skills::SkillsCommand,
     },
-    /// Reports an agent's hook event from inside deck; used by the hooks, never prints.
+    /// Reports an agent's hook event from inside deck; used by the hooks. It prints only
+    /// Antigravity's `PreToolUse` answer.
     #[command(name = "agent-event", hide = true)]
     AgentEvent(agent_event::AgentEventArgs),
     /// Starts the daemon if needed, attaches and detaches again (for tests).
@@ -163,7 +165,11 @@ fn main() -> ExitCode {
             std::env::args_os().skip(1),
         ) {
             Ok(args) => agent_event::run(&args),
-            Err(_) => ExitCode::SUCCESS,
+            Err(_) => {
+                // A typo in a hand-written Antigravity hook must not block its tools.
+                agent_event::allow_on_parse_error(std::env::args_os().skip(1));
+                ExitCode::SUCCESS
+            }
         };
     }
     // `COMPLETE=<shell> deck ...`: a shell asking for completions; answers and exits.

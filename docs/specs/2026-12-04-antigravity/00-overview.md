@@ -27,7 +27,7 @@ a resume template, a restore column, and `deck hooks install antigravity` and
 - DECK-31 agent skill (a simple task, no spec): `deck skills install`, described in
   `docs/features/control-api.md`.
 - [DECK-12 agent logos](../2026-11-23-agent-logos/00-overview.md): the icon tiers and image masks
-  the Antigravity text icon has to fit.
+  the Antigravity mark has to fit.
 - [DECK-50 agent activity](../2026-11-26-agent-activity/00-overview.md): the one-line activity the
   daemon keeps and the client shows under a sidebar row.
 
@@ -35,7 +35,6 @@ a resume template, a restore column, and `deck hooks install antigravity` and
 
 - The Antigravity desktop app and IDE, ACP, and their conversation imports; only the `agy` CLI.
 - Workspace hooks in `.agents/hooks.json` and plugin hooks: deck edits only the global hooks file.
-- A new logo image asset. The agent gets a text icon in every tier, with no image mask.
 - Making a stale hook harmless: remove deck's hooks before removing or moving the binary, because
   a `PreToolUse` handler that cannot run blocks Antigravity's tools.
 - A `waiting` state for Antigravity's own permission prompt: Antigravity has no permission hook
@@ -81,10 +80,14 @@ a resume template, a restore column, and `deck hooks install antigravity` and
    OpenCode's listing, a transcript read cannot load a repository's plugins or MCP servers. The
    cache holds one conversation per workspace, so that is what the restore column shows. Resume
    uses `agy --conversation {session_id}` and `agy -c`.
-8. **Icon (lead).** `IconKind::Antigravity` uses `✦` (U+2726) in both text tiers and takes the
-   row's colour, like OpenCode. It has no image mask and `has_image` is false for it, so it is a text
-   icon in every tier; an image placeholder with no mask would be blank. `Icon::ALL` and
-   `IconKind::ALL` grow by one. No new dependency, asset or tool.
+8. **Icon (the user, 4 Dec 2026).** Like the other two agents, Antigravity gets a real mark, not a
+   text-only stand-in. `IconKind::Antigravity` uses `✦` (U+2726) in the Unicode and Nerd Font
+   tiers, and Google's official full-colour icon (`antigravity-icon__full-color.svg` from
+   `antigravity.google`, provided by the user) as a 64×64 alpha mask in the image tier, cropped to
+   the mark's bounds. It is always Antigravity's brand blue `#3186ff`, like Claude's orange, in
+   every tier. `Icon::ALL` and `IconKind::ALL` grow by one; the asset's source, crop, generation
+   command and Google trademark note go in `crates/deck-tui/assets/icons/README.md`. No new tool or
+   dependency: `rsvg-convert` and the existing mask script make the mask outside the build.
 9. **Wire (lead).** `AgentKind` gains a variant, so `PROTOCOL_VERSION` goes from 31 to 32 and the
    list in `docs/architecture.md` gains the new entry. No new message type or persisted field.
 
@@ -92,11 +95,11 @@ a resume template, a restore column, and `deck hooks install antigravity` and
 
 | Sub-spec                       | Type       | Crate     | Summary                                                             | Depends | Status |
 | ------------------------------ | ---------- | --------- | ------------------------------------------------------------------- | ------- | ------ |
-| [01](01-agent-model.md)        | foundation | core      | Agent kind, config defaults, icon, protocol bump                    | —       | draft  |
-| [02](02-hook-events.md)        | foundation | core      | Event mapping, activity lines and the conversation listing parser   | 01      | draft  |
-| [03](03-cli.md)                | shippable  | deck      | Hooks, skills, `agent-event` and shell completion for `antigravity` | 02      | draft  |
-| [04](04-status-and-restore.md) | shippable  | daemon    | Detection, hook status, conversation listing and resume             | 02, 03  | draft  |
-| [05](05-tui-and-e2e.md)        | shippable  | tui, deck | Third restore column, New menu item, icon drawing, end-to-end tests | 04      | draft  |
+| [01](01-agent-model.md)        | foundation | core      | Agent kind, config defaults, icon, protocol bump                    | —       | done   |
+| [02](02-hook-events.md)        | foundation | core      | Event mapping, activity lines and the conversation listing parser   | 01      | done   |
+| [03](03-cli.md)                | shippable  | deck      | Hooks, skills, `agent-event` and shell completion for `antigravity` | 02      | done   |
+| [04](04-status-and-restore.md) | shippable  | daemon    | Detection, hook status, conversation listing and resume             | 02, 03  | done   |
+| [05](05-tui-and-e2e.md)        | shippable  | tui, deck | Third restore column, New menu item, icon drawing, end-to-end tests | 04      | done   |
 
 ## Affected docs
 
@@ -114,6 +117,8 @@ a resume template, a restore column, and `deck hooks install antigravity` and
 ## Notes
 
 Reviewed by spec-reviewer on 4 Dec 2026 (GLM 5.4, two passes). The first pass found three major
-issues, all fixed: sub-spec 01 leaves every crate compiling, the text icon has no image mask, and a
-conversation without a usable prompt is skipped like the other two parsers. The second pass added
-a by-hand check against a real `agy` session and eight small corrections.
+issues, all fixed: sub-spec 01 leaves every crate compiling, a conversation without a usable prompt
+is skipped like the other two parsers, and the split gives the TUI its own sub-spec. The second
+pass added a by-hand check against a real `agy` session and eight small corrections. After the
+review, the user rejected the text-only icon, so sub-spec 05 adds Google's official mark as an
+image asset and Antigravity's brand blue.

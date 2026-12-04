@@ -63,6 +63,10 @@ impl Sandbox {
     fn opencode(&self) -> PathBuf {
         self.path("home/.config/opencode/skills/deck")
     }
+
+    fn antigravity(&self) -> PathBuf {
+        self.path("home/.gemini/config/skills/deck")
+    }
 }
 
 fn write(path: &Path, text: &str) {
@@ -84,7 +88,7 @@ fn install_writes_the_skill_for_each_agent_and_is_idempotent() {
     let sb = Sandbox::new();
     assert_eq!(
         sb.ok(&["skills", "status"]),
-        "claude: not installed\nopencode: not installed\n"
+        "claude: not installed\nopencode: not installed\nantigravity: not installed\n"
     );
     let out = sb.ok(&["skills", "install", "claude", "opencode", "claude"]);
     assert_eq!(out.lines().count(), 2, "{out}");
@@ -94,10 +98,43 @@ fn install_writes_the_skill_for_each_agent_and_is_idempotent() {
     }
     assert_eq!(
         sb.ok(&["skills", "status"]),
-        "claude: installed\nopencode: installed\n"
+        "claude: installed\nopencode: installed\nantigravity: not installed\n"
     );
     let again = sb.ok(&["skills", "install", "claude"]);
     assert!(again.starts_with("claude: already installed in"), "{again}");
+}
+
+#[test]
+fn antigravity_gets_the_shared_skill() {
+    let sb = Sandbox::new();
+    // `--print` shows the path and the file and writes nothing, not even its parents.
+    let printed = sb.ok(&["skills", "install", "antigravity", "--print"]);
+    assert!(printed.starts_with(&format!(
+        "# {}\n",
+        sb.antigravity().join("SKILL.md").display()
+    )));
+    assert!(printed.ends_with(SKILL));
+    assert!(!sb.path("home/.gemini").exists());
+
+    sb.ok(&["skills", "install", "antigravity"]);
+    assert_eq!(listing(&sb.antigravity()), ["SKILL.md"]);
+    assert_eq!(
+        fs::read_to_string(sb.antigravity().join("SKILL.md")).unwrap(),
+        SKILL
+    );
+    assert!(
+        sb.ok(&["skills", "status"])
+            .contains("antigravity: installed")
+    );
+
+    sb.ok(&["skills", "uninstall", "antigravity"]);
+    assert!(!sb.antigravity().exists());
+    assert!(
+        sb.ok(&["skills", "status"])
+            .contains("antigravity: not installed")
+    );
+    // Another agent's skill is not touched by that.
+    assert!(!sb.claude().exists());
 }
 
 #[test]

@@ -76,6 +76,12 @@ pub fn claude_color() -> Color {
     rgb((0xd9, 0x77, 0x57))
 }
 
+/// Antigravity's brand blue, `#3186ff` (the base colour of its official mark): the colour of
+/// its icon in every tier.
+pub fn antigravity_color() -> Color {
+    rgb((0x31, 0x86, 0xff))
+}
+
 /// An RGB colour as a ratatui colour, for image cells whose reversed colours are resolved.
 pub fn rgb(c: (u8, u8, u8)) -> Color {
     Color::Rgb(c.0, c.1, c.2)

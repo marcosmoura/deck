@@ -17,7 +17,7 @@ use ratatui::style::{Modifier, Style};
 
 use crate::agent;
 use crate::app::{App, Out, too_small};
-use crate::convert::{claude_color, image_id_color};
+use crate::convert::{antigravity_color, claude_color, image_id_color};
 use crate::draw::{color, selection, truncate, width};
 use crate::graphics::{Pair, has_image, placeholder};
 use crate::tier::Tier;
@@ -1054,19 +1054,21 @@ fn terminal_label(term: &TerminalView) -> String {
     .to_string()
 }
 
-/// The style of an icon of `kind` in a row styled `style`: Claude's is always its orange. On
-/// a reversed row the colour goes in the background, which is what a reversed cell shows as
-/// text.
+/// The style of an icon of `kind` in a row styled `style`: Claude's is always its orange and
+/// Antigravity's its blue. On a reversed row the colour goes in the background, which is what a
+/// reversed cell shows as text.
 pub fn icon_style(kind: IconKind, style: Style) -> Style {
-    if kind != IconKind::Claude {
-        return style;
-    }
+    let brand = match kind {
+        IconKind::Claude => claude_color(),
+        IconKind::Antigravity => antigravity_color(),
+        _ => return style,
+    };
     let reversed = style.add_modifier.contains(Modifier::REVERSED)
         && !style.sub_modifier.contains(Modifier::REVERSED);
     if reversed {
-        style.bg(claude_color())
+        style.bg(brand)
     } else {
-        style.fg(claude_color())
+        style.fg(brand)
     }
 }
 

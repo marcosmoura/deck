@@ -1,5 +1,5 @@
-//! `deck hooks`: installs, removes and checks the hooks that make Claude Code report to
-//! `deck agent-event`, and the plugin file that does it for OpenCode.
+//! `deck hooks`: installs, removes and checks the hooks that make Claude Code and
+//! Antigravity report to `deck agent-event`, and the plugin file that does it for OpenCode.
 //!
 //! Only the user's own agent config files are touched, and only here. A file is parsed and
 //! rewritten with its key order kept, through its symlink, after a backup, by renaming a
@@ -47,15 +47,17 @@ pub enum HooksCommand {
 pub enum HookAgent {
     Claude,
     Opencode,
+    Antigravity,
 }
 
 impl HookAgent {
-    const ALL: [Self; 2] = [Self::Claude, Self::Opencode];
+    const ALL: [Self; 3] = [Self::Claude, Self::Opencode, Self::Antigravity];
 
     fn kind(self) -> AgentKind {
         match self {
             Self::Claude => AgentKind::Claude,
             Self::Opencode => AgentKind::OpenCode,
+            Self::Antigravity => AgentKind::Antigravity,
         }
     }
 
@@ -83,23 +85,41 @@ impl HookAgent {
                 .join("plugins")
                 .join(PLUGIN_DIR)
                 .join(PLUGIN_FILE),
+            // The global file of the CLI, app and IDE; `agy` 1.5.23 has no override.
+            Self::Antigravity => home()?.join(".gemini").join("config").join("hooks.json"),
         })
     }
 
-    /// One entry of an event's list, running `command`.
-    fn group(self, command: &str) -> Value {
+    /// One handler, running `command`.
+    fn handler(self, command: &str) -> Value {
         match self {
-            Self::Claude => json!({
-                "hooks": [{ "type": "command", "command": command, "async": true }]
-            }),
+            Self::Claude => json!({ "type": "command", "command": command, "async": true }),
+            // Antigravity has no `async`: a handler is a command with a timeout.
+            Self::Antigravity => json!({ "type": "command", "command": command, "timeout": 10 }),
             Self::Opencode => Value::Null,
         }
     }
 
-    /// A new file: Claude Code wants a bare object.
+    /// One entry of an event's list, running `command`.
+    fn group(self, event: &str, command: &str) -> Value {
+        match self {
+            Self::Claude => json!({ "hooks": [self.handler(command)] }),
+            Self::Antigravity => {
+                let handler = self.handler(&format!("{command} --event {event}"));
+                if antigravity_tool_event(event) {
+                    json!({ "matcher": "*", "hooks": [handler] })
+                } else {
+                    handler
+                }
+            }
+            Self::Opencode => Value::Null,
+        }
+    }
+
+    /// A new file: Claude Code and Antigravity want a bare object.
     fn empty(self) -> Value {
         match self {
-            Self::Claude => json!({}),
+            Self::Claude | Self::Antigravity => json!({}),
             Self::Opencode => Value::Null,
         }
     }
@@ -210,8 +230,8 @@ fn handlers_mut(group: &mut Value) -> Option<&mut Vec<Value>> {
 }
 
 /// Puts deck's hook into an event's list: in the place of the one already there, else last.
-fn place(groups: &mut Vec<Value>, agent: HookAgent, command: &str) {
-    let fresh = agent.group(command);
+fn place(groups: &mut Vec<Value>, agent: HookAgent, event: &str, command: &str) {
+    let fresh = agent.group(event, command);
     let handler = fresh
         .get("hooks")
         .and_then(Value::as_array)
@@ -246,10 +266,150 @@ fn place(groups: &mut Vec<Value>, agent: HookAgent, command: &str) {
     }
 }
 
+/// Whether an Antigravity event wraps its handlers in `{ "matcher": "*", "hooks": [...] }`.
+fn antigravity_tool_event(event: &str) -> bool {
+    matches!(event, "PreToolUse" | "PostToolUse")
+}
+
+/// Puts deck's handler into a plain Antigravity event's list: in the place of the one already
+/// there, else last. The user's handlers keep their places.
+fn place_handler(list: &mut Vec<Value>, fresh: Value) {
+    let mut placed = false;
+    list.retain_mut(|handler| {
+        if !is_deck_handler(handler) {
+            return true;
+        }
+        if placed {
+            return false;
+        }
+        *handler = fresh.clone();
+        placed = true;
+        true
+    });
+    if !placed {
+        list.push(fresh);
+    }
+}
+
+/// Puts deck's matcher group into a tool event's list: in the group of the handler already
+/// there, else last. A group deck emptied goes; the user's groups and handlers stay.
+fn place_matcher(list: &mut Vec<Value>, fresh: &Value) {
+    let handler = fresh
+        .get("hooks")
+        .and_then(Value::as_array)
+        .and_then(|hooks| hooks.first())
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut placed = false;
+    let mut emptied = Vec::with_capacity(list.len());
+    for group in list.iter_mut() {
+        let mut removed = false;
+        if let Some(hooks) = handlers_mut(group) {
+            hooks.retain_mut(|h| {
+                if !is_deck_handler(h) {
+                    return true;
+                }
+                if placed {
+                    removed = true;
+                    return false;
+                }
+                *h = handler.clone();
+                placed = true;
+                true
+            });
+            removed &= hooks.is_empty();
+        }
+        emptied.push(removed);
+    }
+    let mut emptied = emptied.into_iter();
+    list.retain(|_| !emptied.next().unwrap_or(false));
+    if !placed {
+        list.push(fresh.clone());
+    }
+}
+
+/// Merges deck's six events into the `deck` group of Antigravity's file, keeping every other
+/// group, key and handler.
+fn install_antigravity(root: &mut Map<String, Value>, command: &str) -> anyhow::Result<()> {
+    let group = root
+        .entry("deck")
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .context("\"deck\" is not an object")?;
+    for event in hook_events(AgentKind::Antigravity) {
+        let event = *event;
+        let list = group
+            .entry(event)
+            .or_insert_with(|| Value::Array(Vec::new()))
+            .as_array_mut()
+            .with_context(|| format!("deck.{event} is not an array"))?;
+        let fresh = HookAgent::Antigravity.group(event, command);
+        if antigravity_tool_event(event) {
+            place_matcher(list, &fresh);
+        } else {
+            place_handler(list, fresh);
+        }
+    }
+    Ok(())
+}
+
+/// Removes deck's handlers from the `deck` group of Antigravity's file; returns how many.
+/// Only a matcher group or event deck emptied goes, and the group with them when it is empty.
+fn remove_antigravity(root: &mut Value) -> usize {
+    let Some(root) = root.as_object_mut() else {
+        return 0;
+    };
+    let Some(group) = root.get_mut("deck").and_then(Value::as_object_mut) else {
+        return 0;
+    };
+    let mut removed = 0;
+    let mut pruned = Vec::new();
+    for (event, value) in group.iter_mut() {
+        let Some(list) = value.as_array_mut() else {
+            continue;
+        };
+        let mut touched = false;
+        if antigravity_tool_event(event) {
+            let mut emptied = Vec::with_capacity(list.len());
+            for item in list.iter_mut() {
+                let mut drop_item = false;
+                if let Some(hooks) = handlers_mut(item) {
+                    let before = hooks.len();
+                    hooks.retain(|h| !is_deck_handler(h));
+                    removed += before - hooks.len();
+                    touched |= hooks.len() != before;
+                    drop_item = before > 0 && hooks.is_empty();
+                }
+                emptied.push(drop_item);
+            }
+            let mut emptied = emptied.into_iter();
+            list.retain(|_| !emptied.next().unwrap_or(false));
+        } else {
+            let before = list.len();
+            list.retain(|h| !is_deck_handler(h));
+            removed += before - list.len();
+            touched |= list.len() != before;
+        }
+        if touched && list.is_empty() {
+            pruned.push(event.clone());
+        }
+    }
+    for event in pruned {
+        group.remove(&event);
+    }
+    if group.is_empty() {
+        root.remove("deck");
+    }
+    removed
+}
+
 fn install_into(root: &mut Value, agent: HookAgent, command: &str) -> anyhow::Result<()> {
     let root = root
         .as_object_mut()
         .context("the file is not a JSON object")?;
+    if agent == HookAgent::Antigravity {
+        return install_antigravity(root, command);
+    }
     let hooks = root
         .entry("hooks")
         .or_insert_with(|| Value::Object(Map::new()))
@@ -261,13 +421,16 @@ fn install_into(root: &mut Value, agent: HookAgent, command: &str) -> anyhow::Re
             .or_insert_with(|| Value::Array(Vec::new()))
             .as_array_mut()
             .with_context(|| format!("hooks.{event} is not an array"))?;
-        place(groups, agent, command);
+        place(groups, agent, event, command);
     }
     Ok(())
 }
 
 /// Removes every deck hook; returns how many.
 fn remove_from(root: &mut Value, agent: HookAgent) -> usize {
+    if agent == HookAgent::Antigravity {
+        return remove_antigravity(root);
+    }
     let mut removed = 0;
     let Some(root) = root.as_object_mut() else {
         return 0;
@@ -325,6 +488,36 @@ fn deck_hooks(root: &Value) -> Vec<(String, String)> {
                 {
                     found.push((event.clone(), command.to_string()));
                 }
+            }
+        }
+    }
+    found
+}
+
+/// Every deck hook command of an Antigravity file: its event and command, from the `deck`
+/// group only. Tool events keep their handlers inside matcher groups.
+fn antigravity_deck_hooks(root: &Value) -> Vec<(String, String)> {
+    let Some(group) = root.get("deck").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for (event, value) in group {
+        let Some(list) = value.as_array() else {
+            continue;
+        };
+        let handlers = if antigravity_tool_event(event) {
+            list.iter()
+                .filter_map(|item| item.get("hooks").and_then(Value::as_array))
+                .flatten()
+                .collect::<Vec<_>>()
+        } else {
+            list.iter().collect()
+        };
+        for handler in handlers {
+            if is_deck_handler(handler)
+                && let Some(command) = handler.get("command").and_then(Value::as_str)
+            {
+                found.push((event.clone(), command.to_string()));
             }
         }
     }
@@ -775,7 +968,11 @@ fn agent_status(agent: HookAgent, env: EnvLookup<'_>) -> anyhow::Result<String> 
     let real = real_path(&agent.file(env)?)?;
     let (root, old) = read_json(&real, agent)?;
     let found = if old.is_some() {
-        deck_hooks(&root)
+        if agent == HookAgent::Antigravity {
+            antigravity_deck_hooks(&root)
+        } else {
+            deck_hooks(&root)
+        }
     } else {
         Vec::new()
     };
@@ -822,10 +1019,17 @@ mod tests {
     use super::*;
 
     const CMD: &str = "deck agent-event --agent claude";
+    const ANTIGRAVITY_CMD: &str = "/opt/homebrew/bin/deck agent-event --agent antigravity";
 
     fn installed(text: &str) -> Value {
         let mut root: Value = serde_json::from_str(text).unwrap();
         install_into(&mut root, HookAgent::Claude, CMD).unwrap();
+        root
+    }
+
+    fn installed_antigravity(text: &str) -> Value {
+        let mut root: Value = serde_json::from_str(text).unwrap();
+        install_into(&mut root, HookAgent::Antigravity, ANTIGRAVITY_CMD).unwrap();
         root
     }
 
@@ -913,6 +1117,143 @@ mod tests {
         let command = format!("{} agent-event --agent claude", shell_quote(path));
         assert!(is_deck_command(&command));
         assert_eq!(command_binary(&command), Some(PathBuf::from(path)));
+    }
+
+    #[test]
+    fn antigravity_reads_the_shared_global_hooks_file() {
+        let env = |name: &str| (name == "HOME").then(|| "/home/u".to_string());
+        assert_eq!(
+            HookAgent::Antigravity.file(&env).unwrap(),
+            PathBuf::from("/home/u/.gemini/config/hooks.json")
+        );
+        let unset = |_: &str| None;
+        let error = HookAgent::Antigravity.file(&unset).unwrap_err();
+        assert!(error.to_string().contains("HOME"), "{error}");
+    }
+
+    #[test]
+    fn antigravity_install_writes_the_six_events_in_its_own_shape() {
+        let expected: Value = serde_json::from_str(
+            r#"{
+  "deck": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "/opt/homebrew/bin/deck agent-event --agent antigravity --event SessionStart",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/opt/homebrew/bin/deck agent-event --agent antigravity --event PreInvocation",
+        "timeout": 10
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "/opt/homebrew/bin/deck agent-event --agent antigravity --event PostInvocation",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/deck agent-event --agent antigravity --event PreToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/deck agent-event --agent antigravity --event PostToolUse",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/opt/homebrew/bin/deck agent-event --agent antigravity --event Stop",
+        "timeout": 10
+      }
+    ]
+  }
+}"#,
+        )
+        .unwrap();
+        let installed = installed_antigravity("{}");
+        assert_eq!(installed, expected);
+        // The whole file: no `hooks` key of Claude's, and no `async` field.
+        assert!(installed.get("hooks").is_none());
+        assert!(!render(&installed).unwrap().contains("async"));
+        assert_eq!(antigravity_deck_hooks(&installed).len(), 6);
+    }
+
+    #[test]
+    fn antigravity_install_merges_into_its_group_and_is_idempotent() {
+        let before = r#"{"my-alerts":{"Stop":[{"type":"command","command":"notify-send done"}]},"deck":{"enabled":true,"SessionStart":[{"type":"command","command":"mine"}]},"theme":"dark"}"#;
+        let once = installed_antigravity(before);
+        let twice = {
+            let mut again = once.clone();
+            install_into(&mut again, HookAgent::Antigravity, ANTIGRAVITY_CMD).unwrap();
+            again
+        };
+        assert_eq!(render(&once).unwrap(), render(&twice).unwrap());
+        assert_eq!(once["theme"], "dark");
+        assert_eq!(
+            once["my-alerts"],
+            serde_json::from_str::<Value>(before).unwrap()["my-alerts"]
+        );
+        assert_eq!(once["deck"]["enabled"], true);
+        assert_eq!(once["deck"]["SessionStart"][0]["command"], "mine");
+        assert_eq!(once["deck"]["SessionStart"].as_array().unwrap().len(), 2);
+        assert_eq!(once["deck"]["PreToolUse"][0]["matcher"], "*");
+        assert_eq!(once["deck"]["PreToolUse"][0]["hooks"][0]["timeout"], 10);
+        assert!(once["deck"].get("hooks").is_none());
+    }
+
+    #[test]
+    fn an_antigravity_command_that_changed_is_replaced_in_place() {
+        let mut root = installed_antigravity("{}");
+        install_into(
+            &mut root,
+            HookAgent::Antigravity,
+            "/new/deck agent-event --agent antigravity",
+        )
+        .unwrap();
+        let found = antigravity_deck_hooks(&root);
+        assert_eq!(found.len(), hook_events(AgentKind::Antigravity).len());
+        for (event, command) in found {
+            assert!(command.starts_with("/new/deck"), "{command}");
+            assert!(command.ends_with(&format!("--event {event}")), "{command}");
+        }
+    }
+
+    #[test]
+    fn antigravity_uninstall_removes_only_decks_group() {
+        let before = r#"{"my-alerts":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"audit.sh"}]}]},"deck":{"enabled":true,"Stop":[{"type":"command","command":"mine"}]},"zeta":1}"#;
+        let mut root = installed_antigravity(before);
+        assert_eq!(
+            remove_from(&mut root, HookAgent::Antigravity),
+            hook_events(AgentKind::Antigravity).len()
+        );
+        assert_eq!(root, serde_json::from_str::<Value>(before).unwrap());
+        assert!(root.get("hooks").is_none());
+        // Only deck's group held deck's handlers: the group goes with them.
+        let mut bare = installed_antigravity("{}");
+        remove_from(&mut bare, HookAgent::Antigravity);
+        assert_eq!(bare, json!({}));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: draft
+status: done
 ---
 
 # 02 — Hook events, activity and conversation listing
@@ -68,15 +68,15 @@ Files to start from: `crates/deck-core/src/agents.rs`, `crates/deck-core/src/age
 
 ## Acceptance criteria
 
-- [ ] The installed event list is exactly the six Antigravity events; the table in requirement 3
+- [x] The installed event list is exactly the six Antigravity events; the table in requirement 3
       has a unit test covering every row and the bracketed fallbacks.
-- [ ] Every status row of requirement 2 has a unit test, including `Stop` with both `fullyIdle`
+- [x] Every status row of requirement 2 has a unit test, including `Stop` with both `fullyIdle`
       values, a missing or non-boolean `fullyIdle`, and `ask_question` waiting.
-- [ ] A payload with a 10,000-character command, question or prompt produces one line within the
+- [x] A payload with a 10,000-character command, question or prompt produces one line within the
       400-character activity cap and a prompt that the CLI can clip to 200.
-- [ ] `parse_antigravity` is tested with a real shaped fixture: a `USER_INPUT` line, a tool line
+- [x] `parse_antigravity` is tested with a real shaped fixture: a `USER_INPUT` line, a tool line
       with nested JSON, a cut-off line, an empty file (returns `None`), a bad id and a relative cwd.
-- [ ] `cargo fmt -p deck-core`, `cargo clippy -p deck-core --all-targets -- -D warnings` and
+- [x] `cargo fmt -p deck-core`, `cargo clippy -p deck-core --all-targets -- -D warnings` and
       `just test-crate deck-core` pass.
 
 ## Tests

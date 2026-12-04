@@ -1,6 +1,6 @@
 # deck
 
-deck is a terminal multiplexer, like tmux or Zellij, made for working with coding agents such as Claude Code and OpenCode. It runs on macOS and Linux.
+deck is a terminal multiplexer, like tmux or Zellij, made for working with coding agents such as Claude Code, OpenCode and Antigravity. It runs on macOS and Linux.
 
 A sidebar lists your projects (**spaces**) and what runs in each (**panels**); a panel shows its terminals in a grid that deck arranges for you. Everything runs in a background daemon, so you can close the window or reboot and pick up where you left off.
 
@@ -59,15 +59,15 @@ On macOS, your terminal app must send Option as Alt, and launchers like Raycast 
 For accurate agent status in the sidebar, install deck's hooks once:
 
 ```sh
-deck hooks install claude opencode
+deck hooks install claude opencode antigravity
 ```
 
-This edits the agents' config files (keeping a backup); `deck hooks uninstall` undoes it. See [agents](docs/features/agents.md#hooks).
+This edits the agents' config files (keeping a backup); `deck hooks uninstall` undoes it. Antigravity blocks a tool whose `PreToolUse` hook cannot run, so run `deck hooks uninstall antigravity` before removing or moving the deck binary. See [agents](docs/features/agents.md#hooks).
 
 To let an agent drive deck, install the [deck skill](skills/deck/SKILL.md), or have it read `deck guide`:
 
 ```sh
-deck skills install claude opencode
+deck skills install claude opencode antigravity
 ```
 
 Run it again after upgrading deck (`deck skills status` says when the copy is stale); `deck skills uninstall` removes it.

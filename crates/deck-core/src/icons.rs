@@ -8,6 +8,7 @@ use crate::agents::AgentKind;
 pub enum IconKind {
     Claude,
     OpenCode,
+    Antigravity,
     Terminal,
     Editor,
     Git,
@@ -19,9 +20,10 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Claude,
         Self::OpenCode,
+        Self::Antigravity,
         Self::Terminal,
         Self::Editor,
         Self::Git,
@@ -37,6 +39,7 @@ impl IconKind {
         match self {
             Self::Claude => "claude",
             Self::OpenCode => "opencode",
+            Self::Antigravity => "antigravity",
             Self::Terminal => "terminal",
             Self::Editor => "editor",
             Self::Git => "git",
@@ -94,9 +97,10 @@ const NERD_SPINNER: [&str; 6] = [
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Kind(IconKind::Claude),
         Self::Kind(IconKind::OpenCode),
+        Self::Kind(IconKind::Antigravity),
         Self::Kind(IconKind::Terminal),
         Self::Kind(IconKind::Editor),
         Self::Kind(IconKind::Git),
@@ -132,6 +136,7 @@ pub fn unicode(icon: Icon, frame: usize) -> &'static str {
         Icon::Kind(kind) => match kind {
             IconKind::Claude => "✻",
             IconKind::OpenCode => "◇",
+            IconKind::Antigravity => "✦",
             IconKind::Terminal => "❯",
             IconKind::Editor => "✎",
             IconKind::Git => "±",
@@ -160,13 +165,14 @@ pub fn unicode(icon: Icon, frame: usize) -> &'static str {
 }
 
 /// The Nerd Font glyph of an icon, one cell wide, checked against Nerd Fonts'
-/// `glyphnames.json` (3.5.1); `frame` as for [`unicode`]. Nerd Fonts has no OpenCode logo:
-/// `▣` stands in.
+/// `glyphnames.json` (3.5.1); `frame` as for [`unicode`]. Nerd Fonts has no OpenCode or
+/// Antigravity logo: `▣` and `✦` stand in.
 pub fn nerd(icon: Icon, frame: usize) -> &'static str {
     match icon {
         Icon::Kind(kind) => match kind {
             IconKind::Claude => "\u{ec82}",   // nf-cod-claude
             IconKind::OpenCode => "▣",        // no Nerd Font glyph
+            IconKind::Antigravity => "✦",     // no Nerd Font glyph
             IconKind::Terminal => "\u{f120}", // nf-fa-terminal
             IconKind::Editor => "\u{f040}",   // nf-fa-pencil
             IconKind::Git => "\u{f126}",      // nf-fa-code_fork
@@ -238,6 +244,7 @@ pub fn icon_for(agent: Option<AgentKind>, program: Option<&str>) -> IconKind {
         return match agent {
             AgentKind::Claude => IconKind::Claude,
             AgentKind::OpenCode => IconKind::OpenCode,
+            AgentKind::Antigravity => IconKind::Antigravity,
         };
     }
     let Some(program) = program else {
@@ -271,6 +278,10 @@ mod tests {
         assert_eq!(
             icon_for(Some(AgentKind::OpenCode), Some("")),
             IconKind::OpenCode
+        );
+        assert_eq!(
+            icon_for(Some(AgentKind::Antigravity), Some("agy")),
+            IconKind::Antigravity
         );
     }
 
@@ -365,6 +376,8 @@ mod tests {
         assert_eq!(unicode(Icon::Kind(IconKind::Claude), 0), "✻");
         assert_eq!(nerd(Icon::Kind(IconKind::Claude), 0), "\u{ec82}");
         assert_eq!(nerd(Icon::Kind(IconKind::OpenCode), 0), "▣");
+        assert_eq!(unicode(Icon::Kind(IconKind::Antigravity), 0), "✦");
+        assert_eq!(nerd(Icon::Kind(IconKind::Antigravity), 0), "✦");
         assert_eq!(unicode(Icon::DropTarget, 0), "➤");
         assert_eq!(nerd(Icon::Expanded, 0), "\u{eab4}");
         assert_eq!(nerd(Icon::Collapsed, 0), "\u{eab6}");

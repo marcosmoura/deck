@@ -330,6 +330,7 @@ pub struct AgentConfig {
 pub struct AgentsConfig {
     pub claude: AgentConfig,
     pub opencode: AgentConfig,
+    pub antigravity: AgentConfig,
 }
 
 impl AgentsConfig {
@@ -337,6 +338,7 @@ impl AgentsConfig {
         match kind {
             AgentKind::Claude => &self.claude,
             AgentKind::OpenCode => &self.opencode,
+            AgentKind::Antigravity => &self.antigravity,
         }
     }
 
@@ -344,6 +346,7 @@ impl AgentsConfig {
         match kind {
             AgentKind::Claude => &mut self.claude,
             AgentKind::OpenCode => &mut self.opencode,
+            AgentKind::Antigravity => &mut self.antigravity,
         }
     }
 }
@@ -367,6 +370,13 @@ impl Default for AgentsConfig {
                 "opencode --session {session_id}",
                 "opencode --continue",
             ),
+            antigravity: AgentConfig {
+                // The CLI is `agy`; the binary is also named `antigravity`.
+                process: vec!["agy".to_string(), "antigravity".to_string()],
+                command: "agy".to_string(),
+                resume: "agy --conversation {session_id}".to_string(),
+                resume_latest: "agy -c".to_string(),
+            },
         }
     }
 }
@@ -948,6 +958,33 @@ mod tests {
         ] {
             assert!(Config::parse(text).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn antigravity_defaults_and_a_partial_section() {
+        let want = AgentConfig {
+            process: vec!["agy".into(), "antigravity".into()],
+            command: "agy".into(),
+            resume: "agy --conversation {session_id}".into(),
+            resume_latest: "agy -c".into(),
+        };
+        let mut c = Config::default();
+        assert_eq!(c.agents.antigravity, want);
+        assert_eq!(c.agents.get(AgentKind::Antigravity), &want);
+        // `get_mut` is the one the loader uses: it returns the same section.
+        c.agents.get_mut(AgentKind::Antigravity).command = "/opt/bin/agy".into();
+        assert_eq!(c.agents.get(AgentKind::Antigravity).command, "/opt/bin/agy");
+
+        // A user's section overrides each field it names and keeps the other defaults.
+        let p = Config::parse("[agents.antigravity]\ncommand = \"/opt/bin/agy\"").unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert_eq!(p.config.agents.antigravity.command, "/opt/bin/agy");
+        assert_eq!(p.config.agents.antigravity.process, want.process);
+        assert_eq!(p.config.agents.antigravity.resume, want.resume);
+        assert_eq!(
+            p.config.agents.antigravity.resume_latest,
+            want.resume_latest
+        );
     }
 
     #[test]

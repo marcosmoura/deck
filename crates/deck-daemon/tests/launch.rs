@@ -193,6 +193,55 @@ fn panel_count_of(view: &deck_core::model::SessionView) -> usize {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_antigravity_panel_runs_the_configured_agy_from_the_session_path() {
+    let bin = dir("bin");
+    fake(bin.path(), "agy");
+    let root = dir("root");
+    let mut config = support::config();
+    config.agents.antigravity.command = "agy --sandbox".into();
+    let daemon = started(config).await;
+    let mut c = Client::attach(&daemon.paths.socket, attach_with(bin.path(), &real(&root))).await;
+
+    launch(&mut c, AgentKind::Antigravity).await.unwrap();
+    c.wait(|c| panel_count(c) == 2).await;
+    let view = c.view.clone().unwrap();
+    let panel = &view.projects[0].panels[1];
+    assert_eq!(panel.terminals[0].program, "agy");
+    let lines = recorded(bin.path(), "agy").await;
+    assert_eq!(lines[0], real(&root).display().to_string());
+    assert_eq!(lines[1], panel.id.to_string());
+    assert_eq!(lines[2..], ["--sandbox"]);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_agy_is_refused_with_the_exact_flash() {
+    let bin = dir("bin");
+    let root = dir("root");
+    let daemon = started(support::config()).await;
+    let mut c = Client::attach(&daemon.paths.socket, attach_with(bin.path(), &real(&root))).await;
+    let before = c.view.clone().unwrap();
+
+    let err = launch(&mut c, AgentKind::Antigravity).await.unwrap_err();
+    assert_eq!(
+        err,
+        ActionError::ProgramNotFound {
+            program: "agy".into(),
+            kind: AgentKind::Antigravity,
+            key: "command".into(),
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        "\"agy\" not found in PATH (set [agents.antigravity] command)"
+    );
+    c.request(Request::Tree { session: None }).await;
+    assert_eq!(panel_count(&c), panel_count_of(&before));
+    assert_eq!(c.view.as_ref().unwrap().active_panel, before.active_panel);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_project_is_refused() {
     let bin = dir("bin");
     fake(bin.path(), "claude");

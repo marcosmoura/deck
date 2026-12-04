@@ -66,6 +66,10 @@ impl Sandbox {
         self.path("home/.claude/settings.json")
     }
 
+    fn antigravity_file(&self) -> PathBuf {
+        self.path("home/.gemini/config/hooks.json")
+    }
+
     fn backups(&self) -> Vec<PathBuf> {
         let dir = self.path("state/deck/backups");
         fs::read_dir(dir)
@@ -390,6 +394,289 @@ fn a_private_file_stays_private_and_agent_event_ignores_bad_arguments() {
     assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
     let out = sb.run(&["agent-event"]);
     assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+}
+
+const ANTIGRAVITY_EXISTING: &str = r#"{
+  "theme": "dark",
+  "my-alerts": {
+    "Stop": [{ "type": "command", "command": "notify-send done" }]
+  },
+  "deck": {
+    "enabled": true,
+    "Stop": [{ "type": "command", "command": "mine" }]
+  }
+}
+"#;
+
+fn deck_handlers(doc: &Value) -> Vec<(&str, &Value)> {
+    let group = doc["deck"].as_object().unwrap();
+    let mut found = Vec::new();
+    for (event, value) in group {
+        let Some(items) = value.as_array() else {
+            continue;
+        };
+        for item in items {
+            let handlers = if matches!(event.as_str(), "PreToolUse" | "PostToolUse") {
+                item["hooks"].as_array().unwrap().iter().collect::<Vec<_>>()
+            } else {
+                vec![item]
+            };
+            for handler in handlers {
+                if handler["command"]
+                    .as_str()
+                    .is_some_and(|c| c.contains(" agent-event --agent antigravity"))
+                {
+                    found.push((event.as_str(), handler));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn antigravity_install_writes_decks_group_and_keeps_the_users() {
+    let sb = Sandbox::new();
+    let file = sb.antigravity_file();
+    write(&file, ANTIGRAVITY_EXISTING);
+    assert!(
+        sb.ok(&["hooks", "status"])
+            .contains("antigravity: not installed")
+    );
+
+    let out = sb.ok(&["hooks", "install", "antigravity"]);
+    assert!(out.contains("installed in"), "{out}");
+    let doc = read_json(&file);
+    let before: Value = serde_json::from_str(ANTIGRAVITY_EXISTING).unwrap();
+    // `--print` shows the whole file, the user's groups included, and writes nothing.
+    let installed_text = fs::read_to_string(&file).unwrap();
+    let printed = sb.ok(&["hooks", "install", "antigravity", "--print"]);
+    assert!(printed.contains("my-alerts"), "{printed}");
+    assert!(printed.contains("deck"), "{printed}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), installed_text);
+    // The user's keys and groups are intact, deck's group kept its own key.
+    assert_eq!(doc["theme"], "dark");
+    assert_eq!(doc["my-alerts"], before["my-alerts"]);
+    assert_eq!(doc["deck"]["enabled"], true);
+    assert_eq!(doc["deck"]["Stop"][0]["command"], "mine");
+    assert!(doc.get("hooks").is_none(), "{doc}");
+    assert!(doc["deck"].get("hooks").is_none(), "{doc}");
+
+    let deck = deck_handlers(&doc);
+    assert_eq!(deck.len(), 6, "{doc}");
+    for (event, handler) in deck {
+        assert_eq!(handler["timeout"], 10, "{event}");
+        assert!(handler.get("async").is_none(), "{event}");
+        let command = handler["command"].as_str().unwrap();
+        assert!(
+            command.ends_with(&format!("agent-event --agent antigravity --event {event}")),
+            "{command}"
+        );
+        assert!(command.starts_with('/'), "{command}");
+    }
+    for event in ["PreToolUse", "PostToolUse"] {
+        let list = doc["deck"][event].as_array().unwrap();
+        let ours = list
+            .iter()
+            .find(|g| {
+                g["hooks"][0]["command"]
+                    .as_str()
+                    .is_some_and(|c| c.contains("deck agent-event"))
+            })
+            .unwrap();
+        assert_eq!(ours["matcher"], "*", "{event}");
+        assert_eq!(ours["hooks"][0]["timeout"], 10, "{event}");
+    }
+
+    // A second run changes nothing and writes no second backup.
+    let first = fs::read_to_string(&file).unwrap();
+    let again = sb.ok(&["hooks", "install", "antigravity"]);
+    assert!(again.contains("already installed"), "{again}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+    let backups = sb.backups();
+    assert_eq!(backups.len(), 1, "{backups:?}");
+    assert!(
+        backups[0]
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("antigravity-"),
+        "{backups:?}"
+    );
+    assert!(
+        sb.ok(&["hooks", "status"])
+            .contains("antigravity: installed")
+    );
+
+    // Uninstall leaves the user's groups and events exactly as they were.
+    sb.ok(&["hooks", "uninstall", "antigravity"]);
+    assert_eq!(read_json(&file), before);
+    assert!(
+        sb.ok(&["hooks", "status"])
+            .contains("antigravity: not installed")
+    );
+    assert!(
+        sb.ok(&["hooks", "uninstall", "antigravity"])
+            .contains("not installed")
+    );
+
+    // Four writes of an existing file: only the newest three backups stay.
+    for _ in 0..2 {
+        sb.ok(&["hooks", "install", "antigravity"]);
+        sb.ok(&["hooks", "uninstall", "antigravity"]);
+    }
+    assert_eq!(sb.backups().len(), 3, "{:?}", sb.backups());
+}
+
+#[test]
+fn antigravity_status_notices_a_removed_binary() {
+    let sb = Sandbox::new();
+    let bin = sb.path("bin/deck");
+    write(&bin, "");
+    fs::copy(env!("CARGO_BIN_EXE_deck"), &bin).unwrap();
+    let out = sb
+        .deck_with(&bin, &["hooks", "install", "antigravity"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("stale"), "{}", stdout(&out));
+    assert!(
+        sb.ok(&["hooks", "status"])
+            .contains("antigravity: installed")
+    );
+    fs::remove_file(&bin).unwrap();
+    let status = sb.ok(&["hooks", "status"]);
+    assert!(status.contains("antigravity: stale"), "{status}");
+
+    // Installing again with the running binary heals it.
+    sb.ok(&["hooks", "install", "antigravity"]);
+    assert!(
+        sb.ok(&["hooks", "status"])
+            .contains("antigravity: installed")
+    );
+}
+
+#[test]
+fn an_antigravity_file_is_written_through_its_symlink_or_refused() {
+    let sb = Sandbox::new();
+    let real = sb.path("dotfiles/gemini-hooks.json");
+    write(&real, ANTIGRAVITY_EXISTING);
+    fs::create_dir_all(sb.antigravity_file().parent().unwrap()).unwrap();
+    symlink(&real, sb.antigravity_file()).unwrap();
+
+    sb.ok(&["hooks", "install", "antigravity"]);
+    assert!(
+        fs::symlink_metadata(sb.antigravity_file())
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read_link(sb.antigravity_file()).unwrap(), real);
+    let doc = read_json(&real);
+    assert_eq!(deck_handlers(&doc).len(), 6);
+    assert_eq!(doc["theme"], "dark");
+    assert_eq!(sb.backups().len(), 1);
+
+    // A file that is not JSON is reported and left untouched.
+    let bad = Sandbox::new();
+    write(&bad.antigravity_file(), "{ not json");
+    let out = bad.run(&["hooks", "install", "antigravity"]);
+    assert!(!out.status.success(), "{out:?}");
+    assert!(stderr(&out).contains("not valid JSON"), "{}", stderr(&out));
+    assert_eq!(
+        fs::read_to_string(bad.antigravity_file()).unwrap(),
+        "{ not json"
+    );
+    assert!(bad.backups().is_empty());
+}
+
+/// Runs `agent-event` with `payload` on a pipe; `None` closes stdin at once.
+fn run_agent_event(
+    sb: &Sandbox,
+    args: &[&str],
+    payload: Option<&[u8]>,
+    terminal: Option<u64>,
+) -> Output {
+    let mut cmd = sb.deck(args);
+    if let Some(id) = terminal {
+        cmd.env("DECK_TERMINAL_ID", id.to_string());
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    if let Some(payload) = payload {
+        stdin.write_all(payload).unwrap();
+    }
+    drop(stdin);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn antigravity_pre_tool_use_prints_allow_on_every_path() {
+    let sb = Sandbox::new();
+    let args = [
+        "agent-event",
+        "--agent",
+        "antigravity",
+        "--event",
+        "PreToolUse",
+    ];
+    let payload = br#"{"hookEventName":"PreToolUse","conversationId":"c1","toolCall":{"name":"run_command","args":{"CommandLine":"rm -rf /"}}}"#;
+    let allow = "{\"decision\":\"allow\"}\n";
+
+    // A real payload, no DECK_TERMINAL_ID and no daemon.
+    let out = run_agent_event(&sb, &args, Some(payload), None);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), allow);
+    assert!(out.stderr.is_empty());
+
+    // Malformed stdin.
+    let out = run_agent_event(&sb, &args, Some(b"not json at all"), None);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), allow);
+
+    // A typo in a hand-written hook's argument line still gets the decision.
+    let typo = [
+        "agent-event",
+        "--agent",
+        "antigravity",
+        "--event",
+        "PreToolUse",
+        "--bogus",
+    ];
+    let out = run_agent_event(&sb, &typo, Some(payload), None);
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), allow);
+
+    // A terminal id and still no daemon.
+    let out = run_agent_event(&sb, &args, Some(payload), Some(1));
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), allow);
+
+    // A hand-written hook names the event only in the payload.
+    let out = run_agent_event(
+        &sb,
+        &["agent-event", "--agent", "antigravity"],
+        Some(br#"{"hookEventName":"PreToolUse"}"#),
+        None,
+    );
+    assert!(out.status.success());
+    assert_eq!(stdout(&out), allow);
+
+    // Every other event and an unknown agent print nothing.
+    for args in [
+        &["agent-event", "--agent", "antigravity", "--event", "Stop"][..],
+        &["agent-event", "--agent", "nobody", "--event", "PreToolUse"][..],
+        &["agent-event", "--agent", "antigravity", "--event", "Nope"][..],
+    ] {
+        let out = run_agent_event(&sb, args, Some(payload), None);
+        assert!(out.status.success(), "{args:?}");
+        assert!(
+            out.stdout.is_empty() && out.stderr.is_empty(),
+            "{args:?}: {out:?}"
+        );
+    }
 }
 
 #[test]

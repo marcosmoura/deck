@@ -29,7 +29,7 @@ fn state(kind: AgentKind, status: AgentStatus) -> AgentState {
     }
 }
 
-fn set(view: &mut SessionView, terminal: u64, status: AgentStatus) {
+fn set_kind(view: &mut SessionView, terminal: u64, kind: AgentKind, status: AgentStatus) {
     let found = view
         .projects
         .iter_mut()
@@ -37,7 +37,11 @@ fn set(view: &mut SessionView, terminal: u64, status: AgentStatus) {
         .flat_map(|p| &mut p.terminals)
         .find(|t| t.id == TerminalId(terminal))
         .unwrap();
-    found.agent = Some(state(AgentKind::Claude, status));
+    found.agent = Some(state(kind, status));
+}
+
+fn set(view: &mut SessionView, terminal: u64, status: AgentStatus) {
+    set_kind(view, terminal, AgentKind::Claude, status);
 }
 
 fn app_with(view: SessionView) -> App {
@@ -131,6 +135,21 @@ fn a_grid_title_carries_the_glyph_and_the_kind() {
         buf[(u16::try_from(at).unwrap(), 0)]
             .modifier
             .contains(Modifier::BOLD)
+    );
+}
+
+#[test]
+fn an_antigravity_grid_title_keeps_the_status_slot_and_names_the_kind() {
+    let mut view = mockup();
+    view.projects[0].panels[0] = panel(3, "editor", 2);
+    set_kind(&mut view, 31, AgentKind::Antigravity, AgentStatus::Working);
+    let mut a = app_with(view);
+    a.spin = 2;
+    let top = row(&render(&a), 0);
+    assert!(top.contains("╭─ ⠹  antigravity · sh "), "{top}");
+    assert!(
+        !top.contains('✦'),
+        "the status slot is not the agent's icon: {top}"
     );
 }
 

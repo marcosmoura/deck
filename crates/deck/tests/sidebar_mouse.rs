@@ -539,9 +539,9 @@ fn open_menu(h: &mut Harness) {
 }
 
 /// Clicks the menu item `index` of a menu opened above the bar of a 24-row window: the menu's
-/// top border is on row 17, the items follow.
+/// top border is on row 16, the items follow.
 fn pick(h: &mut Harness, index: u16) {
-    click_at(h, 12, 18 + index);
+    click_at(h, 12, 17 + index);
 }
 
 fn panels_in_sidebar(h: &Harness) -> usize {
@@ -574,14 +574,14 @@ fn project_rows_show_no_new_button_under_the_pointer() {
 fn a_click_on_new_opens_the_menu_above_the_bar_and_a_click_on_the_name_folds() {
     let mut h = attached();
     open_menu(&mut h);
-    let items: Vec<&str> = ["Terminal", "Claude", "OpenCode"].into();
+    let items: Vec<&str> = ["Terminal", "Claude", "OpenCode", "Antigravity"].into();
     for (i, item) in items.iter().enumerate() {
-        let row = rows(&h)[18 + i].clone();
+        let row = rows(&h)[17 + i].clone();
         assert!(row.starts_with("│ "), "{row:?}");
         assert!(row.contains(item), "{row:?}");
         assert!(row.contains(&format!("{} ", i + 1)), "{row:?}");
     }
-    assert!(rows(&h)[17].contains("╭─ New in"));
+    assert!(rows(&h)[16].contains("╭─ New in"));
     assert!(rows(&h)[22].starts_with('╰'));
     h.capture("new-menu");
     h.send_keys("\x1b");
@@ -714,7 +714,7 @@ fn the_menu_sits_right_above_the_bar_in_a_short_window() {
     let screen = rows(&h);
     let top = screen.iter().position(|r| r.contains("╭─ New in")).unwrap();
     let bottom = screen.iter().rposition(|r| r.starts_with('╰')).unwrap();
-    assert_eq!((top, bottom), (5, 10), "{}", h.screen_text());
+    assert_eq!((top, bottom), (4, 10), "{}", h.screen_text());
     assert!(screen[11].starts_with("  +  New"), "{}", h.screen_text());
 }
 

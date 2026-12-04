@@ -1,17 +1,19 @@
 //! `deck agent-event`: what an agent's hook runs to tell deck what the agent is doing.
 //!
 //! It never prints, always exits 0 and gives up after [`BUDGET`] in total (reading stdin
-//! included), so a hook can never slow an agent down or break it.
+//! included), so a hook can never slow an agent down or break it. The one exception is
+//! Antigravity's `PreToolUse`, which needs an answer or it blocks the tool: deck prints
+//! `{"decision":"allow"}` and leaves the permission decision to Antigravity.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Parser;
 use deck_core::agents::{
-    Activity, AgentKind, background_tasks, clip_prompt, describe_hook, map_hook_event,
-    reduce_opencode_event,
+    Activity, AgentKind, background_tasks, clip_prompt, describe_hook, map_antigravity_event,
+    map_hook_event, reduce_opencode_event,
 };
 use deck_core::model::TerminalId;
 use deck_core::protocol::Request;
@@ -29,8 +31,8 @@ const TICK: Duration = Duration::from_millis(10);
 #[derive(Debug, Clone, Parser)]
 #[command(name = "agent-event")]
 pub struct AgentEventArgs {
-    /// The agent that sends the event: `claude` or `opencode`. Any other name (a hook left
-    /// by an agent deck no longer supports) is ignored, quietly.
+    /// The agent that sends the event: `claude`, `opencode` or `antigravity`. Any other name
+    /// (a hook left by an agent deck no longer supports) is ignored, quietly.
     #[arg(long)]
     pub agent: String,
     /// The event's name (default: `hook_event_name` of the payload).
@@ -103,17 +105,27 @@ fn request(
             at_ms,
         });
     }
-    let event = event.or_else(|| field("hook_event_name"))?;
-    let update = map_hook_event(
-        kind,
-        event,
-        field("notification_type"),
-        background_tasks(&doc),
-        field("session_id"),
-        field("prompt"),
-        // Only this line of the payload is sent, never the tool's input.
-        describe_hook(kind, event, &doc),
-    )?;
+    let event = event.or_else(|| {
+        if kind == AgentKind::Antigravity {
+            field("hookEventName")
+        } else {
+            field("hook_event_name")
+        }
+    })?;
+    let update = if kind == AgentKind::Antigravity {
+        map_antigravity_event(event, &doc)?
+    } else {
+        map_hook_event(
+            kind,
+            event,
+            field("notification_type"),
+            background_tasks(&doc),
+            field("session_id"),
+            field("prompt"),
+            // Only this line of the payload is sent, never the tool's input.
+            describe_hook(kind, event, &doc),
+        )?
+    };
     Some(Request::AgentEvent {
         terminal,
         kind,
@@ -141,11 +153,20 @@ fn send(args: &AgentEventArgs) -> Option<()> {
     let at_ms = unix_ms();
     // Stdin is read to its end first, in deck or not, so the agent never gets EPIPE.
     let payload = read_payload(std::io::stdin(), &|| start.elapsed())?;
+    let kind = AgentKind::parse(&args.agent)?;
+    // The name from `--event` was answered before stdin; a hand-written hook that names
+    // `PreToolUse` only in its payload is answered as soon as the payload is read, before
+    // the socket work.
+    if kind == AgentKind::Antigravity
+        && args.event.is_none()
+        && payload_event(kind, &payload).as_deref() == Some("PreToolUse")
+    {
+        allow();
+    }
     let terminal = std::env::var("DECK_TERMINAL_ID")
         .ok()
         .and_then(|v| v.parse().ok())
         .map(TerminalId)?;
-    let kind = AgentKind::parse(&args.agent)?;
     // Built first: an event deck ignores costs no connection.
     let request = request(terminal, kind, args.event.as_deref(), &payload, at_ms)?;
     let remaining = BUDGET.checked_sub(start.elapsed())?;
@@ -155,9 +176,81 @@ fn send(args: &AgentEventArgs) -> Option<()> {
     Some(())
 }
 
+/// The event name a payload carries, with the agent's field spelling.
+fn payload_event(kind: AgentKind, payload: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(payload);
+    let doc: Value = serde_json::from_str(&text).ok()?;
+    let field = if kind == AgentKind::Antigravity {
+        "hookEventName"
+    } else {
+        "hook_event_name"
+    };
+    doc.get(field).and_then(Value::as_str).map(str::to_string)
+}
+
+/// Antigravity's `PreToolUse` answer: without one it blocks the tool. `allow` delegates the
+/// call to Antigravity's own permission rules; it is not an event and is never sent.
+fn allow() {
+    let mut out = std::io::stdout().lock();
+    let _ = out.write_all(b"{\"decision\":\"allow\"}\n");
+    let _ = out.flush();
+}
+
+/// Prints Antigravity's `PreToolUse` answer when the raw command line names it, even when
+/// the rest cannot be parsed: a hand-written hook with a typo still gets a decision instead of
+/// blocking the tool. Help and version requests print nothing.
+pub fn allow_on_parse_error<I>(argv: I)
+where
+    I: IntoIterator,
+    I::Item: AsRef<std::ffi::OsStr>,
+{
+    let words: Vec<String> = argv
+        .into_iter()
+        .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+        .collect();
+    if wants_allow(&words) {
+        allow();
+    }
+}
+
+/// Whether a raw `agent-event` command line asks for Antigravity's `PreToolUse` answer.
+fn wants_allow(words: &[String]) -> bool {
+    if words
+        .iter()
+        .any(|word| matches!(word.as_str(), "-h" | "--help" | "-V" | "--version"))
+    {
+        return false;
+    }
+    let mut agent = None;
+    let mut event = None;
+    let mut i = 0;
+    while let Some(word) = words.get(i).map(String::as_str) {
+        if let Some(value) = word.strip_prefix("--agent=") {
+            agent = Some(value);
+        } else if let Some(value) = word.strip_prefix("--event=") {
+            event = Some(value);
+        } else if word == "--agent" {
+            agent = words.get(i + 1).map(String::as_str);
+            i += 1;
+        } else if word == "--event" {
+            event = words.get(i + 1).map(String::as_str);
+            i += 1;
+        }
+        i += 1;
+    }
+    agent == Some("antigravity") && event == Some("PreToolUse")
+}
+
 /// Runs the command. A watchdog ends the process with status 0 once [`BUDGET`] is spent,
 /// whatever blocks (a connect, a read, the sum of several timeouts).
 pub fn run(args: &AgentEventArgs) -> ExitCode {
+    // Deck's generated Antigravity hooks pass `--event`, so the answer comes before stdin is
+    // read and no slow payload can block a tool. An unknown `--agent` prints nothing.
+    if AgentKind::parse(&args.agent) == Some(AgentKind::Antigravity)
+        && args.event.as_deref() == Some("PreToolUse")
+    {
+        allow();
+    }
     std::thread::spawn(|| {
         std::thread::sleep(BUDGET);
         std::process::exit(0);
@@ -262,6 +355,66 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_reads_its_fields_and_clips_the_prompt() {
+        let payload = serde_json::json!({
+            "hookEventName": "PreInvocation",
+            "conversationId": "c1",
+            "lastUserInput": format!("\n  {}\nsecond line", "p".repeat(500)),
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test"}},
+        })
+        .to_string();
+        let sent = request(
+            TerminalId(4),
+            AgentKind::Antigravity,
+            None,
+            payload.as_bytes(),
+            5,
+        );
+        assert_eq!(
+            sent,
+            Some(Request::AgentEvent {
+                terminal: TerminalId(4),
+                kind: AgentKind::Antigravity,
+                status: Some(AgentStatus::Working),
+                session_id: Some("c1".into()),
+                prompt: Some("p".repeat(200)),
+                raw: None,
+                activity: Activity::Set("thinking".into()),
+                at_ms: 5,
+            })
+        );
+        // A tool event carries only its line, and ask_question waits.
+        let ask = serde_json::json!({
+            "hookEventName": "PreToolUse",
+            "conversationId": "c1",
+            "toolCall": {"name": "ask_question", "args": {
+                "questions": [{"question": "Which one?\nsecond line"}]
+            }},
+        })
+        .to_string();
+        let sent = request(
+            TerminalId(4),
+            AgentKind::Antigravity,
+            Some("PreToolUse"),
+            ask.as_bytes(),
+            0,
+        );
+        assert!(matches!(
+            sent,
+            Some(Request::AgentEvent {
+                status: Some(AgentStatus::Waiting),
+                prompt: None,
+                activity: Activity::Set(ref line),
+                ..
+            }) if line == "asking: Which one?"
+        ));
+        assert_eq!(
+            request(TerminalId(4), AgentKind::Antigravity, None, b"not json", 0,),
+            None
+        );
+    }
+
+    #[test]
     fn opencode_forwards_other_events_as_they_are() {
         let r = request(
             TerminalId(1),
@@ -349,5 +502,44 @@ mod tests {
             panic!("no line");
         };
         assert_eq!(line, "z".repeat(deck_core::agents::ACTIVITY_MAX));
+    }
+
+    fn words(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn a_parse_error_answers_antigravity_pre_tool_use_only() {
+        assert!(wants_allow(&words(&[
+            "--agent",
+            "antigravity",
+            "--event",
+            "PreToolUse",
+            "--bogus"
+        ])));
+        assert!(wants_allow(&words(&[
+            "--agent=antigravity",
+            "--event=PreToolUse"
+        ])));
+        assert!(!wants_allow(&words(&[
+            "--agent",
+            "antigravity",
+            "--event",
+            "Stop"
+        ])));
+        assert!(!wants_allow(&words(&[
+            "--agent",
+            "claude",
+            "--event",
+            "PreToolUse"
+        ])));
+        assert!(!wants_allow(&words(&[
+            "--agent",
+            "antigravity",
+            "--event",
+            "PreToolUse",
+            "--help"
+        ])));
+        assert!(!wants_allow(&words(&["--agent", "antigravity"])));
     }
 }

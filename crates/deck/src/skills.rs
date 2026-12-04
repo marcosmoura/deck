@@ -1,5 +1,5 @@
 //! `deck skills`: installs, removes and checks the agent skill deck ships (`skills/deck`,
-//! built into the binary) in the skills directories of Claude Code and OpenCode.
+//! built into the binary) in the skills directories of Claude Code, OpenCode and Antigravity.
 //!
 //! A skill directory is deck's when it holds only a `SKILL.md` whose front matter names the
 //! skill, or when it is a symlink to such a directory (the old `ln -s` install) or to nothing.
@@ -47,15 +47,17 @@ pub enum SkillsCommand {
 pub enum SkillAgent {
     Claude,
     Opencode,
+    Antigravity,
 }
 
 impl SkillAgent {
-    const ALL: [Self; 2] = [Self::Claude, Self::Opencode];
+    const ALL: [Self; 3] = [Self::Claude, Self::Opencode, Self::Antigravity];
 
     fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Opencode => "opencode",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -77,6 +79,10 @@ impl SkillAgent {
                     Ok,
                 )?
                 .join("skills"),
+            // The global directory the CLI shares with the Antigravity App. The CLI also
+            // reads `~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`; deck uses the
+            // shared one on purpose.
+            Self::Antigravity => home()?.join(".gemini").join("config").join("skills"),
         })
     }
 }
@@ -328,5 +334,25 @@ mod tests {
         assert_eq!(front_matter_name(SKILL), Some(NAME));
         assert_eq!(front_matter_name("---\nname: \"x\"\n---\nbody"), Some("x"));
         assert_eq!(front_matter_name("# no front matter\nname: deck\n"), None);
+    }
+
+    #[test]
+    fn antigravity_reads_its_shared_skills_directory() {
+        let env = |name: &str| match name {
+            "HOME" => Some("/home/u".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            SkillAgent::Antigravity.skills_dir(&env).unwrap(),
+            PathBuf::from("/home/u/.gemini/config/skills")
+        );
+        let unset = |_: &str| None;
+        assert!(
+            SkillAgent::Antigravity
+                .skills_dir(&unset)
+                .unwrap_err()
+                .to_string()
+                .contains("HOME")
+        );
     }
 }

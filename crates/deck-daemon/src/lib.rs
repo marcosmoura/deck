@@ -146,7 +146,7 @@ impl std::fmt::Debug for ForegroundQuery {
 /// the bounds: nothing else reads these counters.
 #[derive(Debug, Default)]
 pub struct ListingStats {
-    /// Session files opened.
+    /// Files opened by a listing.
     pub files_opened: AtomicUsize,
     /// Bytes read from them.
     pub bytes_read: AtomicUsize,

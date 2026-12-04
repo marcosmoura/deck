@@ -130,6 +130,17 @@ fn a_grid_panel_has_no_count_and_a_long_name_leaves_room_for_the_icon() {
 }
 
 #[test]
+fn an_antigravity_panel_draws_its_icon_in_the_program_slot_only() {
+    let mut view = titled();
+    view.projects[0].panels[0].terminals[0].agent =
+        Some(agent(AgentKind::Antigravity, AgentStatus::Working));
+    let a = app_with("", view);
+    let (_, rows) = render(&a);
+    // The program slot draws `✦`; the status slot keeps the spinner.
+    assert_eq!(sidebar(&rows)[3], pad(&st(" ✦  Fix login bug", "⠋")));
+}
+
+#[test]
 fn the_nerd_tier_draws_the_nerd_glyphs_in_the_same_cells() {
     let mut a = app_with("", titled());
     a.tier = Tier::Nerd;
@@ -236,6 +247,31 @@ fn agent_icons_take_their_icon_colour() {
         let (buf, _) = render(&a);
         assert_eq!(buf[(1, 6)].fg, buf[(4, 6)].fg);
         assert_eq!(buf[(1, 6)].bg, buf[(4, 6)].bg);
+    }
+}
+
+#[test]
+fn antigravity_icons_keep_their_brand_blue() {
+    use ratatui::style::Color;
+    let blue = Color::Rgb(0x31, 0x86, 0xff);
+    for tier in [Tier::Unicode, Tier::Nerd, Tier::Image] {
+        let mut view = titled();
+        view.projects[0].panels[0].terminals[0].agent =
+            Some(agent(AgentKind::Antigravity, AgentStatus::Working));
+        let mut a = app_with("", view);
+        a.tier = tier;
+        let (buf, _) = render(&a);
+        // The active row is reversed: the brand goes in the background.
+        assert_eq!(buf[(1, 3)].bg, blue, "{tier:?}");
+
+        let mut view = titled();
+        view.projects[0].panels[0].terminals[0].agent =
+            Some(agent(AgentKind::Antigravity, AgentStatus::Working));
+        view.active_panel = Some(PanelId(4));
+        let mut a = app_with("", view);
+        a.tier = tier;
+        let (buf, _) = render(&a);
+        assert_eq!(buf[(1, 3)].fg, blue, "{tier:?}");
     }
 }
 

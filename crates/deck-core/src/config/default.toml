@@ -115,3 +115,9 @@ process = ["opencode"] # OpenCode
 command = "opencode"
 resume = "opencode --session {session_id}"
 resume_latest = "opencode --continue"
+
+[agents.antigravity]
+process = ["agy", "antigravity"] # Google Antigravity CLI
+command = "agy"
+resume = "agy --conversation {session_id}"
+resume_latest = "agy -c"

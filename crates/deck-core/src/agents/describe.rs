@@ -80,6 +80,11 @@ pub(super) fn first_line(text: &str) -> &str {
         .unwrap_or("")
 }
 
+/// The first non-blank line of an optional field, when it has one.
+fn first_value(value: Option<&str>) -> Option<&str> {
+    value.map(first_line).filter(|line| !line.is_empty())
+}
+
 /// The line for a tool call, from `tool_name` and `tool_input`.
 fn tool_line(name: Option<&str>, input: &Value) -> String {
     let Some(name) = name.filter(|n| !n.trim().is_empty()) else {
@@ -215,8 +220,9 @@ pub fn background_tasks(payload: &Value) -> usize {
 /// hook received. A subagent's tool event (`agent_id` and `agent_type` in the payload) is
 /// prefixed with its type. A missing field gives a plainer line, never an error.
 pub fn describe_hook(kind: AgentKind, event: &str, payload: &Value) -> Activity {
-    if kind == AgentKind::OpenCode {
-        return Activity::Keep;
+    match kind {
+        AgentKind::Claude => {}
+        AgentKind::OpenCode | AgentKind::Antigravity => return Activity::Keep,
     }
     let tool = || {
         tool_line(
@@ -254,6 +260,79 @@ pub fn describe_hook(kind: AgentKind, event: &str, payload: &Value) -> Activity 
             let message = str_at(payload, "last_assistant_message").and_then(message_line);
             Activity::Set(message.unwrap_or_else(|| "done".to_string()))
         }
+        _ => Activity::Keep,
+    }
+}
+
+/// The line for an Antigravity hook event, from the event and named fields of
+/// `toolCall.name` and `toolCall.args` only: a command's first line, a file's name, the first
+/// question, a subagent role, an MCP server and tool name. Never a file's content, a tool's
+/// result, a transcript path or more than the first line of a question. A missing field gives
+/// a plainer line, never an error.
+pub fn describe_antigravity_hook(event: &str, payload: &Value) -> Activity {
+    let call = payload.get("toolCall");
+    let args = call
+        .and_then(|call| call.get("args"))
+        .unwrap_or(&Value::Null);
+    let field = |key: &str| str_at(args, key);
+    match event {
+        "SessionStart" => Activity::Clear,
+        "PreInvocation" => Activity::Set("thinking".to_string()),
+        "PostInvocation" | "PostToolUse" => Activity::Keep,
+        "Stop" => {
+            let done = payload
+                .get("fullyIdle")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            Activity::Set(if done {
+                "done".to_string()
+            } else {
+                "waiting for background tasks".to_string()
+            })
+        }
+        "PreToolUse" => match call.and_then(|call| str_at(call, "name")) {
+            Some("run_command") => match first_value(field("CommandLine")) {
+                Some(command) => set(&format!("running {command}")),
+                None => Activity::Set("running a command".to_string()),
+            },
+            Some("read_file") => match field("Path") {
+                Some(path) => set(&format!("reading {}", file_name(path))),
+                None => Activity::Set("reading a file".to_string()),
+            },
+            Some("write_file" | "edit_file") => match field("Path") {
+                Some(path) => set(&format!("editing {}", file_name(path))),
+                None => Activity::Set("editing a file".to_string()),
+            },
+            Some("search_web") => Activity::Set("searching the web".to_string()),
+            Some("ask_question") => {
+                let question = args
+                    .get("questions")
+                    .and_then(|questions| questions.get(0))
+                    .and_then(|question| str_at(question, "question"));
+                match first_value(question) {
+                    Some(question) => set(&format!("asking: {question}")),
+                    None => Activity::Set("asking a question".to_string()),
+                }
+            }
+            Some("invoke_subagent") => {
+                let role = args
+                    .get("Subagents")
+                    .and_then(|subagents| subagents.get(0))
+                    .and_then(|subagent| {
+                        str_at(subagent, "Role").or_else(|| str_at(subagent, "TypeName"))
+                    });
+                match first_value(role) {
+                    Some(role) => set(&format!("dispatching {role}")),
+                    None => Activity::Set("dispatching agent".to_string()),
+                }
+            }
+            Some("call_mcp_tool") => match (field("ServerName"), field("ToolName")) {
+                (Some(server), Some(tool)) => set(&format!("using {server} {tool}")),
+                _ => Activity::Set("using MCP tool".to_string()),
+            },
+            Some(tool) => set(&format!("using {tool}")),
+            None => Activity::Set("using a tool".to_string()),
+        },
         _ => Activity::Keep,
     }
 }
@@ -517,6 +596,153 @@ mod tests {
             &json!({"tool_name": "Bash", "tool_input": {"command": "x".repeat(1000)}}),
         );
         assert_eq!(line(big).chars().count(), ACTIVITY_MAX);
+    }
+
+    fn ag(event: &str, payload: Value) -> Activity {
+        describe_antigravity_hook(event, &payload)
+    }
+
+    fn ag_pre(tool: &str, args: Value) -> Activity {
+        ag(
+            "PreToolUse",
+            json!({"toolCall": {"name": tool, "args": args}}),
+        )
+    }
+
+    #[test]
+    fn antigravity_events_cover_every_row() {
+        let none = json!({});
+        assert_eq!(ag("SessionStart", none.clone()), Activity::Clear);
+        assert_eq!(line(ag("PreInvocation", none.clone())), "thinking");
+        assert_eq!(ag("PostInvocation", none.clone()), Activity::Keep);
+        assert_eq!(ag("PostToolUse", none.clone()), Activity::Keep);
+        assert_eq!(ag("Whatever", none.clone()), Activity::Keep);
+        assert_eq!(
+            line(ag("Stop", json!({"fullyIdle": false}))),
+            "waiting for background tasks"
+        );
+        assert_eq!(line(ag("Stop", json!({"fullyIdle": true}))), "done");
+        assert_eq!(line(ag("Stop", none)), "waiting for background tasks");
+        for flag in [json!(null), json!("true"), json!(1)] {
+            assert_eq!(
+                line(ag("Stop", json!({"fullyIdle": flag}))),
+                "waiting for background tasks",
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn antigravity_tool_lines_cover_every_row() {
+        let rows = [
+            (
+                "run_command",
+                json!({"CommandLine": "\ncargo test\nmore"}),
+                "running cargo test",
+            ),
+            (
+                "read_file",
+                json!({"Path": "/a/b/sidebar.rs"}),
+                "reading sidebar.rs",
+            ),
+            (
+                "write_file",
+                json!({"Path": "/a/b/main.rs"}),
+                "editing main.rs",
+            ),
+            ("edit_file", json!({"Path": "src/lib.rs"}), "editing lib.rs"),
+            (
+                "search_web",
+                json!({"Query": "secret"}),
+                "searching the web",
+            ),
+            (
+                "ask_question",
+                json!({"questions": [{"question": "Which repo?\nmore"}]}),
+                "asking: Which repo?",
+            ),
+            (
+                "invoke_subagent",
+                json!({"Subagents": [{"Role": "worker"}]}),
+                "dispatching worker",
+            ),
+            (
+                "invoke_subagent",
+                json!({"Subagents": [{"TypeName": "Explore"}]}),
+                "dispatching Explore",
+            ),
+            (
+                "call_mcp_tool",
+                json!({"ServerName": "github", "ToolName": "list_prs"}),
+                "using github list_prs",
+            ),
+            (
+                "frobnicate",
+                json!({"content": "secret", "command": "rm x"}),
+                "using frobnicate",
+            ),
+        ];
+        for (tool, args, want) in rows {
+            assert_eq!(line(ag_pre(tool, args)), want, "{tool}");
+        }
+    }
+
+    #[test]
+    fn antigravity_missing_fields_give_the_plain_words() {
+        let rows = [
+            ("run_command", json!({}), "running a command"),
+            (
+                "run_command",
+                json!({"CommandLine": "  \n "}),
+                "running a command",
+            ),
+            ("read_file", json!({}), "reading a file"),
+            ("write_file", json!({}), "editing a file"),
+            ("edit_file", json!({"Path": ""}), "editing a file"),
+            ("ask_question", json!({}), "asking a question"),
+            (
+                "ask_question",
+                json!({"questions": []}),
+                "asking a question",
+            ),
+            ("invoke_subagent", json!({}), "dispatching agent"),
+            (
+                "invoke_subagent",
+                json!({"Subagents": []}),
+                "dispatching agent",
+            ),
+            ("call_mcp_tool", json!({}), "using MCP tool"),
+            (
+                "call_mcp_tool",
+                json!({"ServerName": "github"}),
+                "using MCP tool",
+            ),
+        ];
+        for (tool, args, want) in rows {
+            assert_eq!(line(ag_pre(tool, args)), want, "{tool}");
+        }
+        assert_eq!(line(ag("PreToolUse", json!({}))), "using a tool");
+        assert_eq!(
+            line(ag("PreToolUse", json!({"toolCall": {"name": " "}}))),
+            "using a tool"
+        );
+    }
+
+    #[test]
+    fn antigravity_activity_is_one_line_within_the_cap() {
+        let command = format!("\n{}", "x".repeat(10_000));
+        let text = line(ag_pre("run_command", json!({"CommandLine": command})));
+        assert_eq!(text.chars().count(), ACTIVITY_MAX);
+        assert!(!text.contains('\n'));
+        let question = format!("{}\nsecond", "q".repeat(10_000));
+        let text = line(ag_pre(
+            "ask_question",
+            json!({"questions": [{"question": question}]}),
+        ));
+        assert_eq!(text.chars().count(), ACTIVITY_MAX);
+        let path = format!("/a/{}", "n".repeat(10_000));
+        let text = line(ag_pre("read_file", json!({"Path": path})));
+        assert_eq!(text.chars().count(), ACTIVITY_MAX);
     }
 
     #[test]

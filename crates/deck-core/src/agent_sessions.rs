@@ -195,6 +195,36 @@ pub fn parse_claude(file_stem: &str, head: &[u8], mtime: u64) -> Option<AgentSes
     })
 }
 
+/// Parse the head of an Antigravity `transcript.jsonl`: JSON lines with a `type` and a string
+/// `content`, where a `USER_INPUT` line's content is the user's prompt. `id` is the
+/// `brain/<id>` directory name, a UUID, and `cwd` the absolute workspace path from the cache.
+/// The title is the first non-blank line of the first usable `USER_INPUT`; without one, or with
+/// a non-UUID id or a relative `cwd`, there is no row.
+pub fn parse_antigravity(id: &str, head: &[u8], mtime: u64, cwd: PathBuf) -> Option<AgentSession> {
+    if !is_uuid(id) || !valid_session_id(id) || !cwd.is_absolute() {
+        return None;
+    }
+    let title = json_lines(head).find_map(|record| {
+        if str_field(&record, "type") != Some("USER_INPUT") {
+            return None;
+        }
+        let prompt = str_field(&record, "content")?;
+        let first = prompt
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())?;
+        let title = clean_title(first);
+        (!title.is_empty()).then_some(title)
+    })?;
+    Some(AgentSession {
+        kind: AgentKind::Antigravity,
+        id: id.to_string(),
+        title,
+        cwd,
+        updated: mtime,
+    })
+}
+
 /// Epoch seconds from a number in seconds or milliseconds (above 10¹¹ is milliseconds).
 fn epoch_seconds(v: &Value) -> Option<u64> {
     let n = v
@@ -519,6 +549,83 @@ mod tests {
         // None, or a value cut by the prefix: not decided here.
         assert!(!claude_made_by_other_tool(b"{\"type\":\"user\"}"));
         assert!(!claude_made_by_other_tool(b"\"entrypoint\":\"openc"));
+    }
+
+    #[test]
+    fn antigravity_parses_a_real_shaped_transcript_head() {
+        let head = br#"{not json
+{"type":"USER_INPUT","content":"Fix the login redirect\nsecond line","created_at":"2026-12-04T10:00:00Z","step_index":0,"source":"USER","status":"done"}
+{"type":"TOOL_CALL","content":{"toolCall":{"name":"run_command","args":{"CommandLine":"ls"}}},"step_index":1}
+{"type":"USER_INPUT","content":"a later prompt"}
+{"type":"TOOL_RESULT","content":"{\"ok\":true"#;
+        let s = parse_antigravity(U, head, 123, PathBuf::from("/home/u/work/api")).unwrap();
+        assert_eq!(s.kind, AgentKind::Antigravity);
+        assert_eq!(s.id, U);
+        assert_eq!(s.title, "Fix the login redirect");
+        assert_eq!(s.cwd, PathBuf::from("/home/u/work/api"));
+        assert_eq!(s.updated, 123);
+    }
+
+    #[test]
+    fn antigravity_title_uses_the_first_non_blank_line_and_the_shared_cut() {
+        let head = br#"{"type":"USER_INPUT","content":"\n\t a\u0007b   c\nmore"}"#;
+        let s = parse_antigravity(U, head, 1, PathBuf::from("/w")).unwrap();
+        assert_eq!(s.title, "a b c");
+        let long = format!(
+            "{{\"type\":\"USER_INPUT\",\"content\":\"{}\"}}",
+            "y".repeat(200)
+        );
+        let s = parse_antigravity(U, long.as_bytes(), 1, PathBuf::from("/w")).unwrap();
+        assert_eq!(s.title.chars().count(), 80);
+        assert!(s.title.ends_with('…'));
+    }
+
+    #[test]
+    fn antigravity_without_a_usable_prompt_is_none() {
+        for head in [
+            &b""[..],
+            b"\n\n",
+            b"not json",
+            br#"{"type":"TOOL_CALL","content":"x"}"#,
+            br#"{"type":"USER_INPUT","content":"  \n\t "}"#,
+            br#"{"type":"USER_INPUT","content":42}"#,
+            br#"{"type":"USER_INPUT"}"#,
+        ] {
+            assert_eq!(parse_antigravity(U, head, 1, PathBuf::from("/w")), None);
+        }
+        // A cut-off user line before the first usable prompt is skipped, not fatal.
+        let head = br#"{"type":"USER_INPUT","content":"cut
+{"type":"USER_INPUT","content":"complete"}"#;
+        assert_eq!(
+            parse_antigravity(U, head, 1, PathBuf::from("/w")).map(|s| s.title),
+            Some("complete".to_string())
+        );
+    }
+
+    #[test]
+    fn antigravity_needs_a_uuid_id_and_an_absolute_cwd() {
+        let head = br#"{"type":"USER_INPUT","content":"hi"}"#;
+        for id in [
+            "",
+            "-p",
+            "ses_0123abc",
+            "0a1b2c3d-1111-4222-8333-44445555666",
+            "0a1b2c3d-1111-4222-8333-44445555666g",
+        ] {
+            assert_eq!(
+                parse_antigravity(id, head, 1, PathBuf::from("/w")),
+                None,
+                "{id}"
+            );
+        }
+        for cwd in ["", ".", "relative/dir"] {
+            assert_eq!(
+                parse_antigravity(U, head, 1, PathBuf::from(cwd)),
+                None,
+                "{cwd}"
+            );
+        }
+        assert!(parse_antigravity(U, head, 1, PathBuf::from("/w")).is_some());
     }
 
     #[test]

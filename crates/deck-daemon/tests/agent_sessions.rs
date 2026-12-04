@@ -123,6 +123,32 @@ fn claude_file(sb: &Sb, dir: &str, n: u32, cwd: &str, prompt: &str, secs: u64) -
     path
 }
 
+/// An Antigravity cache entry and transcript under the world's home: an absolute workspace
+/// maps to the latest conversation `n`, whose `USER_INPUT` is `prompt`, modified at `secs`.
+fn ag_session(sb: &Sb, workspace: &str, n: u32, prompt: &str, secs: u64) {
+    let id = uuid(n);
+    let transcript = sb
+        .home()
+        .join(".gemini/antigravity-cli/brain")
+        .join(&id)
+        .join(".system_generated/logs/transcript.jsonl");
+    write(
+        &transcript,
+        &format!(r#"{{"type":"USER_INPUT","content":"{prompt}"}}"#),
+    );
+    touch(&transcript, secs);
+    let cache = sb
+        .home()
+        .join(".gemini/antigravity-cli/cache/last_conversations.json");
+    let mut entries: serde_json::Map<String, serde_json::Value> = fs::read(&cache)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    entries.insert(workspace.to_string(), serde_json::Value::String(id));
+    let doc = serde_json::Value::Object(entries);
+    write(&cache, &serde_json::to_string(&doc).unwrap());
+}
+
 /// One session as `opencode api session.list` prints it (times in milliseconds).
 fn oc_item(id: &str, title: &str, updated_secs: u64, dir: &str) -> String {
     format!(
@@ -439,6 +465,51 @@ async fn the_directories_come_from_the_sessions_environment() {
     let (in_b, _) = list(&mut cb, AgentKind::Claude, 50).await;
     assert_eq!(ids(&in_a), [uuid(1)]);
     assert_eq!(ids(&in_b), [uuid(2)]);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn antigravity_lists_from_the_sessions_home_newest_first_and_clamps_the_limit() {
+    let world_a = Sb::new();
+    let world_b = Sb::new();
+    ag_session(&world_a, "/w/api", 1, "Old prompt", 1_000_000);
+    ag_session(&world_a, "/w/web", 2, "New prompt", 2_000_000);
+    ag_session(&world_b, "/w/other", 3, "Other prompt", 3_000_000);
+    let (daemon, _stats) = daemon_with_stats().await;
+    let mut a = Client::attach(
+        &daemon.paths.socket,
+        world_a.attach(&world_a.root("p"), "/bin"),
+    )
+    .await;
+    let mut b = Client::attach(
+        &daemon.paths.socket,
+        Attach {
+            session: Some("other".into()),
+            ..world_b.attach(&world_b.root("p"), "/bin")
+        },
+    )
+    .await;
+
+    let (sessions, error) = list(&mut a, AgentKind::Antigravity, 50).await;
+    assert_eq!(error, None);
+    assert_eq!(ids(&sessions), [uuid(2), uuid(1)]);
+    assert_eq!(sessions[0].kind, AgentKind::Antigravity);
+    assert_eq!(sessions[0].title, "New prompt");
+    assert_eq!(sessions[0].cwd, PathBuf::from("/w/web"));
+    assert_eq!(sessions[0].updated, 2_000_000);
+    assert_eq!(sessions[1].title, "Old prompt");
+    assert_eq!(sessions[1].cwd, PathBuf::from("/w/api"));
+
+    // Zero is clamped to one, and keeps the newest.
+    let (sessions, _) = list(&mut a, AgentKind::Antigravity, 0).await;
+    assert_eq!(ids(&sessions), [uuid(2)]);
+
+    // Another session's HOME is its own.
+    let (sessions, _) = list(&mut b, AgentKind::Antigravity, 50).await;
+    assert_eq!(ids(&sessions), [uuid(3)]);
+    assert_eq!(sessions[0].title, "Other prompt");
+    no_errors_in_log(&a);
+    no_errors_in_log(&b);
     daemon.stop().await.unwrap();
 }
 
@@ -811,6 +882,38 @@ async fn resume_runs_the_template_with_the_id_in_the_sessions_directory() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn antigravity_resume_uses_agy_and_refuses_an_invalid_id() {
+    let sb = Sb::new();
+    fake_agent(&sb, "agy");
+    let root = sb.root("p");
+    let dir = sb.root("elsewhere");
+    let (daemon, _stats, mut c) = attached(&sb, &root, &sb.bin().display().to_string()).await;
+
+    let id = uuid(7);
+    resume(&mut c, AgentKind::Antigravity, &id, &dir)
+        .await
+        .unwrap();
+    c.wait(|c| panel_count(c) == 2).await;
+    let view = c.view.clone().unwrap();
+    let panel = &view.projects[0].panels[1];
+    assert_eq!(panel.terminals[0].program, "agy");
+    let lines = recorded(&sb, "agy").await;
+    assert_eq!(lines[0], dir.display().to_string());
+    assert_eq!(lines[2..], ["--conversation".to_string(), id]);
+
+    let before = panel_count(&c);
+    for bad in ["-p", "x; ls", "", "a b", "--conversation"] {
+        assert_eq!(
+            resume(&mut c, AgentKind::Antigravity, bad, &root).await,
+            Err(ActionError::InvalidSessionId),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(panel_count(&c), before);
+    daemon.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn resume_falls_back_to_the_project_root_with_a_warning() {
     let sb = Sb::new();
     fake_agent(&sb, "claude");
@@ -935,6 +1038,13 @@ async fn the_daemon_log_has_no_titles_or_directories() {
             "/q-secret-dir-7731",
         )]),
     );
+    ag_session(
+        &sb,
+        "/q-secret-dir-7731/ag",
+        4,
+        "Antigravity title 7731",
+        4_000_000,
+    );
     fake_agent(&sb, "claude");
     let path = sb.bin().display().to_string();
     let (daemon, _stats, mut c) = attached(&sb, &sb.root("p"), &path).await;
@@ -945,7 +1055,7 @@ async fn the_daemon_log_has_no_titles_or_directories() {
         assert_eq!(error, None);
         shown += sessions.iter().filter(|s| s.title.contains("7731")).count();
     }
-    assert_eq!(shown, 2, "the client does get the titles");
+    assert_eq!(shown, 3, "the client does get the titles");
 
     // A resume whose directory is gone: the notice is sent, not logged.
     let gone = sb.p("roots/gone-q-secret-dir-7731");

@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 03 — Hooks, skills and agent-event
@@ -130,21 +130,21 @@ Files to start from: `crates/deck/src/hooks.rs`, `crates/deck/src/skills.rs`,
 
 ## Acceptance criteria
 
-- [ ] `deck hooks install antigravity` on a fake home writes the six events into a `deck` group with
+- [x] `deck hooks install antigravity` on a fake home writes the six events into a `deck` group with
       the exact shapes above, keeps a user's `my-alerts` group untouched, and a second install
       changes nothing.
-- [ ] `deck hooks uninstall antigravity` removes only deck's group and leaves the user's groups and
+- [x] `deck hooks uninstall antigravity` removes only deck's group and leaves the user's groups and
       their events intact; `status` reports `installed`, `not installed` and `stale` correctly.
-- [ ] A symlinked `hooks.json` is written in place after a backup; the newest-three backup rule
+- [x] A symlinked `hooks.json` is written in place after a backup; the newest-three backup rule
       holds; invalid JSON is reported and untouched.
-- [ ] `deck skills install antigravity` writes `~/.gemini/config/skills/deck/SKILL.md`; `--print`
+- [x] `deck skills install antigravity` writes `~/.gemini/config/skills/deck/SKILL.md`; `--print`
       prints the file and writes nothing; `uninstall` removes only that.
-- [ ] `deck agent-event --agent antigravity --event PreToolUse` with a real payload, with malformed
+- [x] `deck agent-event --agent antigravity --event PreToolUse` with a real payload, with malformed
       stdin, with no `DECK_TERMINAL_ID` and with no daemon prints exactly one line,
       `{"decision":"allow"}`, and exits 0; `--event Stop` and an unknown `--agent` print nothing.
       This is checked by an end-to-end test in `crates/deck/tests/` that runs the binary.
-- [ ] Shell completion offers `antigravity` for both commands; the completion tests pass.
-- [ ] `cargo fmt -p deck`, `cargo clippy -p deck --all-targets -- -D warnings` and
+- [x] Shell completion offers `antigravity` for both commands; the completion tests pass.
+- [x] `cargo fmt -p deck`, `cargo clippy -p deck --all-targets -- -D warnings` and
       `just test-crate deck` pass.
 
 ## Tests

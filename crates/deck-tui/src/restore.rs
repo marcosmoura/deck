@@ -1,6 +1,6 @@
-//! The Restore dialog: two columns of recent agent sessions (Claude Code, OpenCode),
-//! a filter across all of them, and the resume of the chosen one in a new panel. It opens
-//! from the sidebar's `Resume` chip, `prefix R` and `R` in sidebar focus.
+//! The Restore dialog: three columns of recent agent sessions (Claude Code, OpenCode,
+//! Antigravity), a filter across all of them, and the resume of the chosen one in a new panel.
+//! It opens from the sidebar's `Resume` chip, `prefix R` and `R` in sidebar focus.
 
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -25,13 +25,18 @@ use crate::modal::Editor;
 use crate::sidebar::{ICON_CELLS, icon_slot};
 
 /// The columns, left to right.
-pub const COLUMNS: [AgentKind; N] = [AgentKind::Claude, AgentKind::OpenCode];
+pub const COLUMNS: [AgentKind; N] = [
+    AgentKind::Claude,
+    AgentKind::OpenCode,
+    AgentKind::Antigravity,
+];
 /// How many columns there are.
-const N: usize = 2;
+const N: usize = 3;
 /// Sessions asked for per agent.
 const LIMIT: u16 = 50;
-/// Under this many window columns the dialog shows one column at a time.
-const NARROW: u16 = 60;
+/// Under this many window columns the dialog shows one column at a time: below 77 the
+/// three wide columns are too narrow for an icon, the longest agent name and a two-digit count.
+const NARROW: u16 = 77;
 /// The dialog is at least this wide, window permitting.
 const MIN_WIDTH: u16 = 60;
 /// The dialog is at least this high, window permitting.
@@ -305,10 +310,12 @@ impl App {
         self.restore.as_ref()?;
         let (cols, rows) = self.size;
         let narrow = cols < NARROW;
-        let w = if narrow {
+        // Below `MIN_WIDTH` the dialog takes 90% of the window; from there it keeps at least
+        // `MIN_WIDTH` until the wide layout adds its columns on top.
+        let w = if cols < MIN_WIDTH {
             cols * 9 / 10
         } else {
-            (cols * 9 / 10).max(MIN_WIDTH).min(cols)
+            (cols * 9 / 10).max(MIN_WIDTH)
         }
         .max(cols.min(6));
         let h = (rows * 8 / 10).max(MIN_HEIGHT).min(rows);
@@ -635,6 +642,7 @@ fn label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
         AgentKind::OpenCode => "OpenCode",
+        AgentKind::Antigravity => "Antigravity",
     }
 }
 
@@ -685,6 +693,7 @@ pub(crate) fn agent_icon_kind(kind: AgentKind) -> IconKind {
     match kind {
         AgentKind::Claude => IconKind::Claude,
         AgentKind::OpenCode => IconKind::OpenCode,
+        AgentKind::Antigravity => IconKind::Antigravity,
     }
 }
 

@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 04 — Status, listing and resume for `agy`
@@ -51,26 +51,27 @@ Files to start from: `crates/deck-daemon/src/agents.rs`, `crates/deck-daemon/src
 
 ## Acceptance criteria
 
-- [ ] A fake `agy` in `PATH` is detected as `antigravity`; a hook payload sets `working`, an
+- [x] A fake `agy` in `PATH` is detected as `antigravity`; a hook payload sets `working`, an
       `ask_question` `PreToolUse` sets `waiting`, a `Stop` with `fullyIdle: true` sets `idle`, and
       the activity line matches the event. Daemon unit tests cover each transition.
-- [ ] With a scratch home holding a cache file and two transcripts, `list` returns one session per
+- [x] With a scratch home holding a cache file and two transcripts, `list` returns one session per
       cached workspace with its title and age; an invalid id, a cut-off transcript, a malformed
       cache, a missing cache, 500 files and the limit clamp are covered by unit tests. No test
       starts a child process.
-- [ ] `PanelLaunch::Agent(Antigravity)` resolves the config command in the session's `PATH`; a
+- [x] `PanelLaunch::Agent(Antigravity)` resolves the config command in the session's `PATH`; a
       missing program gives the exact flash above and creates nothing; a resume with an invalid id
       is refused.
-- [ ] A daemon restart with `resume_agents` relaunches the saved `agy` terminal with the resume
+- [x] A daemon restart with `resume_agents` relaunches the saved `agy` terminal with the resume
       command in its original directory; this is covered by a test or by a recorded reason it could
       not run.
-- [ ] `cargo fmt -p deck-daemon`, `cargo clippy -p deck-daemon --all-targets -- -D warnings` and
+- [x] `cargo fmt -p deck-daemon`, `cargo clippy -p deck-daemon --all-targets -- -D warnings` and
       `just test-crate deck-daemon` pass.
 
 ## Tests
 
-Unit tests in `crates/deck-daemon/src/agents.rs`, `server/listing.rs`, `server/launch.rs` and
-`server/restore.rs`, using scratch homes and fixture transcripts. End-to-end scenarios with a fake
+Unit tests in `crates/deck-daemon/src/agents.rs` and `server/listing.rs`, plus integration tests
+in `crates/deck-daemon/tests/{agents,agent_sessions,launch,resume}.rs`, using scratch homes and
+fixture transcripts. End-to-end scenarios with a fake
 `agy` live in sub-spec 05. No live `agy` session or account is needed.
 
 ## Notes

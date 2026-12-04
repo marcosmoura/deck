@@ -9,7 +9,7 @@ embedded with `include_bytes!` (`deck-tui/src/graphics.rs`); nothing here is gen
 
 ## Licences and trademarks
 
-Every SVG but `opencode.svg` comes from [Hugeicons](https://hugeicons.com) free icons,
+Every SVG but `opencode.svg` and `antigravity.svg` comes from [Hugeicons](https://hugeicons.com) free icons,
 `@hugeicons/core-free-icons` 4.4.0 (npm), stroke-rounded style, MIT licence:
 
 ```text
@@ -40,6 +40,14 @@ SOFTWARE.
 [anomalyco/opencode][opencode] at `d84e1d7bb3711ffdd54494950c4af644155cb542` (MIT, the
 repository), as is; Hugeicons has no OpenCode logo. Its inner square has 28% opacity in the
 brand file and keeps it in the mask.
+
+`antigravity.svg` is Google's official full-colour mark,
+`https://antigravity.google/assets/image/brand/antigravity-icon__full-color.svg` (fetched
+4 Dec 2026), with its `viewBox` cropped to the mark's bounds (`22 28 136 125`) so it fills the
+mask; the gradient is reduced to its alpha channel and tinted with Antigravity's brand blue at
+runtime, as every mask is. Google and Antigravity are trademarks of Google LLC. The mark is used
+only to identify the program that runs in a panel; deck is not affiliated with, or endorsed by,
+Google.
 
 Claude and Claude Code are trademarks of Anthropic, PBC. OpenCode is a trademark of its owners
 (Anomaly). The Claude and OpenCode marks are used only to identify the program that runs in a panel; deck is not affiliated with, or
@@ -72,6 +80,7 @@ endorsed by, any of them.
 | `collapse_sidebar` | `ArrowLeftDouble`             |
 | `expand_sidebar`   | `ArrowRightDouble`            |
 | `opencode`         | none: the file above          |
+| `antigravity`      | none: Google's asset above    |
 
 Changes to the package's icons:
 
@@ -97,7 +106,7 @@ npm pack @hugeicons/core-free-icons@4.4.0 && tar xzf hugeicons-core-free-icons-4
 cd -
 python3 -I convert.py /tmp/hugeicons/package . 2
 
-for name in claude terminal editor git monitor remote build pager repl expanded collapsed spinner waiting idle quiet unseen new resume collapse_sidebar expand_sidebar opencode; do
+for name in claude terminal editor git monitor remote build pager repl expanded collapsed spinner waiting idle quiet unseen new resume collapse_sidebar expand_sidebar opencode antigravity; do
   rsvg-convert -w 64 -h 64 --keep-aspect-ratio "$name.svg" -o "/tmp/$name.png"
   python3 -I mask.py "/tmp/$name.png" "$name.mask"
 done
