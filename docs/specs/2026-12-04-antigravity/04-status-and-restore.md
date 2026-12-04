@@ -3,18 +3,16 @@ type: shippable
 status: draft
 ---
 
-# 04 — Status, listing and restore for `agy`
+# 04 — Status, listing and resume for `agy`
 
 ## Scope
 
-What the user can try after sub-specs 01–03: an `agy` panel shows the agent's state and activity,
-the New menu starts one, the restore dialog lists saved conversations, and a daemon restart reopens
-them. Owning crates: `deck-daemon` (detection, listing, resume), `deck-tui` (restore dialog, icon),
-`deck` (end-to-end tests).
+What the user can try: an `agy` panel shows the agent's state, the restore backend lists saved
+conversations, and a daemon restart reopens them. The screen for the restore dialog and the New menu
+lands in sub-spec 05. Owning crate: `deck-daemon`.
 
 Files to start from: `crates/deck-daemon/src/agents.rs`, `crates/deck-daemon/src/server/listing.rs`,
-`crates/deck-daemon/src/server/restore.rs`, `crates/deck-tui/src/restore.rs`,
-`crates/deck-tui/src/sidebar.rs`, `crates/deck/tests/`.
+`crates/deck-daemon/src/server/launch.rs`, `crates/deck-daemon/src/server/restore.rs`.
 
 ## Requirements
 
@@ -25,94 +23,55 @@ Files to start from: `crates/deck-daemon/src/agents.rs`, `crates/deck-daemon/src
    process state, and the 3-second clear after the process leaves). Attention and notifications use
    the same `AgentAlert` as today, with `kind: antigravity`.
 2. `Request::ListAgentSessions { kind: Antigravity, limit }` is answered from the session's
-   environment, never the daemon's. Read `$HOME/.gemini/antigravity-cli/cache/last_conversations.json`
-   (an object of absolute workspace path → conversation id); for each id, read the head (at most
-   256 KiB) of
+   environment, never the daemon's. Read at most 1 MiB of
+   `$HOME/.gemini/antigravity-cli/cache/last_conversations.json` (an object of absolute workspace
+   path → conversation id); for each id, read the head (at most 256 KiB) of
    `$HOME/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl` and parse it
    with `parse_antigravity` (sub-spec 02), using the file's mtime and the cache's workspace path.
-   Skip invalid ids, bad JSON lines and unreadable files; stop at `limit` sessions or 500 files,
-   newest mtime first. No child process is started and no repository file outside `~/.gemini` is
-   read or executed. A missing home, missing cache or missing config directory is an empty list
-   without an error; an error that cannot be ignored is the `error` text of
-   `Response::AgentSessions`, never `Response::Error`. Answers stay out of order and out of
+   Skip invalid ids, bad JSON lines, a malformed cache and unreadable files; stop at `limit`
+   sessions or 500 files, newest mtime first. No child process is started and no repository file
+   outside `~/.gemini` is read or executed. A missing home, missing cache or missing config
+   directory is an empty list without an error; an error that cannot be ignored is the `error` text
+   of `Response::AgentSessions`, never `Response::Error`. Answers stay out of order and out of
    `state.json` and `daemon.log` (no titles, directories or prompts in the log).
 3. `NewPanelWith { launch: PanelLaunch::Agent(AgentKind::Antigravity) }` resolves
    `[agents.antigravity] command` in the session's `PATH` and starts `agy` as an explicit-program
    terminal. A missing program flashes `"agy" not found in PATH (set [agents.antigravity] command)`
-   and creates nothing. `PanelLaunch::Resume` uses `agy --conversation {session_id}` (or `agy -c`
-   when the id is invalid), with the session id checks and the directory rules of DECK-06/11.
-   Resume after a daemon restart works through the existing saved-agent path; no new persisted
-   field.
-4. The restore dialog shows a third column, `Antigravity`, beside `Claude Code` and `OpenCode`,
-   with its own count, selection and scroll offset. Opening sends three requests at once; a late
-   answer is routed by kind and dropped when the dialog is closed, as today. The column heading
-   starts with `✦`, the agent's icon. Under 60 window columns the dialog cycles the three headings
-   one at a time with `Tab`. Resuming a row uses `project_for` with the cached workspace path and
-   the same `launch_result` bookkeeping.
-5. The sidebar draws `✦` for an Antigravity agent in the program and status slots, in the New menu,
-   the restore headings and the grid border title. The icon takes the row's colour; no brand colour
-   and no image asset. A panel running `agy` with no agent state yet is named `agy` by the existing
-   program-title rule.
-6. The feature docs describe the new agent, its hook events and status table, the activity lines,
-   the listing source and limit, and the limits in the overview's Non-goals. The compatibility doc's
-   manual checklist gains `agy` (start, a multi-line prompt with Shift+Enter, scroll, a permission
-   dialog); privacy says what the listing reads.
-
-## Screen
-
-Restore dialog, 100 columns, three columns of two-line rows (the third with one session):
-
-```text
-  ✻  Claude Code (12)      ◇  OpenCode (3)          ✦  Antigravity (1)
-  Fix login bug             Update the docs         Import antigravity
-  ~/Projects/deck · 2h ago  ~/Projects/deck · 1d ago  ~/Projects/deck · 4h ago
-  ...                       ...
-  ⏎ resume  ←→ column  ↑↓ row  type to filter  esc close
-```
-
-Under 60 columns (drawn from the same state):
-
-```text
-  ‹ ✦  Antigravity (1) ›
-  Import antigravity
-  ~/Projects/deck · 4h ago
-  ⏎ resume  tab column  esc close
-```
-
-Sidebar row, with the agent working (icon slot, name, unseen slot, status slot):
-
-```text
-  ✦  Import antigravity     ⠹  │
-```
+   and creates nothing. `PanelLaunch::Resume` uses `agy --conversation {session_id}`; as today an
+   invalid id is refused with `InvalidSessionId`, and `agy -c` from `resume_latest` is used only on
+   the restart path when no valid id was saved. The directory and program-lookup rules of DECK-06/11
+   apply unchanged.
+4. After `deck kill-server`, a saved `agy` terminal is relaunched by `resume_plan` with the resume
+   command in its original directory. No new persisted field: the saved agent kind and session id
+   are enough, and `resume_agents = false` still restores a plain terminal.
+5. `docs/features/agents.md` describes the new agent in detection, hook status, activity, start,
+   listing and resume, with the limits of the overview and the warning to uninstall deck's hooks
+   before removing deck. `docs/features/privacy.md` says what the listing reads.
+   `docs/architecture.md` names the Antigravity listing source.
 
 ## Acceptance criteria
 
 - [ ] A fake `agy` in `PATH` is detected as `antigravity`; a hook payload sets `working`, an
       `ask_question` `PreToolUse` sets `waiting`, a `Stop` with `fullyIdle: true` sets `idle`, and
-      the activity line matches the event. Verify with screen captures from `crates/deck/tests/`.
-- [ ] An end-to-end scenario opens the New menu, starts the fake agent and shows its sidebar row
-      and icon; a missing program flashes the exact text above.
-- [ ] With a scratch home holding a cache file and two transcripts, the restore dialog shows one
-      `Antigravity` row per cached workspace with its title and age, `Tab` cycles the columns in a
-      narrow window, and resuming runs the configured command with the conversation id.
-- [ ] The three-column dialog, the icon in every slot named above and the 60-column fallback have
-      unit tests in `deck-tui`, including a tiny window and a resize while the dialog is open.
-- [ ] Listing tests cover a missing cache, an invalid id, a cut-off transcript, 500 files, the
-      limit clamp and that no child process is started.
+      the activity line matches the event. Daemon unit tests cover each transition.
+- [ ] With a scratch home holding a cache file and two transcripts, `list` returns one session per
+      cached workspace with its title and age; an invalid id, a cut-off transcript, a malformed
+      cache, a missing cache, 500 files and the limit clamp are covered by unit tests. No test
+      starts a child process.
+- [ ] `PanelLaunch::Agent(Antigravity)` resolves the config command in the session's `PATH`; a
+      missing program gives the exact flash above and creates nothing; a resume with an invalid id
+      is refused.
 - [ ] A daemon restart with `resume_agents` relaunches the saved `agy` terminal with the resume
       command in its original directory; this is covered by a test or by a recorded reason it could
       not run.
-- [ ] `cargo clippy -p <deck-daemon|deck-tui|deck> --all-targets -- -D warnings` and
-      `just test-crate <deck-daemon|deck-tui|deck>` pass; `just check` passes at the end of the
-      sub-spec.
+- [ ] `cargo fmt -p deck-daemon`, `cargo clippy -p deck-daemon --all-targets -- -D warnings` and
+      `just test-crate deck-daemon` pass.
 
 ## Tests
 
-Unit tests in `crates/deck-daemon/src/agents.rs` and `server/listing.rs`, and in
-`crates/deck-tui/src/restore_tests.rs`, `agent_tests.rs` and `icons_tests.rs`. End-to-end scenarios
-in `crates/deck/tests/` use a fake `agy` script and a scratch `HOME`; captures of the sidebar, the
-New menu and the restore dialog go into the worker's report. No live `agy` session or account is
-needed.
+Unit tests in `crates/deck-daemon/src/agents.rs`, `server/listing.rs`, `server/launch.rs` and
+`server/restore.rs`, using scratch homes and fixture transcripts. End-to-end scenarios with a fake
+`agy` live in sub-spec 05. No live `agy` session or account is needed.
 
 ## Notes
 

@@ -24,7 +24,10 @@ a resume template, a restore column, and `deck hooks install antigravity` and
   hook events, attention, `PanelLaunch::Agent` and resume templates.
 - [DECK-11 restore agent sessions](../2026-11-22-agent-restore/00-overview.md): the session listing
   request and the restore dialog.
-- [DECK-31 agent skill](../2026-11-23-agent-logos/00-overview.md): `deck skills install`.
+- DECK-31 agent skill (a simple task, no spec): `deck skills install`, described in
+  `docs/features/control-api.md`.
+- [DECK-12 agent logos](../2026-11-23-agent-logos/00-overview.md): the icon tiers and image masks
+  the Antigravity text icon has to fit.
 - [DECK-50 agent activity](../2026-11-26-agent-activity/00-overview.md): the one-line activity the
   daemon keeps and the client shows under a sidebar row.
 
@@ -32,7 +35,9 @@ a resume template, a restore column, and `deck hooks install antigravity` and
 
 - The Antigravity desktop app and IDE, ACP, and their conversation imports; only the `agy` CLI.
 - Workspace hooks in `.agents/hooks.json` and plugin hooks: deck edits only the global hooks file.
-- A new logo image asset. The agent gets a text icon; the image tier draws its Nerd glyph.
+- A new logo image asset. The agent gets a text icon in every tier, with no image mask.
+- Making a stale hook harmless: remove deck's hooks before removing or moving the binary, because
+  a `PreToolUse` handler that cannot run blocks Antigravity's tools.
 - A `waiting` state for Antigravity's own permission prompt: Antigravity has no permission hook
   event, so only its `ask_question` tool can be recognised as needing the user.
 - Bringing Codex back, changing how Claude Code or OpenCode behave, or a new CLI command beyond
@@ -77,19 +82,21 @@ a resume template, a restore column, and `deck hooks install antigravity` and
    cache holds one conversation per workspace, so that is what the restore column shows. Resume
    uses `agy --conversation {session_id}` and `agy -c`.
 8. **Icon (lead).** `IconKind::Antigravity` uses `✦` (U+2726) in both text tiers and takes the
-   row's colour, like OpenCode; there is no image asset, so the image tier draws the Nerd glyph as
-   it already does for an icon without a sent image. No new dependency or tool.
+   row's colour, like OpenCode. It has no image mask and `has_image` is false for it, so it is a text
+   icon in every tier; an image placeholder with no mask would be blank. `Icon::ALL` and
+   `IconKind::ALL` grow by one. No new dependency, asset or tool.
 9. **Wire (lead).** `AgentKind` gains a variant, so `PROTOCOL_VERSION` goes from 31 to 32 and the
    list in `docs/architecture.md` gains the new entry. No new message type or persisted field.
 
 ## Sub-specs
 
-| Sub-spec                       | Type       | Crate             | Summary                                                               | Depends | Status |
-| ------------------------------ | ---------- | ----------------- | --------------------------------------------------------------------- | ------- | ------ |
-| [01](01-agent-model.md)        | foundation | core              | Agent kind, config defaults, icon, protocol bump                      | —       | draft  |
-| [02](02-hook-events.md)        | foundation | core              | Event mapping, activity lines and the conversation listing parser     | 01      | draft  |
-| [03](03-cli.md)                | shippable  | deck              | Hooks, skills, `agent-event` and shell completion for `antigravity`   | 02      | draft  |
-| [04](04-status-and-restore.md) | shippable  | daemon, tui, deck | Detection, status, listing, restore column, icon and end-to-end tests | 02, 03  | draft  |
+| Sub-spec                       | Type       | Crate     | Summary                                                             | Depends | Status |
+| ------------------------------ | ---------- | --------- | ------------------------------------------------------------------- | ------- | ------ |
+| [01](01-agent-model.md)        | foundation | core      | Agent kind, config defaults, icon, protocol bump                    | —       | draft  |
+| [02](02-hook-events.md)        | foundation | core      | Event mapping, activity lines and the conversation listing parser   | 01      | draft  |
+| [03](03-cli.md)                | shippable  | deck      | Hooks, skills, `agent-event` and shell completion for `antigravity` | 02      | draft  |
+| [04](04-status-and-restore.md) | shippable  | daemon    | Detection, hook status, conversation listing and resume             | 02, 03  | draft  |
+| [05](05-tui-and-e2e.md)        | shippable  | tui, deck | Third restore column, New menu item, icon drawing, end-to-end tests | 04      | draft  |
 
 ## Affected docs
 
@@ -101,10 +108,12 @@ a resume template, a restore column, and `deck hooks install antigravity` and
 - `docs/features/privacy.md`, `docs/features/sidebar.md`, `docs/features/compatibility.md`:
   the transcript read, the icon and the manual checklist.
 - `docs/architecture.md`: `AgentKind`, the protocol version, the listing source.
+- `README.md`: `antigravity` in the agents the hooks and skills commands accept.
 - `docs/backlog.md`: DECK-55's status, and the spec link once it is approved.
 
-## Review
+## Notes
 
-Reviewed by the lead on 4 Dec 2026 against the code, docs and roadmap. The `spec-reviewer` agent
-could not run: its provider reported a monthly spend limit. Its findings are therefore missing;
-the agent can be re-run later before the spec is approved.
+Reviewed by spec-reviewer on 4 Dec 2026 (GLM 5.4, two passes). The first pass found three major
+issues, all fixed: sub-spec 01 leaves every crate compiling, the text icon has no image mask, and a
+conversation without a usable prompt is skipped like the other two parsers. The second pass added
+a by-hand check against a real `agy` session and eight small corrections.

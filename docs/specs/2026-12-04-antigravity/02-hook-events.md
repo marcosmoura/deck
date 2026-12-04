@@ -22,11 +22,12 @@ Files to start from: `crates/deck-core/src/agents.rs`, `crates/deck-core/src/age
    empty list do not change.
 2. A new `map_antigravity_event(event: &str, payload: &Value) -> Option<HookUpdate>` in `agents.rs`
    reads only these camelCase fields: `conversationId`, `lastUserInput`, `toolCall` (`name`,
-   `args`), `fullyIdle` and `invocationNum`. It maps them as in Decision 5 of the overview:
+   `args`) and `fullyIdle`. It maps them as in Decision 5 of the overview:
    `SessionStart` → `idle`, `PreInvocation`/`PostInvocation`/`PreToolUse`/`PostToolUse` → `working`
    except `PreToolUse` of `ask_question` → `waiting`, `Stop` with `fullyIdle: false` → `working`,
-   `Stop` with `fullyIdle: true` → `idle`. Unknown events and a missing or non-object payload give
-   `None`. Every mapped update carries `conversationId` as its session id. `lastUserInput` is sent
+   `Stop` with `fullyIdle: true` → `idle`. A missing or non-boolean `fullyIdle` counts as false, so
+   an unusual payload never reports the agent as finished early. Unknown events and a missing or
+   non-object payload give `None`. Every mapped update carries `conversationId` as its session id. `lastUserInput` is sent
    as the prompt only on `SessionStart` and `PreInvocation` (the first line, at most 200 characters,
    clipped by the CLI in sub-spec 03), so an ordinary tool event does not carry the user's text.
 3. A new `describe_antigravity_hook(event: &str, payload: &Value) -> Activity` in
@@ -58,22 +59,23 @@ Files to start from: `crates/deck-core/src/agents.rs`, `crates/deck-core/src/age
    string `content`. The title is the first non-blank line of the first `USER_INPUT` record, run
    through the existing one-line title rule (control characters to spaces, whitespace collapsed,
    80 cells with `…`). `id` must be a UUID-shaped, `valid_session_id` string; `cwd` must be
-   absolute; `updated` is `mtime`. A transcript without a user record still yields a session with
-   an empty title, like a Claude Code transcript with no usable prompt. A malformed line is skipped,
-   not fatal. The function is pure and takes no environment.
-5. The existing `describe_hook` and `map_hook_event` keep their Claude behaviour; a test asserts
-   that an Antigravity event passed to them is not mistaken for Claude's.
+   absolute; `updated` is `mtime`. With no usable user prompt it returns `None`, as `parse_claude`
+   and the OpenCode parser do; an empty row is never shown. A malformed line is skipped, not fatal.
+   The function is pure and takes no environment.
+5. The existing `describe_hook` and `map_hook_event` keep their Claude behaviour and gain an
+   explicit `Antigravity` arm returning `Activity::Keep` and `None` respectively; their wildcard
+   arms would otherwise read an Antigravity `PreToolUse` as Claude's. A test asserts that.
 
 ## Acceptance criteria
 
 - [ ] The installed event list is exactly the six Antigravity events; the table in requirement 3
       has a unit test covering every row and the bracketed fallbacks.
 - [ ] Every status row of requirement 2 has a unit test, including `Stop` with both `fullyIdle`
-      values and `ask_question` waiting.
+      values, a missing or non-boolean `fullyIdle`, and `ask_question` waiting.
 - [ ] A payload with a 10,000-character command, question or prompt produces one line within the
       400-character activity cap and a prompt that the CLI can clip to 200.
 - [ ] `parse_antigravity` is tested with a real shaped fixture: a `USER_INPUT` line, a tool line
-      with nested JSON, a cut-off line, an empty file, a bad id and a relative cwd.
+      with nested JSON, a cut-off line, an empty file (returns `None`), a bad id and a relative cwd.
 - [ ] `cargo fmt -p deck-core`, `cargo clippy -p deck-core --all-targets -- -D warnings` and
       `just test-crate deck-core` pass.
 
@@ -88,4 +90,7 @@ Unit tests in `crates/deck-core/src/agents.rs`, `crates/deck-core/src/agents/des
 The transcript fields were checked on 4 Dec 2026 on `agy` 1.5.23: records carry `type`, `content`,
 `created_at`, `step_index`, `source` and `status`; a user record's `type` is `USER_INPUT` and its
 `content` is a string. The cache file maps an absolute workspace path to the latest conversation
-id. Neither shape is a published schema, so a parse that finds nothing skips that conversation.
+id, and those ids and the `brain/<id>` directory names are UUID-shaped. Neither shape is a
+published schema, so a parse that finds nothing skips that conversation; the UUID check also keeps
+an arbitrary directory name out of the restore column even though `valid_session_id` alone would
+allow it.

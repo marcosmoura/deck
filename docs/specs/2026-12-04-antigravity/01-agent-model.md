@@ -7,12 +7,15 @@ status: draft
 
 ## Scope
 
-Lays down the third agent in `deck-core` so the CLI and the daemon can use it: the `AgentKind`
-variant, the `[agents.antigravity]` defaults, the icon and the protocol version. Nothing on screen
-changes yet. Owning crate: `deck-core`.
+Lays down the third agent in `deck-core` and the smallest arms elsewhere so the workspace still
+builds: the `AgentKind` variant, the `[agents.antigravity]` defaults, the text icon and the protocol
+version. Nothing the user can try lands yet. Owning crates: `deck-core`, with one compile-fixing arm
+each in `deck-daemon`, `deck-tui` and `deck`.
 
 Files to start from: `crates/deck-core/src/agents.rs`, `crates/deck-core/src/config.rs`,
-`crates/deck-core/src/icons.rs`, `crates/deck-core/src/protocol.rs`.
+`crates/deck-core/src/config/default.toml`, `crates/deck-core/src/icons.rs`,
+`crates/deck-core/src/protocol.rs`, `crates/deck-daemon/src/server/listing.rs`,
+`crates/deck-tui/src/graphics.rs`, `crates/deck-tui/src/restore.rs`.
 
 ## Requirements
 
@@ -25,14 +28,33 @@ Files to start from: `crates/deck-core/src/agents.rs`, `crates/deck-core/src/con
    `resume_latest = "agy -c"` (the CLI flags checked with `agy --help` and the resume docs on
    4 Dec 2026). Both names in `process` cover a launch by the short name and by the binary's own
    name. A user's `[agents.antigravity]` section overrides each field separately, as for the other
-   agents; an `[agents.codex]` section is still ignored without a warning.
-3. `match_argv` recognises both process names in a plain argv and through the existing interpreter
-   and extension rules. Detection of a script named `agy.js` keeps the interpreter's program name
-   as today; no special case.
-4. `IconKind::Antigravity` is added. `icons::unicode` and `icons::nerd` both return `✦` (U+2726,
-   one display cell), and `icon_for(Some(AgentKind::Antigravity), _)` returns it. No image asset is
-   added; the client's existing fallback draws the Nerd glyph in the image tier.
-5. `PROTOCOL_VERSION` becomes 32. `docs/architecture.md` gains the entry at the head of the list:
+   agents; an `[agents.codex]` section is still ignored without a warning. The same four values go
+   into `crates/deck-core/src/config/default.toml` as an `[agents.antigravity]` section, so
+   `default_toml_matches_defaults` keeps passing. The exhaustive matches in `AgentsConfig::get`
+   and `get_mut` gain the new field.
+3. `match_argv` recognises both process names in a plain argv. A script whose first argument is an
+   interpreter is normally named by the script's stem (`program_name` returns
+   `without_extension(basename(argv[1]))`), so `node agy.js` is found through that stem; no special
+   case.
+4. `IconKind::Antigravity` is added to `IconKind::ALL`, and `Icon` gains the matching kind in
+   `Icon::ALL`. `icons::unicode` and `icons::nerd` both return `✦` (U+2726, one display cell), and
+   `icon_for(Some(AgentKind::Antigravity), _)` returns it. It is a **text icon in every tier**:
+   `deck-tui::graphics::mask(Icon::Kind(IconKind::Antigravity))` returns `None` and
+   `has_image` returns false for it. An image placeholder with no mask would be blank; no new
+   asset is added.
+5. Two more exhaustive matches in `deck-core` get an arm: `hook_events(AgentKind::Antigravity)`
+   returns `&[]` for now (sub-spec 02 replaces it with the six events), and `naming::PRODUCT_NAMES`
+   gains `agy` and `antigravity` with a test, so a bare `agy` terminal title does not become the
+   panel name and the first prompt is used instead.
+6. Exhaustive matches outside `deck-core` get their smallest arm so every crate compiles once the
+   variant exists, even before sub-specs 03–05 land:
+   - `crates/deck-daemon/src/server/listing.rs::list`: `AgentKind::Antigravity` returns an empty
+     list without an error for now.
+   - `crates/deck-tui/src/restore.rs::label`: `"Antigravity"`; `agent_icon_kind`:
+     `IconKind::Antigravity`.
+   - The `mask` and `has_image` arms of requirement 4 cover `crates/deck-tui/src/graphics.rs`.
+     Sub-specs 04 and 05 replace these placeholders with the real behaviour.
+7. `PROTOCOL_VERSION` becomes 32. `docs/architecture.md` gains the entry at the head of the list:
    32 since `AgentKind::Antigravity` (the number is the next free one at merge). No message type,
    field or persisted state changes.
 
@@ -41,21 +63,29 @@ Files to start from: `crates/deck-core/src/agents.rs`, `crates/deck-core/src/con
 - [ ] `AgentKind::ALL` has exactly the three agents; `parse("antigravity")` and
       `AgentKind::Antigravity.name()` round-trip.
 - [ ] A config built from defaults gives the four Antigravity values above, and a partial user
-      section overrides only its own fields.
+      section overrides only its own fields; the default TOML matches the defaults. `get` and
+      `get_mut` return the Antigravity section.
+- [ ] `hook_events(Antigravity)` is `&[]` and `naming` treats `agy` and `antigravity` as product
+      names in its panel-name test.
 - [ ] `match_argv` finds `antigravity` for `["agy"]`, `["/opt/homebrew/bin/agy", "-c"]` and
       `["antigravity"]`, and does not find it for an unrelated program.
-- [ ] `icon_for` and both glyph functions cover the new kind; the one-cell width test still passes.
+- [ ] `icon_for` and both glyph functions cover the new kind; the one-cell width test passes;
+      `graphics::mask` returns `None` and `has_image` is false for the new icon.
 - [ ] A protocol round-trip test includes an `AgentKind::Antigravity` value.
-- [ ] `cargo fmt -p deck-core`, `cargo clippy -p deck-core --all-targets -- -D warnings` and
-      `just test-crate deck-core` pass.
+- [ ] `cargo fmt -p <deck-core|deck-daemon|deck-tui|deck>`,
+      `cargo clippy -p <deck-core|deck-daemon|deck-tui|deck> --all-targets -- -D warnings` and
+      `just test-crate <deck-core|deck-daemon|deck-tui|deck>` pass with the new arm in place.
 
 ## Tests
 
 Unit tests in `crates/deck-core/src/agents.rs` (detection, names, `AgentKind::ALL`), `config.rs`
-(defaults and a partial section), `icons.rs` (icon, width) and `protocol.rs` (round-trip). No
+(defaults, default TOML, a partial section), `icons.rs` (icon, width) and `protocol.rs`
+(round-trip), plus the existing `graphics` and TUI tests that assert which icons have masks. No
 end-to-end scenario: this sub-spec is not shippable.
 
 ## Notes
 
-The existing `map_hook_event` stays Claude-only; sub-spec 02 adds a separate Antigravity function
-rather than widening its signature.
+Sub-specs 02 and 03 add the real Antigravity event mapping and CLI; between them, the placeholder
+arms above keep every crate compiling. `map_hook_event` and `describe_hook` have wildcard arms that
+would treat an Antigravity event as Claude's; sub-spec 02 gives both an explicit arm rather than
+changing their signatures here.
