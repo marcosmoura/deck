@@ -21,7 +21,7 @@ Open tasks the user has not placed in the queue:
 - DECK-35 Setting for program clipboard writes
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
-- DECK-55 Google Antigravity CLI as an agent
+- DECK-55 Google Antigravity CLI as an agent (draft spec)
 
 ## Tasks
 
@@ -71,7 +71,7 @@ Open tasks the user has not placed in the queue:
 | DECK-52 | Notification clicks that reach the terminal      | done       | —                                                             | —                                                                            |
 | DECK-53 | Drop Codex, fix the restore listings             | done       | —                                                             | —                                                                            |
 | DECK-54 | Agents working while background work runs        | done       | —                                                             | —                                                                            |
-| DECK-55 | Google Antigravity CLI as an agent               | needs spec | —                                                             | —                                                                            |
+| DECK-55 | Google Antigravity CLI as an agent               | draft spec | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
 
 ### Withdrawn
 
