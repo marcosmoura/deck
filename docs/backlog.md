@@ -73,7 +73,7 @@ Open tasks the user has not placed in the queue:
 | DECK-53 | Drop Codex, fix the restore listings             | done       | —                                                             | —                                                                            |
 | DECK-54 | Agents working while background work runs        | done       | —                                                             | —                                                                            |
 | DECK-55 | Google Antigravity CLI as an agent               | done       | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
-| DECK-56 | Clickable links                                  | draft spec | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
+| DECK-56 | Clickable links                                  | ready      | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 
 ### Withdrawn
 
