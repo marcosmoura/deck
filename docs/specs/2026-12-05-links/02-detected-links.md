@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 02 — Plain URLs and paths become links
@@ -46,7 +46,9 @@ Files to start from: a new `crates/deck-core/src/links.rs`; `crates/deck-tui/src
 5. **Checks off the draw.** The `metadata` calls run on one client thread, never in the draw: a
    path on a hung network mount must not freeze the client. The draw only reads the cache; a
    candidate with no answer yet is unlinked and queued. Answers (exists or not) are cached by
-   absolute path for 5 seconds, at most 4096 entries (the oldest dropped first). The queue holds
+   absolute path and rechecked after 5 seconds; until the new answer arrives the path keeps its
+   last one, so a link never blinks off. At most 4096 entries; the entry least recently used is
+   dropped first. The queue holds
    at most 256 paths; candidates past that are dropped and queued again by a later draw. When a
    batch of answers arrives, the client's event loop is woken (through a channel it already
    selects on, or a new one) and redraws. No directory walking, no globbing.
@@ -63,7 +65,7 @@ Files to start from: a new `crates/deck-core/src/links.rs`; `crates/deck-tui/src
    deck next asks the system (every few seconds). `docs/architecture.md` says
    detection is in `deck-core::links` and the checks in the client. `docs/features/privacy.md`
    says the client checks whether printed paths exist on this machine and keeps the answers in
-   memory for 5 seconds, never on disk.
+   memory, never on disk, rechecking each after 5 seconds.
 
 ## Screen
 
@@ -71,19 +73,19 @@ Unchanged, as in 01.
 
 ## Acceptance criteria
 
-- [ ] A URL longer than the panel's width is written as one link (same URI and id) on every row it
+- [x] A URL longer than the panel's width is written as one link (same URI and id) on every row it
       covers.
-- [ ] `README.md`, `src/main.rs:42`, `./x`, `../x`, `/abs/x` and `~/x` are linked when they exist
+- [x] `README.md`, `src/main.rs:42`, `./x`, `../x`, `/abs/x` and `~/x` are linked when they exist
       and not when they do not; the `:42` is inside the link and not in the URI.
-- [ ] Trailing punctuation stays out of a URL, and `https://en.wikipedia.org/wiki/Rust_(language)`
+- [x] Trailing punctuation stays out of a URL, and `https://en.wikipedia.org/wiki/Rust_(language)`
       keeps its closing parenthesis.
-- [ ] Text inside a program's OSC 8 link gets no detected link.
-- [ ] `3.14`, `and/or` (no such path), `1.2.3` and a word with no extension are not linked.
-- [ ] File checks never run in the draw: a checker that never answers leaves the paths unlinked
+- [x] Text inside a program's OSC 8 link gets no detected link.
+- [x] `3.14`, `and/or` (no such path), `1.2.3` and a word with no extension are not linked.
+- [x] File checks never run in the draw: a checker that never answers leaves the paths unlinked
       and the client drawing; more than 256 waiting paths are not all queued.
-- [ ] `cargo clippy -p <crate> --all-targets -- -D warnings` and `just test-crate <crate>` pass for
+- [x] `cargo clippy -p <crate> --all-targets -- -D warnings` and `just test-crate <crate>` pass for
       `deck-core`, `deck-tui` and `deck`; `just check` passes.
-- [ ] The docs in requirement 8 are updated.
+- [x] The docs in requirement 8 are updated.
 
 ## Tests
 
@@ -103,3 +105,8 @@ Unchanged, as in 01.
   (no `cd` first) and printed by name is linked to its `file://` path, and a missing name is not.
 
 ## Notes
+
+- From the review on 5 Dec 2026: the URL scan is bounded (no quadratic cost on crafted output), a
+  wrapped row's trailing blanks are kept when rows are joined, widths are measured per grapheme,
+  answers are kept while rechecked, and (lead) a trailing `:` is dropped so compiler and `grep -n`
+  output link (decision 8).

@@ -217,6 +217,7 @@ fn read_glyph(at: &GridRef<'_>, styled: bool) -> Result<Glyph, Error> {
             style: Style::default(),
             spacer: matches!(wide, Ok(CellWide::SpacerTail | CellWide::SpacerHead)),
             wide: matches!(wide, Ok(CellWide::Wide)),
+            link: None,
         });
     }
     let style = if raw.has_styling().unwrap_or(false) {

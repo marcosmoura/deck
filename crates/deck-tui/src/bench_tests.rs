@@ -91,6 +91,7 @@ fn styled_lines(runs: usize, seed: usize) -> Vec<(u16, Line)> {
                             flags: if r % 3 == 0 { Style::BOLD } else { 0 },
                             ..Style::default()
                         },
+                        link: None,
                     }
                 })
                 .filter(|run| !run.text.is_empty())

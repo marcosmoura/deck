@@ -21,6 +21,7 @@ mod convert;
 mod copy;
 #[cfg(test)]
 mod copy_tests;
+mod detect;
 mod diacritics;
 #[cfg(test)]
 mod dialog_tests;
@@ -36,6 +37,7 @@ mod icons_tests;
 mod input;
 #[cfg(test)]
 mod kitty_tests;
+mod links;
 mod menu;
 #[cfg(test)]
 mod menu_tests;
@@ -358,6 +360,9 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
 
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<ct::Event>();
     let (colors_tx, mut colors_rx) = mpsc::unbounded_channel::<colors::Answers>();
+    // Whether printed paths exist is asked on a thread of its own, never in a draw.
+    let (files_tx, mut files_rx) = mpsc::unbounded_channel::<detect::Answers>();
+    app.start_file_checks(Box::new(detect::exists), files_tx);
     let stop = Arc::new(AtomicBool::new(false));
     // The thread says it is done by dropping `done_tx`; the exit never waits for it for long.
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -388,7 +393,8 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
     // A frame goes out in a few large writes, not one per 1 KiB line of the line-buffered
     // stdout; every draw ends with a flush.
     let screen = io::BufWriter::with_capacity(64 * 1024, io::stdout());
-    let mut terminal = match Terminal::new(backend::DeckBackend::new(screen)) {
+    let backend = backend::DeckBackend::new(screen).with_links(std::rc::Rc::clone(&app.links));
+    let mut terminal = match Terminal::new(backend) {
         Ok(t) => t,
         Err(e) => return Exit::Error(format!("cannot start the screen: {e}")),
     };
@@ -489,6 +495,10 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
             },
             Some(answers) = colors_rx.recv() => {
                 app.on_late_colors(&answers);
+                Vec::new()
+            },
+            Some(answers) = files_rx.recv() => {
+                app.on_file_answers(answers, Instant::now());
                 Vec::new()
             },
             found = recv_font(&mut font_rx), if font_rx.is_some() => {

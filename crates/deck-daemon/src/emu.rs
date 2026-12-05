@@ -15,8 +15,9 @@ use ghostty_vt::render::{
 use ghostty_vt::screen::{Cell, CellContentTag, CellWide, Screen};
 use ghostty_vt::style::{Palette, RgbColor, Style as GStyle, StyleColor, Underline};
 use ghostty_vt::terminal::{
-    ClipboardLocation, ConformanceLevel, CursorStyle, DeviceAttributes, DeviceType, Mode,
-    PrimaryDeviceAttributes, ScrollViewport, SecondaryDeviceAttributes, TertiaryDeviceAttributes,
+    ClipboardLocation, ConformanceLevel, CursorStyle, DeviceAttributes, DeviceType, Mode, Point,
+    PointCoordinate, PrimaryDeviceAttributes, ScrollViewport, SecondaryDeviceAttributes,
+    TertiaryDeviceAttributes,
 };
 use ghostty_vt::{Error, Event, Terminal, TerminalOptions};
 
@@ -111,6 +112,8 @@ struct Glyph {
     spacer: bool,
     /// The first half of a wide character.
     wide: bool,
+    /// The URI of the program's link on the cell (OSC 8), checked by `checked_uri`.
+    link: Option<String>,
 }
 
 impl Glyph {
@@ -429,7 +432,14 @@ impl Emu {
             let snapshot = self.render.update(&self.term)?;
             let full = !damage || scrolled || snapshot.dirty()? == Dirty::Full;
             let cursor = snapshot.cursor()?;
-            let lines = read_rows(&snapshot, &mut self.rows, &mut self.cells, full, cols)?;
+            let lines = read_rows(
+                &self.term,
+                &snapshot,
+                &mut self.rows,
+                &mut self.cells,
+                full,
+                cols,
+            )?;
             if damage {
                 snapshot.clean()?;
             }
@@ -565,8 +575,10 @@ fn is_unanswered(bytes: &[u8], cell_known: bool, named: bool) -> bool {
     (cell_size && !cell_known) || (xtversion && !named)
 }
 
-/// The rows of a snapshot as lines: every row, or the dirty ones.
+/// The rows of a snapshot as lines: every row, or the dirty ones. `term` is the terminal the
+/// snapshot was taken of; the links of the cells are read from it.
 fn read_rows(
+    term: &Terminal,
     snapshot: &Snapshot<'_>,
     rows: &mut RowIterator,
     cells: &mut CellIterator,
@@ -591,6 +603,11 @@ fn read_rows(
             }
         };
         let mut glyphs = Vec::with_capacity(usize::from(cols));
+        let raw_row = iteration.raw_row();
+        // May be a false positive; a row without links reads no URI.
+        let row_links = raw_row
+            .as_ref()
+            .is_ok_and(|r| r.has_hyperlink().unwrap_or(false));
         let mut row_cells = cells.update(&iteration)?;
         while let Some(cell) = row_cells.next() {
             let raw = cell.raw_cell()?;
@@ -603,12 +620,14 @@ fn read_rows(
             } else {
                 None
             };
-            glyphs.push(glyph(raw, style, text));
+            let mut g = glyph(raw, style, text);
+            if row_links && raw.has_hyperlink().unwrap_or(false) {
+                let col = u16::try_from(glyphs.len()).unwrap_or(u16::MAX);
+                g.link = link_at(term, col, row);
+            }
+            glyphs.push(g);
         }
-        let wrapped = iteration
-            .raw_row()
-            .and_then(|r| r.is_wrapped())
-            .unwrap_or(false);
+        let wrapped = raw_row.and_then(|r| r.is_wrapped()).unwrap_or(false);
         lines.push(line(row, &glyphs, wrapped));
     }
     Ok(lines)
@@ -620,27 +639,87 @@ fn glyph(raw: Cell, style: Option<GStyle>, text: String) -> Glyph {
         style: style_of(raw, style),
         spacer: matches!(raw.wide(), Ok(CellWide::SpacerTail | CellWide::SpacerHead)),
         wide: matches!(raw.wide(), Ok(CellWide::Wide)),
+        link: None,
     }
 }
 
-/// A row as runs: a run per style, placed at the column of its first cell, without the
-/// spacers of wide characters and the trailing blanks.
+/// The longest URI of a program's link the daemon passes on.
+const LINK_MAX: usize = 2048;
+
+#[cfg(test)]
+thread_local! {
+    /// How many cells `link_at` read on this thread.
+    static URI_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The URI of the link on the cell at column `x` of viewport row `y`, when it passes
+/// `checked_uri`. A read error leaves the cell without a link.
+fn link_at(term: &Terminal, x: u16, y: u16) -> Option<String> {
+    #[cfg(test)]
+    URI_READS.with(|n| n.set(n.get() + 1));
+    let at = term
+        .grid_ref(Point::Viewport(PointCoordinate { x, y: u32::from(y) }))
+        .ok()?;
+    let mut buf = [0u8; 256];
+    let bytes = match at.hyperlink_uri(&mut buf) {
+        Ok(len) => buf.get(..len)?.to_vec(),
+        // Past the cap the URI is dropped anyway: no larger read.
+        Err(Error::OutOfSpace { required }) if required <= LINK_MAX => {
+            let mut big = vec![0u8; required];
+            let len = at.hyperlink_uri(&mut big).ok()?;
+            big.truncate(len);
+            big
+        }
+        Err(_) => return None,
+    };
+    checked_uri(bytes)
+}
+
+/// A URI kept only when it is 1 to [`LINK_MAX`] bytes, all printable ASCII without the space
+/// (`0x21..=0x7e`), so no control character reaches the outer terminal.
+fn checked_uri(bytes: Vec<u8>) -> Option<String> {
+    let ok =
+        (1..=LINK_MAX).contains(&bytes.len()) && bytes.iter().all(|b| (0x21..=0x7e).contains(b));
+    ok.then(|| String::from_utf8(bytes).ok()).flatten()
+}
+
+/// The most bytes of URIs the runs of one row carry: each run holds its own copy, so a row
+/// whose links change at every cell could otherwise push a frame past the frame limit.
+const ROW_LINK_BYTES: usize = 16 * 1024;
+
+/// A row as runs: a run per style and link, placed at the column of its first cell, without
+/// the spacers of wide characters and the trailing blanks (linked or not). A run whose URI
+/// would take the row's runs past [`ROW_LINK_BYTES`] keeps its text and loses its link.
 fn line(row: u16, glyphs: &[Glyph], wrapped: bool) -> (u16, FrameLine) {
     let end = glyphs
         .iter()
         .rposition(|g| !g.is_blank())
         .map_or(0, |i| i + 1);
     let mut runs: Vec<Run> = Vec::new();
+    let mut budget = ROW_LINK_BYTES;
     for (col, glyph) in glyphs.iter().enumerate().take(end) {
         if glyph.spacer {
             continue;
         }
+        let continues = |run: &Run, link: Option<&String>| {
+            run.style == glyph.style && run.link.as_ref() == link
+        };
+        let mut link = glyph.link.as_ref();
+        if let Some(uri) = link
+            && !runs.last().is_some_and(|run| continues(run, link))
+        {
+            match budget.checked_sub(uri.len()) {
+                Some(left) => budget = left,
+                None => link = None,
+            }
+        }
         let run = match runs.last_mut() {
-            Some(run) if run.style == glyph.style => run,
+            Some(run) if continues(run, link) => run,
             _ => runs.push_mut(Run {
                 col: u16::try_from(col).unwrap_or(u16::MAX),
                 text: String::new(),
                 style: glyph.style,
+                link: link.cloned(),
             }),
         };
         run.text.push_str(if glyph.text.is_empty() {
@@ -775,8 +854,6 @@ pub fn default_palette(index: usize) -> RgbColor {
 
 #[cfg(test)]
 mod tests {
-    use ghostty_vt::terminal::{Point, PointCoordinate};
-
     use super::*;
 
     fn emu(cols: u16, rows: u16) -> Emu {
@@ -866,6 +943,174 @@ mod tests {
         assert_eq!(runs[1].style.fg, Color::Indexed(1));
         assert!(frame.lines[1].1.runs.is_empty());
         assert!(frame.full);
+    }
+
+    fn links(frame: &Frame, row: u16) -> Vec<(u16, String, Option<String>)> {
+        frame
+            .lines
+            .iter()
+            .find(|(r, _)| *r == row)
+            .map(|(_, l)| {
+                l.runs
+                    .iter()
+                    .map(|r| (r.col, r.text.clone(), r.link.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn some(uri: &str) -> Option<String> {
+        Some(uri.to_owned())
+    }
+
+    #[test]
+    fn a_linked_word_is_its_own_run_with_the_link() {
+        let mut e = emu(40, 3);
+        e.feed(b"see \x1b]8;;https://example.com\x1b\\here\x1b]8;;\x1b\\ now");
+        assert_eq!(
+            links(&e.full_frame(TerminalId(1)), 0),
+            [
+                (0, "see ".into(), None),
+                (4, "here".into(), some("https://example.com")),
+                (8, " now".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_row_carries_at_most_16_kib_of_link_uris() {
+        // Two 2000-byte URIs alternating at every cell: a run, and a URI copy, per cell.
+        let uri = |c: char| format!("https://x.example/{}", c.to_string().repeat(2000));
+        let (a, b) = (uri('a'), uri('b'));
+        let glyphs: Vec<Glyph> = (0..80)
+            .map(|i| Glyph {
+                text: "x".into(),
+                link: Some(if i % 2 == 0 { a.clone() } else { b.clone() }),
+                ..Glyph::default()
+            })
+            .collect();
+        let (_, l) = line(0, &glyphs, false);
+        let bytes: usize = l
+            .runs
+            .iter()
+            .filter_map(|r| r.link.as_ref())
+            .map(String::len)
+            .sum();
+        assert!(bytes <= ROW_LINK_BYTES, "{bytes}");
+        // The first links are kept, every cell keeps its text, and the cells past the cap are
+        // one run without a link.
+        let kept = ROW_LINK_BYTES / a.len();
+        assert_eq!(l.runs.iter().filter(|r| r.link.is_some()).count(), kept);
+        assert_eq!(l.runs.len(), kept + 1);
+        let text: String = l.runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(text, "x".repeat(80));
+        assert!(l.runs.last().unwrap().link.is_none());
+    }
+
+    #[test]
+    fn adjacent_links_with_other_uris_are_two_runs() {
+        let mut e = emu(40, 3);
+        e.feed(
+            b"\x1b]8;;https://a.example\x1b\\ab\x1b]8;id=x;file:///etc/hosts\x1b\\cd\x1b]8;;\x1b\\",
+        );
+        assert_eq!(
+            links(&e.full_frame(TerminalId(1)), 0),
+            [
+                (0, "ab".into(), some("https://a.example")),
+                (2, "cd".into(), some("file:///etc/hosts")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_uri_over_the_cap_or_with_a_control_or_space_byte_gives_no_link() {
+        let long = format!("https://x.example/{}", "a".repeat(LINK_MAX));
+        // The emulator itself drops an OSC 8 of 2048 bytes or more (its OSC buffer), so the
+        // longest URI that reaches `link_at` is a little shorter; it is read past the first
+        // buffer.
+        let longest = format!("https://x.example/{}", "b".repeat(2000));
+        for (uri, linked) in [
+            (long.as_str(), false),
+            (longest.as_str(), true),
+            ("https://x.example/a b", false),
+            ("https://x.example/\x7f", false),
+            ("https://x.example/\u{e9}", false),
+        ] {
+            let mut e = emu(40, 3);
+            e.feed(format!("\x1b]8;;{uri}\x1b\\text\x1b]8;;\x1b\\").as_bytes());
+            let runs = links(&e.full_frame(TerminalId(1)), 0);
+            let want = linked.then(|| uri.to_owned());
+            assert_eq!(runs, [(0, "text".into(), want)], "{uri:?}");
+        }
+        assert_eq!(checked_uri(Vec::new()), None);
+        assert_eq!(
+            checked_uri(vec![b'a'; LINK_MAX]).map(|u| u.len()),
+            Some(LINK_MAX)
+        );
+        assert_eq!(checked_uri(vec![b'a'; LINK_MAX + 1]), None);
+        assert_eq!(checked_uri(b"a\x1bb".to_vec()), None);
+        assert_eq!(checked_uri(b"x:y".to_vec()), some("x:y"));
+    }
+
+    #[test]
+    fn a_link_across_a_soft_wrap_is_on_both_rows() {
+        let mut e = emu(10, 3);
+        e.feed(b"abc \x1b]8;;https://example.com/long\x1b\\0123456789\x1b]8;;\x1b\\ z");
+        let frame = e.full_frame(TerminalId(1));
+        assert!(frame.lines[0].1.wrapped);
+        assert_eq!(
+            links(&frame, 0),
+            [
+                (0, "abc ".into(), None),
+                (4, "012345".into(), some("https://example.com/long")),
+            ]
+        );
+        assert_eq!(
+            links(&frame, 1),
+            [
+                (0, "6789".into(), some("https://example.com/long")),
+                (4, " z".into(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn links_survive_the_live_upgrade_snapshot() {
+        let mut e = emu(40, 3);
+        // A linked row pushed into the history, then one on the screen.
+        e.feed(b"\x1b]8;;https://old.example\x1b\\old\x1b]8;;\x1b\\\r\n\r\n\r\n\r\n");
+        e.feed(b"see \x1b]8;;https://example.com\x1b\\here\x1b]8;;\x1b\\ now");
+        assert!(e.history() > 0);
+        let mut copy = emu(40, 3);
+        copy.feed(&e.snapshot());
+        let row = links(&copy.full_frame(TerminalId(1)), 2);
+        assert_eq!(row, links(&e.full_frame(TerminalId(1)), 2));
+        assert_eq!(row[1].2.as_deref(), Some("https://example.com"));
+        copy.scroll(ScrollTo::Top);
+        assert_eq!(
+            links(&copy.full_frame(TerminalId(1)), 0),
+            [(0, "old".into(), some("https://old.example"))]
+        );
+    }
+
+    #[test]
+    fn a_row_without_links_reads_no_uri() {
+        let mut e = emu(20, 4);
+        e.feed(b"plain\r\n\x1b[1mbold\x1b[0m\r\nmore text");
+        URI_READS.with(|n| n.set(0));
+        let frame = e.full_frame(TerminalId(1));
+        assert_eq!(URI_READS.with(std::cell::Cell::get), 0);
+        assert!(
+            frame
+                .lines
+                .iter()
+                .all(|(_, l)| l.runs.iter().all(|r| r.link.is_none()))
+        );
+        // A linked row reads one URI per linked cell.
+        e.feed(b"\r\n\x1b]8;;https://example.com\x1b\\abc\x1b]8;;\x1b\\ d");
+        URI_READS.with(|n| n.set(0));
+        let _ = e.full_frame(TerminalId(1));
+        assert_eq!(URI_READS.with(std::cell::Cell::get), 3);
     }
 
     #[test]

@@ -5,6 +5,7 @@ use deck_core::config::HelpGroup;
 use deck_core::model::{TerminalId, TerminalView};
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use deck_core::protocol::{CursorShape, ImageScreen, Modes, NoticeLevel, Placement, PlacementKind};
 use deck_core::theme::{BorderStyle, Theme};
@@ -23,6 +24,7 @@ use crate::diacritics::{COUNT, DIACRITICS, PLACEHOLDER, diacritic};
 use crate::graphics::Images;
 use crate::grid::Grid;
 use crate::input::Action;
+use crate::links::{Link, LinkTable};
 use crate::mirror::TermMirror;
 use crate::modal::{Modal, Prompt};
 use crate::sidebar;
@@ -65,6 +67,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
 pub(crate) fn draw_screen(frame: &mut Frame, app: &App) -> Option<Position> {
     let theme = &app.theme;
     let area = frame.area();
+    app.links.borrow_mut().clear();
+    app.detected
+        .borrow_mut()
+        .retain(|id| app.mirror.terminal(id).is_some());
     if too_small((area.width, area.height)) {
         draw_too_small(frame.buffer_mut(), area);
         return None;
@@ -98,6 +104,11 @@ pub(crate) fn draw_screen(frame: &mut Frame, app: &App) -> Option<Position> {
     crate::restore::draw(frame.buffer_mut(), app, theme);
     draw_dialog(frame.buffer_mut(), area, app, theme);
     crate::bar::draw(frame.buffer_mut(), app, theme);
+    // Everything is drawn: a linked cell an overlay covers loses its link; the others get
+    // their mark.
+    app.links
+        .borrow_mut()
+        .settle(frame.buffer_mut(), color(theme.muted));
     if !app.truecolor {
         downsample(frame.buffer_mut());
     }
@@ -267,6 +278,7 @@ fn draw_panel(buf: &mut Buffer, panel: Rect, app: &App) -> Option<Position> {
 
     let mut tmp = Buffer::empty(Rect::new(0, 0, vw, vh));
     let grid = Grid::of(app).filter(Grid::bordered);
+    let from = app.links.borrow().pending();
     let cursor = match &grid {
         Some(grid) => draw_grid(&mut tmp, grid, app),
         None => {
@@ -275,6 +287,10 @@ fn draw_panel(buf: &mut Buffer, panel: Rect, app: &App) -> Option<Position> {
             if let Some(id) = app.mirror.focused_id() {
                 draw_images(&mut tmp, area, app, id);
                 draw_selection(&mut tmp, area, app, id);
+                let mut links = app.links.borrow_mut();
+                propose_links(&mut links, area, id, term);
+                propose_detected(&mut links, area, id, term, app);
+                links.mark(from, &mut tmp);
             }
             term.map(|t| t.cursor)
                 .filter(|c| c.visible)
@@ -283,6 +299,9 @@ fn draw_panel(buf: &mut Buffer, panel: Rect, app: &App) -> Option<Position> {
     };
 
     let (cw, ch) = (vw.min(panel.width), vh.min(panel.height));
+    app.links
+        .borrow_mut()
+        .crop(from, (cw, ch), (panel.x, panel.y));
     for y in 0..ch {
         for x in 0..cw {
             let cell = std::mem::take(&mut tmp[(x, y)]);
@@ -382,6 +401,13 @@ fn draw_grid(buf: &mut Buffer, grid: &Grid, app: &App) -> Option<Position> {
         draw_terminal(buf, inner, term);
         draw_images(buf, inner, app, view.id);
         draw_selection(buf, inner, app, view.id);
+        {
+            let mut links = app.links.borrow_mut();
+            let from = links.pending();
+            propose_links(&mut links, inner, view.id, term);
+            propose_detected(&mut links, inner, view.id, term, app);
+            links.mark(from, buf);
+        }
         // Scroll mode draws its own cursor.
         let scrolling = app.scroll_mode == Some(view.id);
         if let Some(c) = term
@@ -416,6 +442,83 @@ fn draw_terminal(buf: &mut Buffer, area: Rect, term: Option<&TermMirror>) {
             let (x, max) = (area.x + run.col, usize::from(area.width - run.col));
             if !put_ascii(buf, (x, y), &run.text, max, style(run.style)) {
                 buf.set_stringn(x, y, blank_placeholders(&run.text), max, style(run.style));
+            }
+        }
+    }
+}
+
+/// The cells of terminal `id`'s linked runs in `area`, as candidates of `links` (see
+/// [`LinkTable`]). The cells of one link, contiguous in reading order and continuing on the
+/// row after a wrapped one, share its id, made from the position of its first cell; the first
+/// row starts a link even when it continues one above the screen.
+fn propose_links(links: &mut LinkTable, area: Rect, id: TerminalId, term: Option<&TermMirror>) {
+    let Some(term) = term else { return };
+    // The link being continued: the link, and the cell after its last one (row, column), or
+    // `None` for the column when its row wraps and it reached that row's last run.
+    let mut open: Option<(Rc<Link>, u16, Option<u16>)> = None;
+    for (row, line) in term.lines.iter().enumerate().take(usize::from(area.height)) {
+        let row = u16::try_from(row).unwrap_or(u16::MAX);
+        for (i, run) in line.runs.iter().enumerate() {
+            let Some(uri) = &run.link else {
+                open = None;
+                continue;
+            };
+            let cols = width(&run.text);
+            let joins = open.as_ref().is_some_and(|(link, at, next)| {
+                link.uri == *uri
+                    && match next {
+                        Some(col) => *at == row && *col == run.col,
+                        None => *at + 1 == row && run.col == 0,
+                    }
+            });
+            let link = match open.take() {
+                Some((link, ..)) if joins => link,
+                _ => Rc::new(Link::new(id, uri, (row, run.col))),
+            };
+            let end = run.col.saturating_add(cols);
+            for col in run.col..end.min(area.width) {
+                links.propose((area.x + col, area.y + row), &link);
+            }
+            let last = i + 1 == line.runs.len();
+            open = Some(if last && line.wrapped {
+                (link, row, None)
+            } else {
+                (link, row, Some(end))
+            });
+        }
+        // A link ends with its row unless the row wraps.
+        if !line.wrapped {
+            open = None;
+        }
+    }
+}
+
+/// The cells in `area` of terminal `id`'s plain URLs and paths of existing files, as
+/// candidates of `links` (see [`crate::detect`]); a cell a program linked has none.
+fn propose_detected(
+    links: &mut LinkTable,
+    area: Rect,
+    id: TerminalId,
+    term: Option<&TermMirror>,
+    app: &App,
+) {
+    let Some(term) = term else { return };
+    let cwd = app
+        .mirror
+        .find_terminal(id)
+        .and_then(|(_, _, view)| view.cwd.as_deref());
+    let mut detected = app.detected.borrow_mut();
+    let found = detected.links(
+        id,
+        term,
+        cwd,
+        app.home.as_deref(),
+        std::time::Instant::now(),
+    );
+    for f in found {
+        for &(row, col) in &f.cells {
+            if row < area.height && col < area.width {
+                links.propose((area.x + col, area.y + row), &f.link);
             }
         }
     }
@@ -973,6 +1076,7 @@ mod tests {
             col,
             text: text.into(),
             style: protocol::Style::default(),
+            link: None,
         };
         let l = Line {
             wrapped: false,
@@ -1005,6 +1109,7 @@ mod tests {
                     underline: protocol::Underline::Curly,
                     underline_color: protocol::Color::Rgb(9, 8, 7),
                 },
+                link: None,
             }],
         };
         put(&mut a, (20, 6), vec![(0, l)]);
@@ -1071,11 +1176,451 @@ mod tests {
                 col: 19,
                 text: "日".into(),
                 style: protocol::Style::default(),
+                link: None,
             }],
         };
         put(&mut a, (30, 5), vec![(0, l)]);
         let (_, text) = render(&a);
         assert!(!text[0].contains('日'), "{}", text[0]);
+    }
+
+    fn linked(col: u16, text: &str, uri: Option<&str>) -> Run {
+        Run {
+            col,
+            text: text.into(),
+            style: protocol::Style::default(),
+            link: uri.map(str::to_owned),
+        }
+    }
+
+    /// The id of the link on screen cell `(x, y)`, `None` without one; a cell in the table
+    /// also carries the link's code.
+    fn link_id(a: &App, t: &Terminal<TestBackend>, x: u16, y: u16) -> Option<String> {
+        let links = a.links.borrow();
+        let code = crate::backend::link_code(t.backend().buffer()[(x, y)].modifier);
+        let link = links.get(x, y);
+        assert_eq!(code, link.map_or(0, |l| l.code), "({x}, {y})");
+        link.map(|l| l.id.clone())
+    }
+
+    const URI: &str = "https://example.com";
+
+    #[test]
+    fn a_linked_run_fills_the_table_for_its_cells_only_cut_at_the_width() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        let l = Line {
+            wrapped: false,
+            runs: vec![
+                linked(0, "see ", None),
+                linked(4, "here", Some(URI)),
+                linked(8, " ok ", None),
+                linked(16, "abcdefgh", Some("file:///etc/hosts")),
+            ],
+        };
+        put(&mut a, (30, 6), vec![(0, l)]);
+        let (t, _) = render(&a);
+        let ids: Vec<Option<String>> = (0..20).map(|x| link_id(&a, &t, x, 0)).collect();
+        assert!(ids[..4].iter().all(Option::is_none));
+        assert!(ids[4..8].iter().all(|id| *id == ids[4] && id.is_some()));
+        assert!(ids[8..16].iter().all(Option::is_none));
+        assert!(ids[16..20].iter().all(|id| *id == ids[16] && id.is_some()));
+        assert_ne!(ids[4], ids[16]);
+        // Cut at the area's width: 4 + 4 cells in the table.
+        assert_eq!(a.links.borrow().len(), 8);
+        assert_eq!(a.links.borrow().get(4, 0).unwrap().uri, URI);
+    }
+
+    #[test]
+    fn a_wrapped_link_has_one_id_on_both_rows_in_every_draw() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        let first = Line {
+            wrapped: true,
+            runs: vec![linked(0, "x", None), linked(17, "abc", Some(URI))],
+        };
+        let second = Line {
+            wrapped: false,
+            runs: vec![linked(0, "de", Some(URI)), linked(2, " ", None)],
+        };
+        // The same URI again, not joined: after plain text.
+        let third = Line {
+            wrapped: false,
+            runs: vec![linked(3, "fg", Some(URI))],
+        };
+        put(&mut a, (20, 6), vec![(0, first), (1, second), (2, third)]);
+        let (t, _) = render(&a);
+        let id = link_id(&a, &t, 17, 0).expect("a link");
+        for (x, y) in [(18, 0), (19, 0), (0, 1), (1, 1)] {
+            assert_eq!(link_id(&a, &t, x, y).as_ref(), Some(&id), "({x}, {y})");
+        }
+        assert_eq!(link_id(&a, &t, 2, 1), None);
+        let other = link_id(&a, &t, 3, 2).expect("a link");
+        assert_ne!(other, id);
+        // The next draw gives the same ids.
+        let (t, _) = render(&a);
+        assert_eq!(link_id(&a, &t, 0, 1), Some(id));
+        assert_eq!(link_id(&a, &t, 4, 2), Some(other));
+    }
+
+    #[test]
+    fn the_first_row_starts_a_link_that_continues_one_above() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        let l = Line {
+            wrapped: false,
+            runs: vec![linked(0, "tail", Some(URI))],
+        };
+        put(&mut a, (20, 6), vec![(0, l)]);
+        let (t, _) = render(&a);
+        let id = link_id(&a, &t, 0, 0).expect("a link");
+        let focused = a.mirror.focused_id().unwrap();
+        assert_eq!(id, Link::new(focused, URI, (0, 0)).id);
+    }
+
+    #[test]
+    fn a_plain_url_that_wraps_is_one_link_on_both_rows() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        let first = Line {
+            wrapped: true,
+            runs: vec![linked(0, "go https://a.com/lon", None)],
+        };
+        let second = Line {
+            wrapped: false,
+            runs: vec![linked(0, "g/path. done", None)],
+        };
+        put(&mut a, (20, 6), vec![(0, first), (1, second)]);
+        let (t, _) = render(&a);
+        let id = link_id(&a, &t, 3, 0).expect("a link");
+        assert_eq!(
+            a.links.borrow().get(3, 0).unwrap().uri,
+            "https://a.com/long/path"
+        );
+        for (x, y) in (4..20).map(|x| (x, 0)).chain((0..6).map(|x| (x, 1))) {
+            assert_eq!(link_id(&a, &t, x, y).as_ref(), Some(&id), "({x}, {y})");
+        }
+        assert_eq!(link_id(&a, &t, 2, 0), None);
+        assert_eq!(link_id(&a, &t, 6, 1), None);
+        assert_eq!(a.links.borrow().len(), 17 + 6);
+    }
+
+    #[test]
+    fn a_program_link_wins_over_a_detected_one() {
+        let mut a = app((30, 6), Some((30, 6)), None);
+        let l = Line {
+            wrapped: false,
+            runs: vec![
+                linked(0, "https://a.com", Some(URI)),
+                linked(13, " https://b.com", None),
+            ],
+        };
+        put(&mut a, (30, 6), vec![(0, l)]);
+        let (t, _) = render(&a);
+        for x in 0..13 {
+            assert_eq!(a.links.borrow().get(x, 0).unwrap().uri, URI);
+        }
+        assert!(link_id(&a, &t, 13, 0).is_none());
+        assert_eq!(a.links.borrow().get(14, 0).unwrap().uri, "https://b.com");
+    }
+
+    /// An app whose file checks answer through `check`, with the channel of the answers.
+    fn checked(
+        check: crate::detect::Checker,
+    ) -> (
+        App,
+        tokio::sync::mpsc::UnboundedReceiver<crate::detect::Answers>,
+    ) {
+        let mut a = app((30, 6), Some((30, 6)), None);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        a.start_file_checks(check, tx);
+        (a, rx)
+    }
+
+    #[test]
+    fn a_path_is_linked_once_its_answer_arrives_and_redraws() {
+        let (mut a, mut rx) = checked(Box::new(|p| p == std::path::Path::new("/etc/x.conf")));
+        put(
+            &mut a,
+            (30, 6),
+            vec![(0, line("/etc/x.conf:3 /etc/no.conf"))],
+        );
+        let (t, _) = render(&a);
+        assert!(link_id(&a, &t, 0, 0).is_none());
+        assert!(a.take_dirty());
+        let mut answered = 0;
+        while answered < 2 {
+            let batch = rx.blocking_recv().unwrap();
+            answered += batch.len();
+            a.on_file_answers(batch, std::time::Instant::now());
+            assert!(a.is_dirty());
+        }
+        let (t, _) = render(&a);
+        let id = link_id(&a, &t, 0, 0).expect("a link");
+        for x in 1..13 {
+            assert_eq!(link_id(&a, &t, x, 0).as_ref(), Some(&id), "{x}");
+        }
+        assert_eq!(
+            a.links.borrow().get(12, 0).unwrap().uri,
+            "file:///etc/x.conf"
+        );
+        assert!((13..30).all(|x| link_id(&a, &t, x, 0).is_none()));
+    }
+
+    #[test]
+    fn a_checker_that_never_answers_never_holds_a_draw() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let (mut a, _rx) = checked(Box::new(move |_| {
+            let _ = wait.lock().map(|w| w.recv());
+            true
+        }));
+        let rows = (0..6)
+            .map(|r| (r, line(&format!("/q/{r}.rs /q/{r}b.rs"))))
+            .collect();
+        put(&mut a, (30, 6), rows);
+        for _ in 0..3 {
+            let (t, text) = render(&a);
+            assert!(text[0].starts_with("/q/0.rs"));
+            assert!(link_id(&a, &t, 0, 0).is_none());
+        }
+        drop(release);
+    }
+
+    #[test]
+    fn a_placeholder_cell_has_no_link() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
+        buf.set_string(0, 0, "abcd", Style::new());
+        let link = Rc::new(Link::new(TerminalId(1), URI, (0, 0)));
+        let mut links = LinkTable::default();
+        for x in 0..4 {
+            links.propose((x, 0), &link);
+        }
+        put_placeholder(&mut buf, 0, (1, 0), 7, (0, 0));
+        links.mark(0, &mut buf);
+        links.settle(&mut buf, Color::Rgb(1, 2, 3));
+        assert!(links.get(1, 0).is_none());
+        assert_eq!(crate::backend::link_code(buf[(1, 0)].modifier), 0);
+        assert_eq!(
+            crate::backend::kind_bits(buf[(1, 0)].modifier),
+            protocol::Underline::None
+        );
+        assert!(links.get(0, 0).is_some() && links.get(2, 0).is_some());
+    }
+
+    /// A symbol the help never shows, so a cell that holds it is the terminal's.
+    const MARK: &str = "▒";
+
+    #[test]
+    fn an_overlay_over_a_linked_cell_drops_its_link() {
+        const W: u16 = 160;
+        const H: u16 = 12;
+        let mut a = app((W, H), Some((W, H)), None);
+        let rows = (0..H)
+            .map(|r| {
+                let l = Line {
+                    wrapped: false,
+                    runs: vec![linked(0, &MARK.repeat(usize::from(W)), Some(URI))],
+                };
+                (r, l)
+            })
+            .collect();
+        put(&mut a, (W, H), rows);
+        let _ = render(&a);
+        assert_eq!(a.links.borrow().len(), usize::from(W * H));
+        // The help overlay, drawn with `Clear`, covers the middle of the screen.
+        a.modal = Some(Modal::Help);
+        let (t, _) = render(&a);
+        let buf = t.backend().buffer();
+        let covered = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| buf[(x, y)].symbol() != MARK)
+            .collect::<Vec<_>>();
+        assert!(!covered.is_empty());
+        for &(x, y) in &covered {
+            assert_eq!(link_id(&a, &t, x, y), None, "({x}, {y})");
+        }
+        // The cells the overlay leaves alone keep the link.
+        let open = usize::from(W * H) - covered.len();
+        assert!(open > 0);
+        assert_eq!(a.links.borrow().len(), open);
+    }
+
+    #[test]
+    fn an_overlay_over_linked_blanks_drops_their_link_under_the_default_theme() {
+        const W: u16 = 160;
+        const H: u16 = 12;
+        let screen = |text: &str| {
+            (0..H)
+                .map(|r| {
+                    let l = Line {
+                        wrapped: false,
+                        runs: vec![linked(0, &text.repeat(usize::from(W)), Some(URI))],
+                    };
+                    (r, l)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut a = app((W, H), Some((W, H)), None);
+        assert_eq!(a.theme.overlay_bg, Default::default());
+        a.modal = Some(Modal::Help);
+        // Where the help goes: the cells that do not show the terminal's `MARK`.
+        put(&mut a, (W, H), screen(MARK));
+        let (t, _) = render(&a);
+        let covered: Vec<(u16, u16)> = (0..H)
+            .flat_map(|y| (0..W).map(move |x| (x, y)))
+            .filter(|&(x, y)| t.backend().buffer()[(x, y)].symbol() != MARK)
+            .collect();
+        // The same screen of default-coloured blanks, which the help's own blanks match.
+        put(&mut a, (W, H), screen(" "));
+        let (t, _) = render(&a);
+        let buf = t.backend().buffer();
+        let lookalikes = covered
+            .iter()
+            .filter(|&&(x, y)| {
+                let c = &buf[(x, y)];
+                c.symbol() == " " && c.fg == Color::Reset && c.bg == Color::Reset
+            })
+            .count();
+        assert!(lookalikes > 0, "the help has no blank default cell");
+        for &(x, y) in &covered {
+            assert_eq!(link_id(&a, &t, x, y), None, "({x}, {y})");
+        }
+        assert_eq!(a.links.borrow().len(), usize::from(W * H) - covered.len());
+    }
+
+    #[test]
+    fn a_selected_linked_cell_keeps_its_link() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        let l = Line {
+            wrapped: false,
+            runs: vec![linked(0, "linked text", Some(URI))],
+        };
+        put(&mut a, (20, 6), vec![(0, l)]);
+        let id = a.mirror.focused_id().unwrap();
+        let top = a.mirror.terminal(id).unwrap().top_row;
+        let at = |col| protocol::Pos { row: top, col };
+        let mut sel = crate::select::TextSel::new(id, at(2), crate::select::Unit::Cell, (2, 2));
+        sel.set_head(at(6), (6, 6));
+        a.text_sel = Some(sel);
+        let (t, _) = render(&a);
+        let buf = t.backend().buffer();
+        // Drawn in the selection's colours, and still linked.
+        let look = |x: u16| {
+            let c = &buf[(x, 0)];
+            (c.fg, c.bg, c.modifier - crate::backend::LINK_BITS)
+        };
+        assert_ne!(look(3), look(9));
+        let link = link_id(&a, &t, 0, 0).expect("a link");
+        for x in 0..11 {
+            assert_eq!(link_id(&a, &t, x, 0).as_ref(), Some(&link), "{x}");
+        }
+    }
+
+    /// Whether screen cell `(x, y)` has the link mark: a dotted underline in `muted`.
+    fn marked(t: &Terminal<TestBackend>, (x, y): (u16, u16), muted: Color) -> bool {
+        let c = &t.backend().buffer()[(x, y)];
+        crate::backend::kind_bits(c.modifier) == protocol::Underline::Dotted
+            && c.underline_color == muted
+    }
+
+    #[test]
+    fn a_linked_plain_cell_is_marked_dotted_in_the_muted_colour() {
+        let mut a = app((40, 6), Some((40, 6)), None);
+        a.truecolor = true;
+        let muted = color(a.theme.muted);
+        let l = Line {
+            wrapped: false,
+            runs: vec![
+                linked(0, "a link", Some(URI)),
+                linked(6, " and https://b.com", None),
+            ],
+        };
+        put(&mut a, (40, 6), vec![(0, l)]);
+        let (t, _) = render(&a);
+        // The program's link and the detected one.
+        for x in (0..6).chain(11..24) {
+            assert!(marked(&t, (x, 0), muted), "{x}");
+        }
+        // Text without a link is drawn as before: no underline at all.
+        for x in 6..11 {
+            let c = &t.backend().buffer()[(x, 0)];
+            assert_eq!(
+                crate::backend::kind_bits(c.modifier),
+                protocol::Underline::None,
+                "{x}"
+            );
+            assert_eq!(c.underline_color, Color::Reset, "{x}");
+        }
+    }
+
+    #[test]
+    fn a_linked_cell_keeps_the_programs_own_underline() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        a.truecolor = true;
+        let l = Line {
+            wrapped: false,
+            runs: vec![Run {
+                col: 0,
+                text: "curly".into(),
+                style: protocol::Style {
+                    underline: protocol::Underline::Curly,
+                    underline_color: protocol::Color::Rgb(9, 8, 7),
+                    ..protocol::Style::default()
+                },
+                link: Some(URI.into()),
+            }],
+        };
+        put(&mut a, (20, 6), vec![(0, l)]);
+        let (t, _) = render(&a);
+        assert!(link_id(&a, &t, 0, 0).is_some());
+        for x in 0..5 {
+            let c = &t.backend().buffer()[(x, 0)];
+            assert_eq!(
+                crate::backend::kind_bits(c.modifier),
+                protocol::Underline::Curly
+            );
+            assert_eq!(c.underline_color, Color::Rgb(9, 8, 7));
+        }
+    }
+
+    #[test]
+    fn an_overlay_over_a_linked_cell_has_no_mark() {
+        const W: u16 = 160;
+        const H: u16 = 12;
+        let mut a = app((W, H), Some((W, H)), None);
+        a.truecolor = true;
+        let muted = color(a.theme.muted);
+        let rows = (0..H)
+            .map(|r| {
+                let l = Line {
+                    wrapped: false,
+                    runs: vec![linked(0, &MARK.repeat(usize::from(W)), Some(URI))],
+                };
+                (r, l)
+            })
+            .collect();
+        put(&mut a, (W, H), rows);
+        a.modal = Some(Modal::Help);
+        let (t, _) = render(&a);
+        let buf = t.backend().buffer();
+        let mut covered = 0;
+        for (x, y) in (0..H).flat_map(|y| (0..W).map(move |x| (x, y))) {
+            let ours = buf[(x, y)].symbol() == MARK;
+            assert_eq!(marked(&t, (x, y), muted), ours, "({x}, {y})");
+            covered += usize::from(!ours);
+        }
+        assert!(covered > 0);
+    }
+
+    #[test]
+    fn the_mark_colour_is_downsampled_without_truecolor() {
+        let mut a = app((20, 6), Some((20, 6)), None);
+        a.truecolor = false;
+        a.theme.muted = protocol::Color::Rgb(255, 0, 0);
+        let l = Line {
+            wrapped: false,
+            runs: vec![linked(0, "link", Some(URI))],
+        };
+        put(&mut a, (20, 6), vec![(0, l)]);
+        let (t, _) = render(&a);
+        assert!(marked(&t, (0, 0), Color::Indexed(196)));
     }
 
     #[test]

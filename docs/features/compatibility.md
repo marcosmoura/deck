@@ -20,6 +20,7 @@ A differential suite (`crates/deck/tests/compat.rs`, cases in `crates/deck/tests
 - `ED 3` and the scrollback, through `deck capture --history`.
 - Resize: reflow growing and shrinking, the cursor on a wrapped line, the alternate screen.
 - Underline kinds (`4`, `4:0` to `4:5`, `21`, `24`) and the underline colour (`58` in 256-colour and RGB forms, `59`).
+- OSC 8 links: through the client's raw output (`crates/deck/tests/links.rs`), not the differential suite, whose reference emulator keeps no links. See [links](links.md).
 - The last row is not covered: the floating bar is not drawn when no mode or flash is active.
 
 ## Recorded programs

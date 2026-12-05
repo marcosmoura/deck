@@ -9,6 +9,7 @@ pub mod config;
 pub mod icons;
 pub mod keys;
 pub mod layout;
+pub mod links;
 pub mod model;
 pub mod mouse;
 pub mod naming;

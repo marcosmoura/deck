@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 01 — Program links reach the outer terminal
@@ -93,18 +93,18 @@ underline and opens the link on its gesture.
 
 ## Acceptance criteria
 
-- [ ] A frame carries `Run.link` for text printed inside OSC 8, and `None` after `ESC ] 8 ; ; ESC \`.
-- [ ] A URI over 2048 bytes, or with a byte outside `0x21..=0x7e`, gives no link and keeps the text.
-- [ ] The client's raw output contains `ESC ] 8 ; id=` with the program's URI before the linked
+- [x] A frame carries `Run.link` for text printed inside OSC 8, and `None` after `ESC ] 8 ; ; ESC \`.
+- [x] A URI over 2048 bytes, or with a byte outside `0x21..=0x7e`, gives no link and keeps the text.
+- [x] The client's raw output contains `ESC ] 8 ; id=` with the program's URI before the linked
       text and `ESC ] 8 ; ; ESC \` after it.
-- [ ] A link that wraps onto the next row is written on both rows with the same id.
-- [ ] A change of a cell's link alone (same text, other URI) is written to the outer terminal.
-- [ ] Text without links is written byte for byte as before (the existing backend tests pass
+- [x] A link that wraps onto the next row is written on both rows with the same id.
+- [x] A change of a cell's link alone (same text, other URI) is written to the outer terminal.
+- [x] Text without links is written byte for byte as before (the existing backend tests pass
       unchanged).
-- [ ] `PROTOCOL_VERSION` is one higher, and an older client is refused as for any bump.
-- [ ] `cargo clippy -p <crate> --all-targets -- -D warnings` and `just test-crate <crate>` pass for
+- [x] `PROTOCOL_VERSION` is one higher, and an older client is refused as for any bump.
+- [x] `cargo clippy -p <crate> --all-targets -- -D warnings` and `just test-crate <crate>` pass for
       `deck-core`, `deck-daemon`, `deck-tui` and `deck`; `just check` passes.
-- [ ] The docs in requirement 10 are updated.
+- [x] The docs in requirement 10 are updated.
 
 ## Tests
 

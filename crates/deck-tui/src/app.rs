@@ -206,6 +206,10 @@ pub struct App {
     pub(crate) own_notifications: bool,
     /// The texts of the sidebar's rows as the last draw put them, for the hover tooltip.
     pub(crate) sidebar_texts: std::cell::RefCell<Vec<crate::sidebar::Drawn>>,
+    /// The links of the last draw, shared with the backend that writes them.
+    pub(crate) links: crate::links::SharedLinks,
+    /// The plain URLs and paths found in the terminals' rows, and the file checks.
+    pub(crate) detected: std::cell::RefCell<crate::detect::Detected>,
     /// The row the pointer rests on and when its tooltip shows (`TIP_DELAY` after it got
     /// there), and whether it shows.
     tip: Option<(Sel, Instant)>,
@@ -305,6 +309,8 @@ impl App {
             spinner_seen: std::cell::Cell::new(true),
             own_notifications: false,
             sidebar_texts: std::cell::RefCell::default(),
+            links: crate::links::SharedLinks::default(),
+            detected: std::cell::RefCell::default(),
             tip: None,
             tip_up: false,
             focused: true,
@@ -579,6 +585,22 @@ impl App {
         {
             self.dirty = true;
         }
+    }
+
+    /// Starts the thread of the file checks: `check` tells whether a printed path exists, and
+    /// each batch of answers goes to `done`, for [`App::on_file_answers`].
+    pub(crate) fn start_file_checks(
+        &mut self,
+        check: crate::detect::Checker,
+        done: tokio::sync::mpsc::UnboundedSender<crate::detect::Answers>,
+    ) {
+        self.detected.get_mut().files.start(check, done);
+    }
+
+    /// A batch of file checks answered: the paths that exist become links in the next draw.
+    pub(crate) fn on_file_answers(&mut self, answers: crate::detect::Answers, now: Instant) {
+        self.detected.get_mut().files.answer(answers, now);
+        self.dirty = true;
     }
 
     pub fn take_dirty(&mut self) -> bool {

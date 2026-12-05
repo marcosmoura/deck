@@ -14,6 +14,7 @@ One page per feature, written by the work that ships it and kept current by ever
 - [Control API](control-api.md): `deck ls --json`, `new-space`, `new-panel`, `new-terminal`, `focus`, `close`, `rename-panel`, `--keep`, the `DECK_*` targets, the agent skill and `deck skills`.
 - [Agents](agents.md): the agent states and glyphs, detection by process, `[agents.<kind>] process`, hook events.
 - [Images](images.md): pictures from programs (`kitten icat`, yazi, chafa) in Ghostty and kitty, what shows elsewhere, the limits.
+- [Links](links.md): links programs print (OSC 8) and plain URLs and paths of existing files deck detects, opened with the outer terminal's own gesture, the dotted mark under every link, the URI check, links across wrapped rows, the file checks and their bounds.
 - [Compatibility](compatibility.md): what the differential suite covers and how deck differs from the reference emulator.
 - [Completion](completion.md): shell completion for bash, zsh and fish, `COMPLETE=<shell> deck`.
 - [Stats](stats.md): `deck stats`, `deck stats --json` and the stats line in `daemon.log`.

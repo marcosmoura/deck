@@ -41,8 +41,8 @@ deck.
 
 ## Non-goals
 
-- Deck opening links itself, or its own link gesture, hover underline or tooltip: the outer
-  terminal keeps doing all of that, with its own settings.
+- Deck opening links itself, or its own link gesture, hover effect or tooltip: the outer terminal
+  keeps doing that, with its own settings. Deck only marks where links are (decision 13).
 - A link item in the terminal's context menu, or a "copy link" action.
 - Links in `deck capture` output, `Request::Text`, search, or the sidebar.
 - A line or column in a file link: `src/main.rs:42` opens `src/main.rs`; `file://` URLs have no
@@ -53,8 +53,8 @@ deck.
 
 ## Decisions
 
-Decisions 1 and 2 come from the user on 5 Dec 2026; the rest are the lead's (`(lead)`), open to
-change.
+Decisions 1, 2 and 13 come from the user on 5 Dec 2026; the rest are the lead's (`(lead)`), open
+to change.
 
 1. **Program links reach the outer terminal (user).** Every OSC 8 link a program sends is written
    to the outer terminal on the same cells, so the outer terminal opens it.
@@ -78,7 +78,8 @@ change.
    of `<>"` `` ` `` `{}|\^`; trailing `.,:;!?'` are dropped, and a trailing `)` or `]` unless the
    URL holds its opening pair.
 8. **What counts as a path (lead).** A word (cut at whitespace and at `"'` `` ` `` `()[]{}<>`,
-   with trailing `.,;!?` dropped and a `:line` or `:line:col` suffix set aside) that starts with
+   with trailing `.,:;!?` dropped and a `:line` or `:line:col` suffix set aside, also when `:` and
+   more text follow it, as in compiler and `grep -n` output: `foo.c:12:5: error` links `foo.c:12:5`) that starts with
    `/`, `~/`, `./` or `../`, or contains `/`, or ends in `.<ext>` (1 to 10 letters or digits, not
    all digits, after a name that is not all digits), at most 1024 bytes. It is linked only when it
    exists as a file or directory, resolved against the terminal's directory (`~` against the
@@ -86,8 +87,9 @@ change.
    percent-encoded, with no host and no suffix.
 9. **File checks are bounded and off the draw (lead; the off-draw part from the spec review).**
    The checks run on a client thread, so a hung network mount never freezes the screen; a path
-   is unlinked until its answer arrives, then the client redraws. Results are cached by absolute
-   path for 5 seconds, at most 4096 entries; at most 256 paths wait to be checked. Detection
+   is unlinked until its first answer arrives, then the client redraws. Results are cached by
+   absolute path and rechecked after 5 seconds; a path keeps its last answer while it is rechecked
+   (from the review of 02), at most 4096 entries; at most 256 paths wait to be checked. Detection
    reruns only for a terminal whose rows or directory changed, or whose answers arrived.
 10. **One link id per link (lead).** The client writes `ESC ] 8 ; id=<id> ; <uri> ESC \` and
     `ESC ] 8 ; ; ESC \`. The id is derived from the terminal, the URI and the position of the
@@ -102,13 +104,18 @@ change.
 12. **Overlays drop links (lead, from the spec review).** A link is kept on a cell only when, at the
     end of the draw, the cell still holds the terminal's text; a menu, dialog or bar drawn over it
     removes the link.
+13. **Links are always marked (user, 5 Dec 2026).** Asked how a user can tell a link is there:
+    "how can the user see if that's a fucking link???". Offered an underline on hover, links always
+    marked, or both, the user chose links always marked: deck draws every link with a dotted
+    underline in the theme's muted colour, like iTerm2. Sub-spec 03.
 
 ## Sub-specs
 
 | Sub-spec                   | Type      | Crate                            | Summary                                                         | Depends | Status |
 | -------------------------- | --------- | -------------------------------- | --------------------------------------------------------------- | ------- | ------ |
-| [01](01-program-links.md)  | shippable | deck-core, deck-daemon, deck-tui | OSC 8 links from programs reach the outer terminal              | —       | draft  |
-| [02](02-detected-links.md) | shippable | deck-core, deck-tui              | Plain URLs and existing paths become links, across wrapped rows | 01      | draft  |
+| [01](01-program-links.md)  | shippable | deck-core, deck-daemon, deck-tui | OSC 8 links from programs reach the outer terminal              | —       | done   |
+| [02](02-detected-links.md) | shippable | deck-core, deck-tui              | Plain URLs and existing paths become links, across wrapped rows | 01      | done   |
+| [03](03-link-marks.md)     | shippable | deck-tui                         | Every link drawn with a dotted underline                        | 01, 02  | done   |
 
 ## Affected docs
 
@@ -119,9 +126,10 @@ change.
 - `docs/architecture.md`: the protocol bump and `Run.link` (01); the link bits of `DeckBackend`
   next to the underline-style paragraph (01); where detection lives (02).
 - `docs/features/privacy.md`: the client checks whether printed paths exist, on this machine only,
-  and keeps the answers in memory for 5 seconds (02).
+  and keeps the answers in memory, rechecked after 5 seconds (02).
 - `docs/features/keys.md` ("Mouse and focus"): the outer terminal's link gesture works while deck
   has the mouse (01).
+- `docs/features/links.md`, `docs/architecture.md`: how links are marked on screen (03).
 - `docs/backlog.md`: the DECK-56 row and note.
 
 Reviewed by spec-reviewer on 5 Dec 2026.

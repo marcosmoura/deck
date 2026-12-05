@@ -655,6 +655,7 @@ fn row_of(runs: &[(u16, String, deck_core::protocol::Color)]) -> deck_core::prot
                     fg: *fg,
                     ..deck_core::protocol::Style::default()
                 },
+                link: None,
             })
             .collect(),
     }
@@ -924,6 +925,7 @@ fn the_cells_keep_the_background_underneath() {
                     bg: deck_core::protocol::Color::Rgb(1, 2, 3),
                     ..deck_core::protocol::Style::default()
                 },
+                link: None,
             }],
         },
     )];

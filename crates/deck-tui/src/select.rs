@@ -296,6 +296,7 @@ mod tests {
                     col: *col,
                     text: (*text).into(),
                     style: Style::default(),
+                    link: None,
                 })
                 .collect(),
         }

@@ -23,6 +23,10 @@ pub struct TermMirror {
     pub numbering: u32,
     /// The image placements that touch the viewport, from the last frame.
     pub images: Vec<Placement>,
+    /// Grows with every full frame and every frame that changed a line (not with one that
+    /// only moved the cursor): what was found in the lines is still right while it stays
+    /// the same.
+    pub changes: u64,
 }
 
 impl TermMirror {
@@ -48,14 +52,19 @@ impl TermMirror {
             top_row: 0,
             numbering: 0,
             images: Vec::new(),
+            changes: 0,
         }
     }
 
     /// A full frame replaces everything; a partial one patches its lines. A frame of
     /// another size than the mirror's starts from blank lines.
     fn apply(&mut self, frame: Frame) {
+        let changes = self.changes;
         if frame.full || frame.size != self.size {
             *self = Self::blank(frame.size);
+            self.changes = changes + 1;
+        } else {
+            self.changes = changes;
         }
         self.cursor = frame.cursor;
         self.modes = frame.modes;
@@ -65,8 +74,11 @@ impl TermMirror {
         self.numbering = frame.numbering;
         self.images = frame.images;
         for (row, line) in frame.lines {
-            if let Some(slot) = self.lines.get_mut(usize::from(row)) {
+            if let Some(slot) = self.lines.get_mut(usize::from(row))
+                && *slot != line
+            {
                 *slot = line;
+                self.changes = changes + 1;
             }
         }
     }
@@ -188,6 +200,7 @@ pub(crate) mod tests {
                 col: 0,
                 text: text.into(),
                 style: Style::default(),
+                link: None,
             }],
         }
     }
@@ -337,6 +350,22 @@ pub(crate) mod tests {
         let t = m.terminal(TerminalId(4)).unwrap();
         assert_eq!(t.lines[0], Line::default());
         assert_eq!(t.lines[2], line("z"));
+    }
+
+    #[test]
+    fn changes_grow_only_when_lines_change() {
+        let mut m = Mirror::default();
+        m.apply_frame(frame(true, (10, 3), vec![(0, line("a"))]));
+        let at = |m: &Mirror| m.terminal(TerminalId(4)).unwrap().changes;
+        let first = at(&m);
+        // A cursor-only frame, and one that resends a line unchanged.
+        m.apply_frame(frame(false, (10, 3), vec![]));
+        m.apply_frame(frame(false, (10, 3), vec![(0, line("a"))]));
+        assert_eq!(at(&m), first);
+        m.apply_frame(frame(false, (10, 3), vec![(1, line("b"))]));
+        assert_eq!(at(&m), first + 1);
+        m.apply_frame(frame(true, (10, 3), vec![(1, line("b"))]));
+        assert_eq!(at(&m), first + 2);
     }
 
     #[test]

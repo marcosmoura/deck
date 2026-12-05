@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::keys::KeySpec;
 use crate::model::{LaunchSpec, PanelId, SessionId, SessionView, TerminalId};
 
-pub const PROTOCOL_VERSION: u32 = 32;
+pub const PROTOCOL_VERSION: u32 = 33;
 
 /// Largest accepted payload.
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
@@ -579,6 +579,9 @@ pub struct Run {
     pub col: u16,
     pub text: String,
     pub style: Style,
+    /// The URI of the link a program attached to the run's cells (OSC 8), `None` without one.
+    /// The daemon sends only a URI of 1 to 2048 bytes in `0x21..=0x7e`.
+    pub link: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -861,11 +864,13 @@ mod tests {
                                 underline: Underline::Curly,
                                 flags: Style::BOLD,
                             },
+                            link: None,
                         },
                         Run {
                             col: 5,
                             text: "日e\u{301}".into(),
                             style: Style::default(),
+                            link: Some("https://example.com/a".into()),
                         },
                     ],
                 },
