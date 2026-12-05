@@ -333,6 +333,50 @@ fn hooks_that_run_the_bare_name_are_stale_also_with_deck_on_path() {
 }
 
 #[test]
+fn the_bare_form_and_all_install_for_every_agent() {
+    let sb = Sandbox::new();
+    let installed = |status: &str| {
+        ["claude", "opencode", "antigravity"]
+            .iter()
+            .filter(|a| status.contains(&format!("{a}: installed")))
+            .count()
+    };
+    sb.ok(&["hooks", "claude"]);
+    assert_eq!(installed(&sb.ok(&["hooks", "status"])), 1);
+    sb.ok(&["hooks", "uninstall", "claude"]);
+
+    // `--print` writes nothing.
+    let printed = sb.ok(&["hooks", "--all", "--print"]);
+    let files = printed.lines().filter(|l| l.starts_with("# /")).count();
+    assert_eq!(files, 3, "{printed}");
+    assert_eq!(installed(&sb.ok(&["hooks", "status"])), 0);
+
+    sb.ok(&["hooks", "--all"]);
+    assert_eq!(installed(&sb.ok(&["hooks", "status"])), 3);
+    sb.ok(&["hooks", "uninstall", "--all"]);
+    assert_eq!(installed(&sb.ok(&["hooks", "status"])), 0);
+    sb.ok(&["hooks", "install", "--all"]);
+    assert_eq!(installed(&sb.ok(&["hooks", "status"])), 3);
+}
+
+#[test]
+fn configure_installs_the_hooks_and_the_skill() {
+    let sb = Sandbox::new();
+    let skill = |agent: &str| sb.path(&format!("home/{agent}/deck/SKILL.md"));
+    sb.ok(&["configure", "claude"]);
+    assert!(sb.claude_file().exists() && skill(".claude/skills").exists());
+    assert!(!sb.antigravity_file().exists());
+
+    sb.ok(&["configure", "--all"]);
+    let hooks = sb.ok(&["hooks", "status"]);
+    let skills = sb.ok(&["skills", "status"]);
+    for agent in ["claude", "opencode", "antigravity"] {
+        assert!(hooks.contains(&format!("{agent}: installed")), "{hooks}");
+        assert!(skills.contains(&format!("{agent}: installed")), "{skills}");
+    }
+}
+
+#[test]
 fn an_install_without_pre_tool_use_is_stale_until_installed_again() {
     let sb = Sandbox::new();
     sb.ok(&["hooks", "install", "claude"]);

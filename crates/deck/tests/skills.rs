@@ -105,6 +105,24 @@ fn install_writes_the_skill_for_each_agent_and_is_idempotent() {
 }
 
 #[test]
+fn the_bare_form_and_all_install_for_every_agent() {
+    let sb = Sandbox::new();
+    sb.ok(&["skills", "opencode"]);
+    assert_eq!(listing(&sb.opencode()), ["SKILL.md"]);
+    assert!(!sb.claude().exists());
+
+    sb.ok(&["skills", "--all"]);
+    let all = "claude: installed\nopencode: installed\nantigravity: installed\n";
+    assert_eq!(sb.ok(&["skills", "status"]), all);
+    sb.ok(&["skills", "uninstall", "--all"]);
+    for dir in [sb.claude(), sb.opencode(), sb.antigravity()] {
+        assert!(!dir.exists(), "{}", dir.display());
+    }
+    sb.ok(&["skills", "install", "--all"]);
+    assert_eq!(sb.ok(&["skills", "status"]), all);
+}
+
+#[test]
 fn antigravity_gets_the_shared_skill() {
     let sb = Sandbox::new();
     // `--print` shows the path and the file and writes nothing, not even its parents.

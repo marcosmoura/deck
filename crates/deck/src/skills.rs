@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, bail};
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use deck_core::paths::EnvLookup;
 
 use crate::guide::SKILL;
@@ -21,23 +21,33 @@ use crate::guide::SKILL;
 const NAME: &str = "deck";
 const FILE: &str = "SKILL.md";
 
+/// The arguments of an install: `deck skills <agent>...` and `deck skills install <agent>...`.
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// The agents to install the skill for.
+    #[arg(required_unless_present = "all", conflicts_with = "all", value_enum)]
+    agents: Vec<SkillAgent>,
+    /// Install for every agent.
+    #[arg(long)]
+    all: bool,
+    /// Print what would be written and write nothing.
+    #[arg(long)]
+    print: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum SkillsCommand {
     /// Writes deck's skill into the agents' skills directories (safe to repeat; refreshes an
-    /// older copy).
-    Install {
-        /// The agents to install the skill for.
-        #[arg(required = true, value_enum)]
-        agents: Vec<SkillAgent>,
-        /// Print what would be written and write nothing.
-        #[arg(long)]
-        print: bool,
-    },
+    /// older copy). The same as `deck skills <agent>...`.
+    Install(InstallArgs),
     /// Removes only deck's skill.
     Uninstall {
         /// The agents to remove the skill from.
-        #[arg(required = true, value_enum)]
+        #[arg(required_unless_present = "all", conflicts_with = "all", value_enum)]
         agents: Vec<SkillAgent>,
+        /// Remove from every agent.
+        #[arg(long)]
+        all: bool,
     },
     /// Says for each agent whether deck's skill is installed and current.
     Status,
@@ -48,6 +58,17 @@ pub enum SkillAgent {
     Claude,
     Opencode,
     Antigravity,
+}
+
+impl From<crate::hooks::HookAgent> for SkillAgent {
+    fn from(agent: crate::hooks::HookAgent) -> Self {
+        use crate::hooks::HookAgent;
+        match agent {
+            HookAgent::Claude => Self::Claude,
+            HookAgent::Opencode => Self::Opencode,
+            HookAgent::Antigravity => Self::Antigravity,
+        }
+    }
 }
 
 impl SkillAgent {
@@ -87,11 +108,16 @@ impl SkillAgent {
     }
 }
 
-pub fn run(command: SkillsCommand) -> anyhow::Result<ExitCode> {
+/// Runs `deck skills`: the subcommand, or an install when there is none.
+pub fn run(command: Option<SkillsCommand>, bare: InstallArgs) -> anyhow::Result<ExitCode> {
     let env = |name: &str| std::env::var(name).ok();
-    match command {
-        SkillsCommand::Install { agents, print } => install(&agents, print, &env),
-        SkillsCommand::Uninstall { agents } => uninstall(&agents, &env),
+    match command.unwrap_or(SkillsCommand::Install(bare)) {
+        SkillsCommand::Install(InstallArgs { agents, all, print }) => {
+            install(if all { &SkillAgent::ALL } else { &agents }, print, &env)
+        }
+        SkillsCommand::Uninstall { agents, all } => {
+            uninstall(if all { &SkillAgent::ALL } else { &agents }, &env)
+        }
         SkillsCommand::Status => status(&env),
     }
 }
@@ -205,7 +231,11 @@ fn dedup(agents: &[SkillAgent]) -> Vec<SkillAgent> {
         .collect()
 }
 
-fn install(agents: &[SkillAgent], print: bool, env: EnvLookup<'_>) -> anyhow::Result<ExitCode> {
+pub(crate) fn install(
+    agents: &[SkillAgent],
+    print: bool,
+    env: EnvLookup<'_>,
+) -> anyhow::Result<ExitCode> {
     // Every agent is checked before any is written, so a refusal leaves nothing half done.
     let mut plan = Vec::new();
     for agent in dedup(agents) {

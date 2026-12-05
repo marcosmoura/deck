@@ -56,21 +56,29 @@ On macOS, your terminal app must send Option as Alt, and launchers like Raycast 
 
 ## Agents
 
+To set up every agent at once (deck's hooks and its skill, both described below):
+
+```sh
+deck configure --all
+```
+
+Or name the agents: `deck configure claude opencode`.
+
 For accurate agent status in the sidebar, install deck's hooks once:
 
 ```sh
-deck hooks install claude opencode antigravity
+deck hooks --all
 ```
 
-This edits the agents' config files (keeping a backup); `deck hooks uninstall` undoes it. Antigravity blocks a tool whose `PreToolUse` hook cannot run, so run `deck hooks uninstall antigravity` before removing or moving the deck binary. See [agents](docs/features/agents.md#hooks).
+`deck hooks claude opencode` installs them for the agents you name. This edits the agents' config files (keeping a backup); `deck hooks uninstall` undoes it. Antigravity blocks a tool whose `PreToolUse` hook cannot run, so run `deck hooks uninstall antigravity` before removing or moving the deck binary. See [agents](docs/features/agents.md#hooks).
 
 To let an agent drive deck, install the [deck skill](skills/deck/SKILL.md), or have it read `deck guide`:
 
 ```sh
-deck skills install claude opencode antigravity
+deck skills --all
 ```
 
-Run it again after upgrading deck (`deck skills status` says when the copy is stale); `deck skills uninstall` removes it.
+`deck skills claude` installs it for the agents you name. Run it again after upgrading deck (`deck skills status` says when the copy is stale); `deck skills uninstall` removes it.
 
 The commands it uses are in the [control API](docs/features/control-api.md). Note that any program running as your user can reach deck's socket, so anything inside deck can type into your other terminals.
 

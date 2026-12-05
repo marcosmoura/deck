@@ -130,11 +130,14 @@ The socket lives in the user's own runtime directory, so any process of that use
 
 `skills/deck/SKILL.md` teaches an agent these commands. It is built into the binary: `deck guide` prints it without its front matter, needs no daemon and exits 0, and `deck skills` installs it.
 
-| Command                            | Does                                                                                        |
-| ---------------------------------- | ------------------------------------------------------------------------------------------- |
-| `deck skills install <agent>...`   | Writes the skill; `--print` shows what would be written and writes nothing. Safe to repeat. |
-| `deck skills uninstall <agent>...` | Removes only deck's skill.                                                                  |
-| `deck skills status`               | One line per agent: `installed`, `not installed`, `stale` or `linked to <path>`.            |
+| Command                                     | Does                                                                                                                 |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `deck skills <agent>...`, `--all`           | The same as `deck skills install`.                                                                                   |
+| `deck skills install <agent>...`, `--all`   | Writes the skill; `--all` for every agent; `--print` shows what would be written and writes nothing. Safe to repeat. |
+| `deck skills uninstall <agent>...`, `--all` | Removes only deck's skill.                                                                                           |
+| `deck skills status`                        | One line per agent: `installed`, `not installed`, `stale` or `linked to <path>`.                                     |
+
+Agent names and `--all` cannot be used together. `deck configure <agent>...` (or `--all`) installs the skill and the [hooks](agents.md#hooks) together.
 
 - **Where**: Claude Code `$CLAUDE_CONFIG_DIR/skills/deck` (default `~/.claude/skills/deck`); OpenCode `$OPENCODE_CONFIG_DIR/skills/deck` (default `$XDG_CONFIG_HOME/opencode`, then `~/.config/opencode`); Antigravity `~/.gemini/config/skills/deck`, the shared global directory (the CLI also reads `~/.gemini/antigravity-cli/skills` and `~/.gemini/skills`, which deck does not write). The directory holds one file, `SKILL.md`, written through a temp file renamed into place.
 - **Whose it is**: deck's skill is a directory holding only a `SKILL.md` whose front matter says `name: deck`, or a symlink to one (the `ln -s` install of earlier READMEs) or to nothing. `install` replaces such a symlink with a copy, keeping its target; `uninstall` removes the link alone. Any other `deck` there is the user's: both commands refuse it, with an error, and `status` says it is not deck's skill.

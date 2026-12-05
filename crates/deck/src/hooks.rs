@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
-use clap::{Subcommand, ValueEnum};
+use clap::{Args, Subcommand, ValueEnum};
 use deck_core::agents::{AgentKind, OPENCODE_EVENTS, hook_events};
 use deck_core::paths::{self, EnvLookup};
 use serde_json::{Map, Value, json};
@@ -22,22 +22,33 @@ use serde_json::{Map, Value, json};
 /// tells deck's entries from the user's.
 const MARKER: &str = " agent-event --agent ";
 
+/// The arguments of an install: `deck hooks <agent>...` and `deck hooks install <agent>...`.
+#[derive(Debug, Args)]
+pub struct InstallArgs {
+    /// The agents to install hooks for.
+    #[arg(required_unless_present = "all", conflicts_with = "all", value_enum)]
+    agents: Vec<HookAgent>,
+    /// Install for every agent.
+    #[arg(long)]
+    all: bool,
+    /// Print what would be written and write nothing.
+    #[arg(long)]
+    print: bool,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum HooksCommand {
-    /// Adds deck's hooks to the agents' config files (keeps a backup; safe to repeat).
-    Install {
-        /// The agents to install hooks for.
-        #[arg(required = true, value_enum)]
-        agents: Vec<HookAgent>,
-        /// Print what would be written and write nothing.
-        #[arg(long)]
-        print: bool,
-    },
+    /// Adds deck's hooks to the agents' config files (keeps a backup; safe to repeat). The
+    /// same as `deck hooks <agent>...`.
+    Install(InstallArgs),
     /// Removes only deck's hooks.
     Uninstall {
         /// The agents to remove hooks from.
-        #[arg(required = true, value_enum)]
+        #[arg(required_unless_present = "all", conflicts_with = "all", value_enum)]
         agents: Vec<HookAgent>,
+        /// Remove from every agent.
+        #[arg(long)]
+        all: bool,
     },
     /// Says for each agent whether deck's hooks are installed.
     Status,
@@ -51,7 +62,7 @@ pub enum HookAgent {
 }
 
 impl HookAgent {
-    const ALL: [Self; 3] = [Self::Claude, Self::Opencode, Self::Antigravity];
+    pub(crate) const ALL: [Self; 3] = [Self::Claude, Self::Opencode, Self::Antigravity];
 
     fn kind(self) -> AgentKind {
         match self {
@@ -125,11 +136,16 @@ impl HookAgent {
     }
 }
 
-pub fn run(command: HooksCommand) -> anyhow::Result<ExitCode> {
+/// Runs `deck hooks`: the subcommand, or an install when there is none.
+pub fn run(command: Option<HooksCommand>, bare: InstallArgs) -> anyhow::Result<ExitCode> {
     let env = |name: &str| std::env::var(name).ok();
-    match command {
-        HooksCommand::Install { agents, print } => install(&agents, print, &env),
-        HooksCommand::Uninstall { agents } => uninstall(&agents, &env),
+    match command.unwrap_or(HooksCommand::Install(bare)) {
+        HooksCommand::Install(InstallArgs { agents, all, print }) => {
+            install(if all { &HookAgent::ALL } else { &agents }, print, &env)
+        }
+        HooksCommand::Uninstall { agents, all } => {
+            uninstall(if all { &HookAgent::ALL } else { &agents }, &env)
+        }
         HooksCommand::Status => status(&env),
     }
 }
@@ -886,7 +902,11 @@ fn plugin_status(path: &Path, env: EnvLookup<'_>) -> anyhow::Result<String> {
 
 // --- the commands --------------------------------------------------------------------------
 
-fn install(agents: &[HookAgent], print: bool, env: EnvLookup<'_>) -> anyhow::Result<ExitCode> {
+pub(crate) fn install(
+    agents: &[HookAgent],
+    print: bool,
+    env: EnvLookup<'_>,
+) -> anyhow::Result<ExitCode> {
     for agent in dedup(agents) {
         let (command, absolute) = hook_command(agent, env)?;
         let path = agent.file(env)?;

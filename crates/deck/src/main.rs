@@ -3,6 +3,7 @@
 mod agent_event;
 mod completion;
 mod config_cmd;
+mod configure;
 mod control;
 mod daemon_cmd;
 mod guide;
@@ -114,17 +115,26 @@ enum Command {
         command: config_cmd::ConfigCommand,
     },
     /// Installs, removes and checks the hooks that tell deck what Claude Code, OpenCode and
-    /// Antigravity do.
+    /// Antigravity do. `deck hooks <agent>...` or `deck hooks --all` installs them.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Hooks {
         #[command(subcommand)]
-        command: hooks::HooksCommand,
+        command: Option<hooks::HooksCommand>,
+        #[command(flatten)]
+        install: hooks::InstallArgs,
     },
     /// Installs, removes and checks the skill that teaches Claude Code, OpenCode and
-    /// Antigravity to drive deck.
+    /// Antigravity to drive deck. `deck skills <agent>...` or `deck skills --all` installs it.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Skills {
         #[command(subcommand)]
-        command: skills::SkillsCommand,
+        command: Option<skills::SkillsCommand>,
+        #[command(flatten)]
+        install: skills::InstallArgs,
     },
+    /// Sets agents up for deck: installs the hooks and the skill (`deck hooks`, then
+    /// `deck skills`).
+    Configure(configure::ConfigureArgs),
     /// Reports an agent's hook event from inside deck; used by the hooks. It prints only
     /// Antigravity's `PreToolUse` answer.
     #[command(name = "agent-event", hide = true)]
@@ -206,8 +216,9 @@ fn main() -> ExitCode {
         Some(Command::KillServer { forget }) => control::kill_server(forget),
         Some(Command::Upgrade) => upgrade_cmd::run(),
         Some(Command::Config { command }) => config_cmd::run(command),
-        Some(Command::Hooks { command }) => hooks::run(command),
-        Some(Command::Skills { command }) => skills::run(command),
+        Some(Command::Hooks { command, install }) => hooks::run(command, install),
+        Some(Command::Skills { command, install }) => skills::run(command, install),
+        Some(Command::Configure(args)) => configure::run(&args),
         Some(Command::AgentEvent(args)) => Ok(agent_event::run(&args)),
         Some(Command::Probe { session }) => control::probe(session),
     };
@@ -253,5 +264,30 @@ mod tests {
         assert!(ok(&["kill-session", "x"]) && !ok(&["kill-session"]));
         assert!(ok(&["rename-session", "a", "b"]) && !ok(&["rename-session", "a"]));
         assert!(ok(&["kill-server"]) && ok(&["kill-server", "--forget"]));
+    }
+
+    #[test]
+    fn the_agent_setup_commands_take_agents_or_all() {
+        let ok = |args: &[&str]| {
+            let mut argv = vec!["deck"];
+            argv.extend_from_slice(args);
+            Cli::try_parse_from(argv).is_ok()
+        };
+        for command in ["hooks", "skills", "configure"] {
+            assert!(ok(&[command, "claude", "opencode"]), "{command}");
+            assert!(ok(&[command, "--all"]) && ok(&[command, "--all", "--print"]));
+            assert!(!ok(&[command]), "{command} needs agents or --all");
+            assert!(!ok(&[command, "claude", "--all"]), "{command}");
+            assert!(!ok(&[command, "codex"]), "{command}");
+        }
+        for command in ["hooks", "skills"] {
+            assert!(ok(&[command, "status"]));
+            for action in ["install", "uninstall"] {
+                assert!(ok(&[command, action, "claude"]) && ok(&[command, action, "--all"]));
+                assert!(!ok(&[command, action]) && !ok(&[command, action, "claude", "--all"]));
+            }
+            // A subcommand takes no install arguments before it.
+            assert!(!ok(&[command, "--all", "status"]));
+        }
     }
 }

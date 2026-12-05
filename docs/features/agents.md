@@ -49,13 +49,17 @@ The event also carries an **activity**: one line, at most 400 characters, on wha
 
 ## Hooks
 
-`deck hooks install claude opencode antigravity` makes the agents report what they do, so deck knows when they work, wait for you or finish. It edits only the agents' own config files, only when you run it.
+`deck hooks --all` (or `deck hooks claude opencode antigravity`) makes the agents report what they do, so deck knows when they work, wait for you or finish. It edits only the agents' own config files, only when you run it. `deck configure` installs the hooks and the [skill](control-api.md#agent-skill) together.
 
-| Command                           | What it does                                                                 |
-| --------------------------------- | ---------------------------------------------------------------------------- |
-| `deck hooks install <agent>... `  | Adds deck's hooks; `--print` shows what would be written and writes nothing. |
-| `deck hooks uninstall <agent>...` | Removes only deck's hooks.                                                   |
-| `deck hooks status`               | One line per agent: `installed`, `not installed` or `stale`.                 |
+| Command                                    | What it does                                                                                                                                      |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deck hooks <agent>...`, `--all`           | The same as `deck hooks install`.                                                                                                                 |
+| `deck hooks install <agent>...`, `--all`   | Adds deck's hooks; `--all` for every agent; `--print` shows what would be written and writes nothing.                                             |
+| `deck hooks uninstall <agent>...`, `--all` | Removes only deck's hooks.                                                                                                                        |
+| `deck hooks status`                        | One line per agent: `installed`, `not installed` or `stale`.                                                                                      |
+| `deck configure <agent>...`, `--all`       | Runs `deck hooks install`, then `deck skills install`, for the same agents; `--print` shows both and writes nothing. It stops at the first error. |
+
+Agent names and `--all` cannot be used together.
 
 `--print` prints the whole file as it would be written, not only deck's part: for Claude Code that is your `settings.json` with everything in it, an `env` block with API keys included; for Antigravity it is the whole `hooks.json`, your groups included. Do not paste its output somewhere public.
 
