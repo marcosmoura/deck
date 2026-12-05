@@ -22,6 +22,7 @@ Open tasks the user has not placed in the queue:
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
 - DECK-55 Google Antigravity CLI as an agent
+- DECK-56 Clickable links
 
 ## Tasks
 
@@ -72,6 +73,7 @@ Open tasks the user has not placed in the queue:
 | DECK-53 | Drop Codex, fix the restore listings             | done       | —                                                             | —                                                                            |
 | DECK-54 | Agents working while background work runs        | done       | —                                                             | —                                                                            |
 | DECK-55 | Google Antigravity CLI as an agent               | done       | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
+| DECK-56 | Clickable links                                  | draft spec | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 
 ### Withdrawn
 
@@ -89,6 +91,14 @@ Open tasks the user has not placed in the queue:
 | DECK-47 | Queued frames merged for a slow client              | 26 Nov 2026 | Taken over by [DECK-49](specs/2026-11-26-hardening/00-overview.md) sub-spec 08                                |
 
 ## Notes
+
+### DECK-56
+
+**Clickable links**, asked by the user on 5 Dec 2026: "Some URLs can't be clickable using ctrl+click", then "Links for local file, urls and others"; plain file paths printed as text are wanted too ("yes!").
+
+- What: pass the links programs attach to text (OSC 8) through to the outer terminal, and mark plain URLs and paths of existing files as links that hold across wrapped rows.
+- Why: deck drops OSC 8 links, and the outer terminal cannot join a URL that deck drew on two rows, so file links from agents, `ls --hyperlink` and wrapped URLs do not open.
+- Acceptance: the spec's acceptance criteria; every crate's checks and `just check` pass, and `docs/features/links.md` describes it.
 
 ### DECK-55
 
