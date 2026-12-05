@@ -15,6 +15,7 @@ Every open task, in the order the user set on 22 Nov 2026. The list order is the
 
 Open tasks the user has not placed in the queue:
 
+- DECK-57 Links open on ctrl+click inside deck
 - DECK-32 Harden release credentials
 - DECK-33 Signed releases checked by install.sh
 - DECK-34 Third-party licence notices
@@ -73,6 +74,7 @@ Open tasks the user has not placed in the queue:
 | DECK-54 | Agents working while background work runs        | done       | —                                                             | —                                                                            |
 | DECK-55 | Google Antigravity CLI as an agent               | done       | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
 | DECK-56 | Clickable links                                  | done       | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
+| DECK-57 | Links open on ctrl+click inside deck             | todo       | DECK-56                                                       | —                                                                            |
 
 ### Withdrawn
 
@@ -90,6 +92,14 @@ Open tasks the user has not placed in the queue:
 | DECK-47 | Queued frames merged for a slow client              | 26 Nov 2026 | Taken over by [DECK-49](specs/2026-11-26-hardening/00-overview.md) sub-spec 08                                |
 
 ## Notes
+
+### DECK-57
+
+**Links open on ctrl+click inside deck**, reported by the user on 6 Dec 2026 after DECK-56 merged: "ctrl + click is NOT working! The links are getting correctly highlighted, but they are not clickable!"
+
+- What: deck turns on mouse reporting, so the outer terminal sends a ctrl+click to deck instead of opening the link. The client opens the link under the pointer itself: a left (or right) press with ctrl on a cell of the last draw's link table runs `open` (macOS) or `xdg-open` (Linux) with the URI as its only argument, without a shell, and the click goes no further (not to the program, not to selection or the menu).
+- Why: links are marked but nothing opens them.
+- Acceptance: a ctrl+click on a linked cell gives the open action with that URI and nothing else; on an unlinked cell it behaves as before; `deck-tui` tests cover both; `docs/features/links.md` and `docs/features/keys.md` describe it; `just check` passes.
 
 ### DECK-56
 
