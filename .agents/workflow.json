@@ -19,19 +19,20 @@
   },
   "agents": {
     "explorer": {
-      "model": "haiku"
+      "model": "haiku",
+      "effort": "low"
     },
     "worker": {
-      "model": "sonnet",
+      "model": "opus",
       "effort": "medium"
     },
     "reviewer": {
       "model": "opus",
-      "effort": "medium"
+      "effort": "high"
     },
     "spec-reviewer": {
       "model": "opus",
-      "effort": "medium"
+      "effort": "high"
     }
   },
   "worktrees": {
