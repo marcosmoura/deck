@@ -63,6 +63,8 @@ pub fn notice_span(level: NoticeLevel) -> Duration {
 const WHEEL_LINES: i32 = 3;
 /// The flash when the bottom `+ New` button has no project to open the menu for.
 const NO_PROJECT_FOR_NEW: &str = "no space";
+/// The flash for a ctrl+click on a link whose URI has no scheme, which deck does not open.
+const LINK_WITHOUT_SCHEME: &str = "not opening a link without a scheme";
 
 /// What the event loop must do after the state changed.
 #[derive(Debug, PartialEq, Eq)]
@@ -77,6 +79,8 @@ pub enum Out {
     Notify(Vec<u8>),
     /// Bring the outer terminal's window forward (a notification was clicked).
     Raise,
+    /// Open a link's URI with the system's opener (a ctrl+click on a link).
+    OpenLink(String),
     Exit(Exit),
     /// Attach this client to another session.
     Switch(String),
@@ -783,6 +787,11 @@ impl App {
         Some(Hit { i, grid, cell })
     }
 
+    /// The URI of the link the last draw put on outer-screen cell `(x, y)`, if any.
+    fn link_at(&self, x: u16, y: u16) -> Option<String> {
+        self.links.borrow().get(x, y).map(|l| l.uri.clone())
+    }
+
     /// Whether the right button on a terminal is deck's: its program has no mouse reporting,
     /// Option/Alt is held, or scroll mode is on.
     fn deck_has_right(&self, terminal: TerminalId, mods: ct::KeyModifiers) -> bool {
@@ -917,6 +926,19 @@ impl App {
             && self.bar_covers(event.column, event.row)
         {
             return Vec::new();
+        }
+        // Deck has the mouse, so the outer terminal never sees a ctrl+click: a press with
+        // ctrl on a link drawn there opens it, and the click goes no further.
+        if let ct::MouseEventKind::Down(ct::MouseButton::Left | ct::MouseButton::Right) = event.kind
+            && event.modifiers.contains(ct::KeyModifiers::CONTROL)
+            && let Some(uri) = self.link_at(event.column, event.row)
+        {
+            self.swallow_release = true;
+            if !crate::links::has_scheme(&uri) {
+                self.set_flash(LINK_WITHOUT_SCHEME.into(), now, true);
+                return Vec::new();
+            }
+            return vec![Out::OpenLink(uri)];
         }
         let Some(Hit { i, grid, cell }) = self.terminal_at(event.column, event.row) else {
             return Vec::new();
@@ -1237,6 +1259,13 @@ impl App {
         let how = format!("{why}, shown by the terminal instead");
         let log = self.shown_by_terminal(alert.panel, alert.terminal, &how);
         vec![Out::Notify(alert.fallback), log]
+    }
+
+    /// A link could not be opened: the opener failed, for `why`.
+    pub(crate) fn link_failed(&mut self, why: &str, now: Instant) -> Vec<Out> {
+        self.set_flash(format!("cannot open the link: {why}"), now, true);
+        self.dirty = true;
+        Vec::new()
     }
 
     /// The outer terminal's window was asked to come forward: `what` happened.
@@ -2314,6 +2343,107 @@ mod tests {
     }
 
     const SGR_CLICK: u16 = Modes::MOUSE_CLICK | Modes::SGR_MOUSE;
+
+    /// Puts a link on the 0-based window cell `at`, as a draw would leave it.
+    fn put_link(a: &App, at: (u16, u16), uri: &str) {
+        let link = std::rc::Rc::new(crate::links::Link::new(TerminalId(4), uri, (0, 0)));
+        let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 80, 24));
+        let mut table = a.links.borrow_mut();
+        table.propose(at, &link);
+        table.mark(0, &mut buf);
+        table.settle(&mut buf, ratatui::style::Color::Reset);
+    }
+
+    fn with_mods(event: ct::Event, modifiers: ct::KeyModifiers) -> ct::Event {
+        match event {
+            ct::Event::Mouse(m) => ct::Event::Mouse(ct::MouseEvent { modifiers, ..m }),
+            other => other,
+        }
+    }
+
+    #[test]
+    fn a_ctrl_click_on_a_link_opens_it_and_goes_no_further() {
+        use ct::MouseButton::{Left, Right};
+        let now = Instant::now();
+        let ctrl = ct::KeyModifiers::CONTROL;
+        for button in [Left, Right] {
+            let mut a = app();
+            // The program wants the mouse: a click would otherwise be its own.
+            show(&mut a, SGR_CLICK, 0, 0);
+            put_link(&a, (4, 2), "https://example.com");
+            let down = with_mods(mouse(ct::MouseEventKind::Down(button), 5, 3), ctrl);
+            let up = with_mods(mouse(ct::MouseEventKind::Up(button), 5, 3), ctrl);
+            assert_eq!(
+                a.on_event(down, now),
+                [Out::OpenLink("https://example.com".into())]
+            );
+            assert!(a.on_event(up, now).is_empty(), "{button:?}");
+            assert!(a.context.is_none());
+        }
+    }
+
+    #[test]
+    fn a_ctrl_click_on_a_link_wins_over_selection_and_the_menu() {
+        use ct::MouseButton::{Left, Right};
+        let now = Instant::now();
+        let ctrl = ct::KeyModifiers::CONTROL;
+        let mut a = app();
+        // No mouse reporting: a plain left press would select, a right press open the menu.
+        show(&mut a, 0, 0, 0);
+        put_link(&a, (4, 2), "https://example.com");
+        for button in [Left, Right] {
+            let down = with_mods(mouse(ct::MouseEventKind::Down(button), 5, 3), ctrl);
+            assert_eq!(
+                a.on_event(down, now),
+                [Out::OpenLink("https://example.com".into())]
+            );
+            let up = with_mods(mouse(ct::MouseEventKind::Up(button), 5, 3), ctrl);
+            assert!(a.on_event(up, now).is_empty());
+            assert!(a.text_sel.is_none(), "{button:?}");
+            assert!(a.context.is_none(), "{button:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_without_a_scheme_is_not_opened() {
+        use ct::MouseButton::Left;
+        let now = Instant::now();
+        let mut a = app();
+        show(&mut a, SGR_CLICK, 0, 0);
+        put_link(&a, (4, 2), "/etc/hosts");
+        let down = with_mods(
+            mouse(ct::MouseEventKind::Down(Left), 5, 3),
+            ct::KeyModifiers::CONTROL,
+        );
+        assert!(a.on_event(down, now).is_empty());
+        assert_eq!(
+            a.flash.as_ref().map(|(text, _)| text.as_str()),
+            Some(LINK_WITHOUT_SCHEME)
+        );
+        // The release is swallowed: the program never had the press.
+        let up = mouse(ct::MouseEventKind::Up(Left), 5, 3);
+        assert!(a.on_event(up, now).is_empty());
+    }
+
+    #[test]
+    fn a_click_without_ctrl_or_off_a_link_is_unchanged() {
+        use ct::MouseButton::Left;
+        let now = Instant::now();
+        let mut a = app();
+        show(&mut a, SGR_CLICK, 0, 0);
+        put_link(&a, (4, 2), "https://example.com");
+        // On the link without ctrl: the program's click.
+        let down = mouse(ct::MouseEventKind::Down(Left), 5, 3);
+        assert_eq!(a.on_event(down, now), [input(b"\x1b[<0;5;3M")]);
+        let up = mouse(ct::MouseEventKind::Up(Left), 5, 3);
+        assert_eq!(a.on_event(up, now), [input(b"\x1b[<0;5;3m")]);
+        // With ctrl off the link: the program's ctrl+click.
+        let down = with_mods(
+            mouse(ct::MouseEventKind::Down(Left), 7, 3),
+            ct::KeyModifiers::CONTROL,
+        );
+        assert_eq!(a.on_event(down, now), [input(b"\x1b[<16;7;3M")]);
+    }
 
     #[test]
     fn scroll_mode_keys_scroll_and_none_reach_the_terminal() {

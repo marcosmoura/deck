@@ -156,7 +156,7 @@ The wheel works over any terminal, focused or not, and never enters scroll mode:
 
 A click in an unfocused terminal focuses it and is not sent to the program ([layout](layout.md#focus)); the wheel scrolls the terminal under the pointer. Clicks, releases, drags and motion inside the focused terminal go to programs that asked for them, with coordinates relative to the terminal's screen (inside its border, if it has one; SGR encoding when the program asked for it, X10 otherwise). Events on the sidebar, its separator or the floating bar are never sent: a press on the bar reaches no program and starts no selection or drag, while a selection or drag already in progress goes on across it. When the outer terminal gains or loses focus, a program that asked for focus reporting gets `ESC[I` or `ESC[O` (a focus report does not move a scrolled-back terminal).
 
-The outer terminal's link gesture (ctrl+click or cmd+click) opens [links](links.md) while deck has the mouse, as long as the outer terminal handles that gesture itself rather than reporting the click to deck. This depends on the outer terminal and its settings; ctrl+click already opens unwrapped URLs inside deck in common setups.
+**Ctrl+click** on a [link](links.md) (left or right button) opens it with the system's opener (`open` on macOS, `xdg-open` on Linux); the click goes to nothing else. Deck has the mouse, so the outer terminal reports the click instead of opening the link itself. A ctrl+click anywhere else goes to the program as before.
 
 ## Selecting and copying
 

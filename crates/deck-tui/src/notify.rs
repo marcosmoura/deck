@@ -118,7 +118,7 @@ fn find(name: &str, path: &OsString) -> Option<PathBuf> {
 
 /// Starts `cmd` with no input or output, and waits for it on a thread of its own (so it never
 /// lingers as a zombie), which runs `failed` when it ends with an error.
-fn spawn_watched(
+pub(crate) fn spawn_watched(
     name: &'static str,
     cmd: &mut Command,
     failed: impl FnOnce(String) + Send + 'static,

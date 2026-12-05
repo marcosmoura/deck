@@ -492,6 +492,7 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
                 // deck's own notification failed (not allowed, say): the terminal shows it.
                 Helped::NotifyFailed(alert, why) => app.notification_failed(*alert, &why),
                 Helped::Raised(what) => App::raised(&what),
+                Helped::OpenFailed(why) => app.link_failed(&why, Instant::now()),
             },
             Some(answers) = colors_rx.recv() => {
                 app.on_late_colors(&answers);
@@ -534,6 +535,7 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
                 }
                 Out::SystemNotify(alert) => system_notify(&alert, &ctx),
                 Out::Raise => raise_window(&ctx),
+                Out::OpenLink(uri) => open_link(&uri, &ctx),
                 Out::Exit(exit) => break 'run exit,
             }
         }
@@ -911,6 +913,8 @@ enum Helped {
     NotifyFailed(Box<notify::SystemAlert>, String),
     /// The outer terminal's window was asked to come forward: what happened, for the log.
     Raised(String),
+    /// A link could not be opened, and why.
+    OpenFailed(String),
 }
 
 /// Shows deck's own notification. When it cannot be shown, the alert comes back to the
@@ -925,6 +929,28 @@ fn system_notify(alert: &notify::SystemAlert, ctx: &Ctx) {
         Some(notifier) => notify::show(notifier, alert, &ctx.socket, failed),
         None => failed("no notifier".into()),
     }
+}
+
+/// The program that opens a URI with the user's default application.
+const OPENER: &str = if cfg!(target_os = "macos") {
+    "/usr/bin/open"
+} else {
+    "xdg-open"
+};
+
+/// Opens a link's URI (printable ASCII with a scheme, see `App::on_mouse`) with [`OPENER`],
+/// given as its only argument and never through a shell. A failure comes back to the client's
+/// loop, which flashes it.
+fn open_link(uri: &str, ctx: &Ctx) {
+    let back = ctx.helpers.clone();
+    let mut cmd = std::process::Command::new(OPENER);
+    // In a process group of its own, so a browser `xdg-open` starts in the foreground is not
+    // the outer terminal's and does not end with it.
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    cmd.arg(uri);
+    notify::spawn_watched("link opener", &mut cmd, move |why| {
+        let _ = back.send(Helped::OpenFailed(why));
+    });
 }
 
 /// Brings the outer terminal's window forward, off the client's loop: the terminal app can

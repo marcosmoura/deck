@@ -194,6 +194,17 @@ impl LinkTable {
     }
 }
 
+/// Whether `uri` starts with a scheme (`letter (letter | digit | + - .)* :`), so the program
+/// that opens it can never read it as an option.
+pub fn has_scheme(uri: &str) -> bool {
+    let Some((scheme, _)) = uri.split_once(':') else {
+        return false;
+    };
+    let mut chars = scheme.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +226,29 @@ mod tests {
             Link::new(TerminalId(1), "https://example.com", (4, 4)),
         ] {
             assert_ne!(a.id, other.id);
+        }
+    }
+
+    #[test]
+    fn only_a_uri_with_a_scheme_is_opened() {
+        for uri in [
+            "https://example.com",
+            "file:///etc/hosts",
+            "mailto:a@b.c",
+            "x-y.z+1:q",
+        ] {
+            assert!(has_scheme(uri), "{uri}");
+        }
+        for uri in [
+            "-a",
+            "-aCalculator",
+            "/etc/hosts",
+            "1http://x",
+            ":x",
+            "a b:c",
+            "noscheme",
+        ] {
+            assert!(!has_scheme(uri), "{uri}");
         }
     }
 }
