@@ -170,7 +170,7 @@ change.
    agents' own usage commands (decision 12); OpenCode reports none, so its block has no usage
    rows. There is no Profile header.
 6. **Right of each agent terminal (user).** Each terminal with an agent gets its own column on its
-   right, inside its grid box; the terminal gets narrower (the agent sees the new size). It hides
+   right, inside its own rect of the grid; the terminal gets narrower (the agent sees the new size). It hides
    by itself while the terminal would keep fewer than 80 columns, and comes back when there is
    room.
 7. **Config, a key, fixed width (user).** `[agent_sidebar] enabled = true` and `width = 40`; the
@@ -229,7 +229,8 @@ change.
     column is shown for a hooked terminal (decision 10) whose column is not
     hidden, while `[agent_sidebar] enabled`.
 17. **No selection in the column (lead).** The column has no selectable rows, so DECK-58's
-    selection colour does not appear in it; the header under the pointer gets `element`, the bars
+    selection colour does not appear in it; the header under the pointer gets DECK-58's hover (`element`; the `hover`
+    role in the bordered look), the bars
     and the running spinner use `accent`, and DECK-58's command palette lists
     `toggle_agent_sidebar`.
 

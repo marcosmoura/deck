@@ -13,11 +13,11 @@ appears on its right with the directory and branch at the bottom, the first prom
 once the agent has one, and a muted `…` for each section the agent will fill once it reports; the
 agent redraws narrower. Without the hooks there is no column. `prefix i` hides and shows
 it; narrowing the window below 120 columns hides it by itself. In a grid, each agent terminal has
-its own column inside its box. The sections themselves fill in sub-specs 03 to 06.
+its own column inside its own rect, under its title row. The sections themselves fill in sub-specs 03 to 06.
 
 Crates: `deck-core` (`layout.rs`, `icons.rs`, `config.rs` actions), `deck-daemon` (PTY sizing in
-the layout pass), `deck-tui` (new `agent_column.rs`, `draw.rs`, `app.rs`, `graphics.rs`,
-`help`), and the icon assets.
+the layout pass), `deck-tui` (new `agent_column.rs`, `draw.rs`, `app.rs`, `graphics.rs`),
+and the icon assets.
 
 Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come from the rects),
 `draw::draw_grid`, DECK-58's `surface.rs` and `App::filled()`, `sidebar::icon_slot`,
@@ -43,8 +43,9 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
    appearing or cleared, `info_hidden`, a config reload, a resize) goes through the existing
    layout pass and its PTY resize checks.
 3. Clicks, the wheel and text selection inside `term` map to the terminal as today; inside the
-   column they never reach the program. Scroll mode and copy mode use `term`. Border drags are
-   unchanged (the column is inside the box).
+   column they never reach the program. Scroll mode and copy mode use `term`. Boundary drags
+   (DECK-58 part 05: the gap column and the title row) are unchanged, since the column is inside
+   the terminal's inner rect.
 
 ### Drawing (deck-tui, new `agent_column.rs`)
 
@@ -67,14 +68,15 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
      always shows.
 6. Section headers: the caret icon (the existing `Expanded`/`Collapsed` icons, two cells, then a
    space) and the name in bold, with a right-aligned muted value when the section has one. A left
-   click on a header row folds or unfolds it; the header under the pointer has the `element`
-   background. Folds are client state per terminal, start as the overview says (MCP folded, the
+   click on a header row folds or unfolds it; the header under the pointer is drawn with DECK-58's
+   `surface::hover_row` (`element` in the filled look, the `hover` role in the bordered look). Folds are client state per terminal, start as the overview says (MCP folded, the
    others open), and are forgotten when the terminal leaves the session view.
 7. Text in a row is cut by display cells, wide characters never split; a right-aligned value
    takes precedence over the left text, which is cut with `…`. Control characters never reach the
    screen (the daemon cleaned them; the client does not rely on it and drops any that remain).
 8. Icons follow the client's tier (DECK-20): images in Ghostty and kitty, glyphs elsewhere, in
-   `icon_slot`'s two cells. New icons, Hugeicons 4.4.0 stroke-rounded (MIT) like the others, with
+   `icon_slot`'s two cells, drawn through `sidebar::icon_slot` so that they darken with the rest
+   under a dialog's backdrop (DECK-58 part 04). New icons, Hugeicons 4.4.0 stroke-rounded (MIT) like the others, with
    their masks made by the README's steps and glyphs in `icons::unicode` and `icons::nerd`:
    `Tick` (`tick-02`, glyph `✓`), `Cross` (`cancel-01`, `×`), `Stop` (`stop`, `■`), `Dot`
    (`circle`, filled, `●`). The running mark is the existing spinner. If a named Hugeicon does not
@@ -84,18 +86,20 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
    clock; this sub-spec adds the timer rule, like the spinner's: it stops when no visible column
    shows a running clock).
 
-### The key and the help
+### The key
 
 10. New action `toggle_agent_sidebar`, default key `i` after the prefix, in `[keys]` and
     `default.toml` ("Show or hide the agent column of the focused terminal"). It sends
     `Action::ToggleAgentSidebar` for the focused terminal; with no agent there it flashes
-    `no agent in this terminal` as a toast. DECK-58's command palette lists it in the Panels group.
+    `no agent in this terminal` as a toast. DECK-58's command palette lists it in the Panels group: the palette reads
+    `DEFAULT_BINDINGS`, so the action's `HelpGroup::Panels` entry is all it needs. `i` is free in
+    DECK-58's new default keys (its part 12).
 
 ## Screen
 
 Filled look, default width 40, a Claude Code terminal before its first report, then with a title
 (`░` is `panel`; the terminal is on the left, the column on the right; `▶`/`▼` are the caret
-icons, `…` muted):
+icons, `…` muted; the `│` only mark where the two rects begin and end, nothing is drawn there):
 
 ```text
 │ terminal (PTY 80 columns or more) │░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│
@@ -110,21 +114,21 @@ icons, `…` muted):
 │                                   │░░~/Projects/deck:main                ░░│  ← muted
 ```
 
-A grid of two terminals, the left one running an agent, each inside its box; the right one is a
-shell and has no column:
+A grid of two terminals in the filled look (not to scale): the left one runs an agent, the right
+one is a shell and has no column. DECK-58's title row spans the terminal and its column, and the
+column ends at the gap column:
 
 ```text
-╭─ ⠹  claude · Fix the login bug ────────────────────╮╭─ 2 ─────────────────╮
-│ terminal                 │░░ Fix the login bug   ░░││ $                   │
-│                          │░░ …                   ░░││                     │
-╰──────────────────────────────────────────────────╯╰─────────────────────╯
+┃ 1 ✻  claude · Fix the login bug              ⠹     2 ❯  zsh
+ terminal                 ░░Fix the login bug  ░░    $
+                          ░░…                  ░░
 ```
 
-Bordered look (no truecolor or no OSC 11 answer): the same rows on the default background, with a
+Bordered look (no truecolor, colours not answered, or `[theme] look = "bordered"`): the same rows on the default background, with a
 `│` in `border` as the column's first cell.
 
 A window too narrow (the terminal would keep fewer than 80 columns): no column, the terminal
-takes the whole box.
+takes its whole inner rect.
 
 ## Acceptance criteria
 
@@ -139,7 +143,8 @@ takes the whole box.
       `SessionStart`; the capture shows the column with the pending sections and the directory and
       branch of a temp git repository; `prefix i` hides it and the capture shows the full-width
       terminal; a window narrowed under 120 columns shows no column.
-- [ ] End-to-end: a 2-terminal grid with one agent shows one column, inside that terminal's box.
+- [ ] End-to-end: a 2-terminal grid with one agent shows one column, inside that terminal's rect and under
+      its title row.
 - [ ] End-to-end: a click on a section header folds it (the `…` row goes) and a second click
       unfolds it; the click never reaches the program (the fake agent logs no mouse input).
 - [ ] The new icons have masks and glyphs; the README lists them; `graphics::mask` covers them.

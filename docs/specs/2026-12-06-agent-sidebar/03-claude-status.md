@@ -92,7 +92,7 @@ reading and 500 ms budget), the agent listing's process rules (`server/listing.r
 10. With a `window` (sub-spec 06): row 1 is the used share in bold (`12.3%`, one decimal) and,
     right-aligned and muted, `<used> / <window>`; row 2 is the bar, the full text width,
     `used / window` of its cells filled (at least one when `used > 0`), the filled part `accent`,
-    the rest `element` (filled look) or `bright-black` (bordered look); in the `Unicode` tier `█`
+    the rest `element` (filled look) or `muted` (bordered look); in the `Unicode` tier `█`
     and `░` in those colours, else cells with a background colour. Without a window (`0`): one
     row, `<used> tokens`, the number in bold. Token counts use the short form: under 1000 as is,
     under 999 500 in `K` rounded, else `M` with one decimal (`950`, `82K`, `1.0M`).
