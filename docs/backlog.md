@@ -6,11 +6,12 @@ The rules (statuses, dependencies, picking the next task, keeping it current) ar
 
 ## Queue
 
-Every open task, in the order the user set on 22 Nov 2026. The list order is the priority; adding or removing an item needs no renumbering.
+Every open task, in the order the user set on 22 Nov 2026 (DECK-59 placed after DECK-58 on 6 Dec 2026). The list order is the priority; adding or removing an item needs no renumbering.
 
 1. DECK-58 Uniform TUI in OpenCode's style
-2. DECK-41 Flaky test of the output pause during an upgrade
-3. DECK-49 Hardening for daily use
+2. DECK-59 Agent sidebar for every agent terminal
+3. DECK-41 Flaky test of the output pause during an upgrade
+4. DECK-49 Hardening for daily use
 
 ### Not ordered yet
 
@@ -23,7 +24,6 @@ Open tasks the user has not placed in the queue:
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
 - DECK-55 Google Antigravity CLI as an agent
-- DECK-59 Agent sidebar for every agent terminal
 
 ## Tasks
 
