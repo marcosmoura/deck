@@ -1,0 +1,4 @@
+# Local only: they show the machine they were captured on, or are built from files that do.
+compare.html
+deck-before-*.ansi
+opencode-09-sessions-all.ansi

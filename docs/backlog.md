@@ -76,7 +76,7 @@ Open tasks the user has not placed in the queue:
 | DECK-55 | Google Antigravity CLI as an agent               | done       | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
 | DECK-56 | Clickable links                                  | done       | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck             | done       | DECK-56                                                       | —                                                                            |
-| DECK-58 | Uniform TUI in OpenCode's style                  | needs spec | —                                                             | —                                                                            |
+| DECK-58 | Uniform TUI in OpenCode's style                  | draft spec | —                                                             | [uniform-tui](specs/2026-12-06-uniform-tui/00-overview.md)                   |
 | DECK-59 | Agent sidebar for every agent terminal           | ready      | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
 
 ### Withdrawn
@@ -348,9 +348,9 @@ Open tasks the user has not placed in the queue:
 
 **Uniform TUI in OpenCode's style**, asked by the user on 6 Dec 2026: "I'd like to redesign the TUI, to have a more uniform design. The inspiration should be OpenCode TUI."
 
-- What: a uniform look for every surface deck draws, matching OpenCode's TUI. The first spec (6 Dec 2026) was written from summaries of OpenCode's code instead of its real screens; its branch was discarded by the user ("nothing related to the OpenCode UI… colors don't match, the highlighted button don't have correct contrast") and the spec removed at their request. The user will give the instructions for the new spec.
+- What: a uniform look for every surface deck draws, matching OpenCode's TUI. The first spec (6 Dec 2026) was written from summaries of OpenCode's code instead of its real screens; its branch was discarded by the user ("nothing related to the OpenCode UI… colors don't match, the highlighted button don't have correct contrast") and the spec removed at their request. The second spec (6 Dec 2026) was designed with the user screen by screen against real captures of OpenCode and yazi, which are kept in the spec.
 - Why: every surface was built by a different spec and looks it.
-- Acceptance: set by the new spec.
+- Acceptance: set by the spec.
 
 ### DECK-59
 
