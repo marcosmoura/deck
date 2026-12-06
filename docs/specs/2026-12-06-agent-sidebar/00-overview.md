@@ -97,16 +97,17 @@ Sources:
 - deck today: [agents](../../features/agents.md), [architecture](../../architecture.md#agents);
   the hooks `deck hooks install` writes; `TerminalView.cwd`; the daemon's agent listing, which
   already runs an agent's CLI (`opencode api session.list`) safely; no model, tokens, subagent
-  list or branch anywhere (`PROTOCOL_VERSION` 33).
+  list or branch anywhere (`PROTOCOL_VERSION` 34 once DECK-58 is merged).
 
 ## Builds on
 
-- DECK-58, the TUI redesign: the column uses its surface shades, its filled and bordered looks
-  and its hint format. Its first spec was stopped and removed on 6 Dec 2026 and is being written
-  again; the names this spec uses for it (`panel`, `element`, `App::filled()`, `surface.rs`, the
-  end-to-end harness switch) come from that first draft. Before this spec starts they are checked
-  against DECK-58's new spec, and this spec is updated (`docs(spec): update agent-sidebar`).
-  DECK-58 must be merged first.
+- [DECK-58, the uniform TUI](../2026-12-06-uniform-tui/00-overview.md): the column uses its
+  shades (`panel`, `element`), its filled and bordered looks (`App::filled()`,
+  `deck-tui/src/surface.rs`), its hint format, its toasts and its command palette. It also
+  changes the grid this spec carves: a terminal of a panel with several has a title row and a
+  gap column in place of a border, and `layout::inner(rect, n, area)` returns the inner rect.
+  This spec was checked against it on 6 Dec 2026, when DECK-58 was approved. DECK-58 must be
+  merged first.
 - [DECK-06 agent status](../2026-11-22-agent-status/00-overview.md),
   [DECK-13](../../backlog.md#deck-13) and [DECK-50 agent activity](../2026-11-26-agent-activity/00-overview.md):
   `deck agent-event`, `deck hooks`, the OpenCode TUI plugin, `Request::AgentEvent`, `AgentState`.
@@ -220,16 +221,17 @@ change.
     subagent and Antigravity a failed `invoke_subagent` call; Claude Code reports only running and
     done, so its tally leaves out `× n errors` (decision 2).
 16. **The column is carved by one pure function (lead).** `deck_core::layout::agent_split(rect, n,
-    width)` splits a terminal's rect (its border decided by the terminal count, as the PTY size is
-    today, never by the client's look) into the terminal's inner rect and the column, or leaves it
+    area, width)` splits a terminal's rect (its title row and gap column decided by the terminal
+    count and the panel area, as the PTY size is, never by the client's look) into the terminal's
+    inner rect and the column, or leaves it
     whole when fewer than 80 terminal columns or 8 rows would remain. The daemon (PTY size) and
     the client (drawing) both call it with the same inputs, as they call `layout` today. The
     column is shown for a hooked terminal (decision 10) whose column is not
     hidden, while `[agent_sidebar] enabled`.
 17. **No selection in the column (lead).** The column has no selectable rows, so DECK-58's
     selection colour does not appear in it; the header under the pointer gets `element`, the bars
-    and the running spinner use `accent`, and the help lists `toggle_agent_sidebar` in DECK-58's
-    hint format.
+    and the running spinner use `accent`, and DECK-58's command palette lists
+    `toggle_agent_sidebar`.
 
 ## Sub-specs
 

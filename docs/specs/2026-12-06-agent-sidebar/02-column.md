@@ -27,9 +27,10 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
 
 ### Carving (deck-core, both sides)
 
-1. New `layout::agent_split(rect: Rect, n: usize, width: u16) -> Split`: the terminal's inner
-   rect (`layout::inner(rect, n)`, so inside its border exactly when `n >= 2`, as the PTY size is
-   computed today) loses its rightmost `width` columns to the column. `Split::Whole(inner)` when
+1. New `layout::agent_split(rect: Rect, n: usize, area: Rect, width: u16) -> Split`: the
+   terminal's inner rect (DECK-58's `layout::inner(rect, n, area)`: the rect without its title
+   row and gap column when `n >= 2`, as the PTY size is computed) loses its rightmost `width`
+   columns to the column. The title row still spans the terminal and its column. `Split::Whole(inner)` when
    fewer than 80 columns or 8 rows would remain for the terminal, else `Split::Column { term,
    column }`. Pure, unit-tested with the grid shapes. The client's look (filled or bordered) never
    changes the split: it only changes what is drawn inside the column's fixed width.
@@ -88,7 +89,7 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
 10. New action `toggle_agent_sidebar`, default key `i` after the prefix, in `[keys]` and
     `default.toml` ("Show or hide the agent column of the focused terminal"). It sends
     `Action::ToggleAgentSidebar` for the focused terminal; with no agent there it flashes
-    `no agent in this terminal`. The help lists it in the Panel group in DECK-58's hint format.
+    `no agent in this terminal` as a toast. DECK-58's command palette lists it in the Panels group.
 
 ## Screen
 
@@ -127,7 +128,8 @@ takes the whole box.
 
 ## Acceptance criteria
 
-- [ ] `agent_split` unit tests: one terminal (no border), a 2×2 grid (border), the 80-column and
+- [ ] `agent_split` unit tests: one terminal (no title row), a 2×2 grid (title rows and the gap
+      column), the 80-column and
       8-row limits, widths 24 and 80; its `term` equals what the daemon gives the PTY.
 - [ ] The daemon sizes an agent terminal's PTY to `term` (daemon test: a terminal gets a hook
       agent state, its PTY narrows by 40; `ToggleAgentSidebar` widens it back; the agent leaving
@@ -155,8 +157,8 @@ takes the whole box.
 - `deck-tui`: unit tests of `agent_column` drawing into a buffer (title cut by cells with a wide
   character, directory cut from the left, branch kept, rows cut from the bottom, pending rows,
   folds, bordered look), hit-testing of header rows.
-- End-to-end (`crates/deck/tests/`): the scenarios above, filled look opted in with DECK-58's
-  harness switch, plus one in the bordered look.
+- End-to-end (`crates/deck/tests/`): the scenarios above in the filled look (the harness answers
+  its colours by default), plus one in the bordered look (`silent_colors()`).
 
 ## Notes
 
@@ -170,7 +172,6 @@ takes the whole box.
   (`SessionStart` for Claude Code and Antigravity, `session.created` or the first status event for
   OpenCode), then the PTY resizes; Claude Code, OpenCode and `agy` all redraw on a resize. An
   agent without hooks keeps the full width (overview decision 10).
-- DECK-58 (the TUI redesign) is being specified again: its first spec was stopped and removed on
-  6 Dec 2026. The names used here for its look (`panel`, `element`, `App::filled()`,
-  `surface.rs`, the harness switch, the hint format) come from that first draft; they are checked
-  against DECK-58's new spec, and this sub-spec updated, before this spec starts.
+- The names used here for DECK-58's look (`panel`, `element`, `App::filled()`, `surface.rs`) were
+  checked against its approved spec on 6 Dec 2026. In its bordered look a line is drawn inside
+  the same rect, so the column's `│` on its first column fits it.
