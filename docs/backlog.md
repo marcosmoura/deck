@@ -77,7 +77,7 @@ Open tasks the user has not placed in the queue:
 | DECK-56 | Clickable links                                  | done       | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck             | done       | DECK-56                                                       | —                                                                            |
 | DECK-58 | Uniform TUI in OpenCode's style                  | needs spec | —                                                             | —                                                                            |
-| DECK-59 | Agent sidebar for every agent terminal           | draft spec | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
+| DECK-59 | Agent sidebar for every agent terminal           | ready      | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
 
 ### Withdrawn
 
