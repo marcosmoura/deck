@@ -106,7 +106,13 @@ Sources:
   `deck-tui/src/surface.rs`), its hint format, its toasts and its command palette. It also
   changes the grid this spec carves: a terminal of a panel with several has a title row and a
   gap column in place of a border, and `layout::inner(rect, n, area)` returns the inner rect.
-  This spec was checked against it on 6 Dec 2026, when DECK-58 was approved. DECK-58 must be
+  DECK-58's part 13 (added at the user's request during its build) makes each terminal a block
+  on the `panel` shade with one cell of padding around it (a gap row between terminals one above
+  the other; a single terminal padded on its left and right only), and the gap row, not the
+  title row, is the row boundary; `inner` keeps its signature and returns the block without its
+  title row. In the filled look the column sits inside the block, on its shade.
+  This spec was checked against it on 6 Dec 2026, when DECK-58 was approved, and again after
+  its part 13. DECK-58 must be
   merged first.
 - [DECK-06 agent status](../2026-11-22-agent-status/00-overview.md),
   [DECK-13](../../backlog.md#deck-13) and [DECK-50 agent activity](../2026-11-26-agent-activity/00-overview.md):

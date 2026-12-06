@@ -28,8 +28,9 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
 ### Carving (deck-core, both sides)
 
 1. New `layout::agent_split(rect: Rect, n: usize, area: Rect, width: u16) -> Split`: the
-   terminal's inner rect (DECK-58's `layout::inner(rect, n, area)`: the rect without its title
-   row and gap column when `n >= 2`, as the PTY size is computed) loses its rightmost `width`
+   terminal's inner rect (DECK-58's `layout::inner(rect, n, area)`: the terminal's block (its
+   tile inside DECK-58 part 13's padding, without its gap column and gap row) without its title
+   row when `n >= 2`, as the PTY size is computed) loses its rightmost `width`
    columns to the column. The title row still spans the terminal and its column. `Split::Whole(inner)` when
    fewer than 80 columns or 8 rows would remain for the terminal, else `Split::Column { term,
    column }`. Pure, unit-tested with the grid shapes. The client's look (filled or bordered) never
@@ -44,8 +45,9 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
    layout pass and its PTY resize checks.
 3. Clicks, the wheel and text selection inside `term` map to the terminal as today; inside the
    column they never reach the program. Scroll mode and copy mode use `term`. Boundary drags
-   (DECK-58 part 05: the gap column and the title row) are unchanged, since the column is inside
-   the terminal's inner rect.
+   (DECK-58 parts 05 and 13: the gap column and the gap row) are unchanged, since the column is
+   inside the terminal's inner rect. In the filled look the column is drawn on the block's
+   `panel` shade.
 
 ### Drawing (deck-tui, new `agent_column.rs`)
 
