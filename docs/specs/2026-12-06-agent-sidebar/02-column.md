@@ -12,7 +12,7 @@ column 40 columns wide appears on its right with the directory and branch at the
 first prompt as the title once the agent has one, and a muted `…` for each section the agent will
 fill once it reports (with hooks installed); the agent redraws narrower. `prefix i` hides and shows
 it; narrowing the window below 120 columns hides it by itself. In a grid, each agent terminal has
-its own column inside its box. The sections themselves fill in sub-specs 03 to 07.
+its own column inside its box. The sections themselves fill in sub-specs 03 to 06.
 
 Crates: `deck-core` (`layout.rs`, `icons.rs`, `config.rs` actions), `deck-daemon` (PTY sizing in
 the layout pass), `deck-tui` (new `agent_column.rs`, `draw.rs`, `app.rs`, `graphics.rs`,
@@ -52,7 +52,7 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
    pending is left out, overview decision 2):
    - the title, bold, at most 2 rows, cut with `…` by display cells; `AgentInfo.title`, else the
      agent state's first prompt, else nothing;
-   - the sections of sub-specs 03 to 07, in the order Context, MCP, Profile, Subagents; a section
+   - the sections of sub-specs 03 to 06, in the order Context, MCP, Provider, Subagents; a section
      still in `AgentInfo::pending` is its header and one muted `…` row (sub-spec 01 requirement
      3); with no info yet, the pending sections are `agent_info::fills(kind)`;
    - the last row: the directory (the terminal's `cwd`, `~` for the home directory, cut from the
@@ -100,10 +100,7 @@ icons, `…` muted):
 │                                   │░░▼ Context                           ░░│  ← header, bold
 │                                   │░░…                                   ░░│  ← pending, muted
 │                                   │░░                                    ░░│
-│                                   │░░▼ Profile                           ░░│
-│                                   │░░…                                   ░░│
-│                                   │░░                                    ░░│
-│                                   │░░▼ Subagents                         ░░│
+│                                   │░░▼ Provider                          ░░│
 │                                   │░░…                                   ░░│
 │                                   │░░            (blank rows)            ░░│
 │                                   │░░~/Projects/deck:main                ░░│  ← muted
@@ -141,7 +138,7 @@ takes the whole box.
       unfolds it; the click never reaches the program (the fake agent logs no mouse input).
 - [ ] The new icons have masks and glyphs; the README lists them; `graphics::mask` covers them.
 - [ ] `docs/features/agent-sidebar.md` exists (the column, the key, the config, the 80-column
-      rule, the sections as placeholders for 03 to 07), `docs/index.md` lists it,
+      rule, the sections as placeholders for 03 to 06), `docs/index.md` lists it,
       `docs/features/keys.md`, `config.md` and `layout.md` are updated, and `docs/architecture.md`
       Layout and Client describe `agent_split` and the column.
 - [ ] `cargo clippy -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings` and
@@ -167,3 +164,7 @@ takes the whole box.
   (`info_hidden` is lost and every column comes back).
 - Starting `claude` in a shell narrows the terminal about a second later (the process tick finds
   it, then the PTY resizes); Claude Code, OpenCode and `agy` all redraw on a resize.
+- DECK-58 (the TUI redesign) is being specified again: its first spec was stopped and removed on
+  6 Dec 2026. The names used here for its look (`panel`, `element`, `App::filled()`,
+  `surface.rs`, the harness switch, the hint format) come from that first draft; they are checked
+  against DECK-58's new spec, and this sub-spec updated, before this spec starts.

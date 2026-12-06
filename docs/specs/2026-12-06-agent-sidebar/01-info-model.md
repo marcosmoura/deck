@@ -10,7 +10,7 @@ status: draft
 Lays down what every later sub-spec fills or draws: the `AgentInfo` type and its update rules, the
 wire messages, the `[agent_sidebar]` config, the per-terminal hidden flag and its action, the
 daemon's store and throttle, and the git branch. Nothing is drawn yet and no agent sends anything
-yet: sub-spec 02 draws the column, 03 to 07 add the sources.
+yet: sub-spec 02 draws the column, 03 to 06 add the sources.
 
 Crates: `deck-core` (new `agent_info.rs`, new `git_head.rs`, `protocol.rs`, `model.rs`,
 `config.rs`, `config/default.toml`) and `deck-daemon` (the agent state's runtime, `AgentRt` in
@@ -27,33 +27,26 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 1. `AgentInfo`, all fields optional or empty by default, postcard-encodable:
    - `title: Option<String>` (at most 200 characters, first line, control characters removed);
    - `version: Option<String>` (the agent's version, 32 characters);
-   - `context: Option<Context>`: `used: u64`, `window: u64` (0 when unknown),
-     `threshold_pct: Option<f32>` (Magic Context's execute threshold),
-     `categories: Vec<(Category, u64)>` (Magic Context only; `Category` is `System`, `History`,
-     `Memory`, `Conversation`, `ToolCalls`, `ToolDefinitions`, `Other`), `source_version:
-     Option<String>` (the version shown on the header: Magic Context's, else the agent's);
-   - `magic: Option<Magic>`: `hygiene_pct: f32`, `hygiene_used: u64`, `hygiene_total: u64`,
-     `historian: Historian` (`Idle`, `Running`), `memories: (u32, u32)`, `compartments: u32`,
-     `queued: u32`, `notes: u32` (sub-spec 06 maps Magic Context's snapshot onto them);
+   - `context: Option<Context>`: `used: u64`, `window: u64` (0 when unknown), the session's
+     context as the agent itself reports it;
    - `mcp: Option<Vec<McpServer>>`: `name` (64 characters), `status` (`Connected`, `Enabled`,
      `Pending`, `NeedsAuth`, `Failed`, `Disabled`); at most 32 servers;
-   - `provider: Option<Provider>`: `id: Option<String>` (an OpenCode provider id, 64
-     characters), `name: Option<String>` (`Anthropic`, `Google`, an OpenCode provider's name),
-     `model: Option<String>`, `effort: Option<String>`;
-   - `profile: Option<Profile { name, color: Option<Rgb> }>` (sub-spec 07);
-   - `meters: Option<Meters { list: Vec<Meter { label, percent: f32, resets_at_ms: Option<u64> }>,
-     as_of_ms: Option<u64> }>` (at most 6 meters; `as_of_ms` set when they are borrowed from
-     another terminal, sub-spec 06);
+   - `provider: Option<Provider>`: `name: Option<String>` (`Anthropic`, `Google`, an OpenCode
+     provider's name, 64 characters), `model: Option<String>`, `effort: Option<String>`;
+   - `meters: Option<Vec<Meter { label, percent: f32, resets_at_ms: Option<u64> }>>`: the usage
+     limits the agent reports, at most 6;
    - `subagents: Option<Vec<Subagent>>`: `id` (128 characters), `depth: u8` (0 for one the root
      started; at most 4), `title`, `agent`, `model`, `effort` (each `Option<String>`, 120
      characters), `tokens: Option<u64>`, `status` (`Running`, `Done`, `Failed`, `Stopped`),
      `started_ms: u64`, `ended_ms: Option<u64>`; at most 64, in start order.
-     `None` means "this agent does not supply it" and hides the section (overview decision 2);
-     `Some` of an empty list is a real "none" (`MCP (0 active)`).
+
+   `None` means "this agent does not supply it" and hides the section (overview decision 2);
+   `Some` of an empty list is a real "none" (`MCP (0 active)`).
+
 2. `Update`, the payload of `Request::AgentInfo`: a list of `Change`s, applied in order. Each
    part has its own change and no change touches another part: `Title`, `Version`, `Context`,
-   `Magic`, `Mcp`, `Provider` (the id, name, model and effort only), `Profile` and `Meters` each
-   carry an `Option` of their part: `Some` sets it, `None` says the agent has none (the part is
+   `Mcp`, `Provider` (the name, model and effort only) and `Meters` each carry an `Option` of
+   their part: `Some` sets it, `None` says the agent has none (the part is
    hidden). `Subagents(Vec<Subagent>)` reports the whole list (see below). For subagents also:
    - `Subagent(Subagent)` upserts one by id. An unknown id is added only when its status is
      `Running`; a known id never changes its `status`, `started_ms` or `ended_ms` through an
@@ -67,10 +60,12 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
      get the list's fields, status and end; a `Running` id missing from the list is ended `Done`
      at `now_ms`; an id that is ended but is `Running` in the list starts again with `started_ms`
      `now_ms`; new ids are added with their own times, or `now_ms` when they have none.
-     `AgentInfo::apply(&mut self, update, now_ms)` applies it and returns whether anything changed;
-     it enforces every bound of requirement 1 again (a client is not trusted), drops the oldest
-     ended subagents first past 64, and caps an update at 128 changes. The agents' reducers (sub-specs
-     03 to 07) are pure functions of the payload and a `now_ms` argument.
+
+   `AgentInfo::apply(&mut self, update, now_ms)` applies it and returns whether anything changed;
+   it enforces every bound of requirement 1 again (a client is not trusted), drops the oldest
+   ended subagents first past 64, and caps an update at 128 changes. The agents' reducers
+   (sub-specs 03 to 06) are pure functions of the payload and a `now_ms` argument.
+
 3. Pending rows, per part: the client shows a muted `…` under each section the agent will fill
    and has not reported yet (overview decision 2). A pure table `agent_info::fills(kind)` names
    them (Claude Code: context, provider; OpenCode: context, MCP, provider; Antigravity: context,
@@ -78,8 +73,8 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
    state's `source` is `hooks` (a process-only agent sends nothing, so nothing is pending).
    `AgentInfo::pending` starts as that table when the info is created or cleared, and `apply`
    removes a part from it when a change for that part arrives, `Some` or `None`. So a part stays
-   pending through reports that do not speak of it (a subagent event, a profile, a status line
-   before the first response) and is hidden only once the agent said it has none.
+   pending through reports that do not speak of it (a subagent event, a status line before the
+   first response) and is hidden only once the agent said it has none.
 
 ### The branch (deck-core, new `git_head.rs`)
 
@@ -107,8 +102,7 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 7. Each terminal's runtime keeps an `AgentInfo` and its branch; the model keeps `info_hidden`.
    - When the terminal's agent state is cleared (the agent left, `SessionEnd`; the fallback to the
      process state is not a clear), the info and the branch are both cleared.
-   - When a new session id replaces the stored one, only the info is cleared, except the
-     profile, which only an agent clear removes (sub-spec 07).
+   - When a new session id replaces the stored one, only the info is cleared.
    - The info and the branch are never saved in `state.json` or the live-upgrade handoff, never
      written to `daemon.log` (log lines carry the terminal id and the count of changes only) and
      never put in a notification. After a restart or `deck upgrade` they refill on the agent's next
@@ -134,7 +128,7 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 ## Acceptance criteria
 
 - [ ] `AgentInfo::apply` enforces every bound; each change touches only its part (a `Provider`
-      change keeps the profile and meters); the subagent rules of requirement 2 hold (an upsert
+      change keeps the meters); the subagent rules of requirement 2 hold (an upsert
       never revives an ended one, an end of an unknown id is ignored, `EndRunning`, and the whole
       list's end by absence and restart); an update over 128 changes is cut; `fills` returns the
       table of requirement 3; a part stays pending through an update without its change and

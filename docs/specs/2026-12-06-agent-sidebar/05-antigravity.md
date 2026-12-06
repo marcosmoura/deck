@@ -10,7 +10,7 @@ status: draft
 The user can try: run `deck hooks install antigravity`, start `agy` in deck; the column shows the
 conversation title, Context, `▶ MCP (3 active)` (unfolded: one row per server), `Provider:
 Google` with the model, effort and quota meters, and the Subagents section with running and done
-subagents. The user's own `agy` status line keeps showing as before.
+subagents. A status line set before the install keeps showing as before.
 
 Crates: `deck-core` (the Antigravity reducer, the MCP config reader's pure part), `deck`
 (`hooks.rs` for `settings.json`, `agent_status.rs`), `deck-tui` (`agent_column.rs`: the MCP
@@ -62,7 +62,7 @@ in `hooks.rs`.
    so nothing reaches the clients then. Each server of its
    `mcpServers` object is `Enabled`, or `Disabled` when it has `"disabled": true`. Only names and
    that flag are read; URLs, commands, headers and environment never leave the file. A missing
-   file gives `Some(vec![])`; an invalid one gives nothing. Only this global file is read: a
+   file gives `Some(vec![])`; an invalid one gives `Mcp(None)`, which hides the section. Only this global file is read: a
    workspace's own MCP configuration, if `agy` has one, is not counted, and the feature doc says
    so.
 
@@ -81,7 +81,7 @@ in `hooks.rs`.
 ```text
 ░░Refactor the parser                 ░░
 ░░                                    ░░
-░░▼ Context                     1.5.23░░
+░░▼ Context                    v1.5.23░░
 ░░10.4%                    109K / 1.0M░░
 ░░████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░
 ░░                                    ░░
@@ -107,7 +107,7 @@ in `hooks.rs`.
 - [ ] MCP reader tests: enabled and disabled servers, a missing file, an invalid file, and that
       nothing but names and the flag is in the change.
 - [ ] Hooks tests (temp `HOME`): install with no `statusLine` (adds `stack_with_default`), with
-      the user's own command (chained, keys kept), `enabled: false` kept; uninstall restores each
+      an existing command (chained, keys kept), `enabled: false` kept; uninstall restores each
       case; `status` reports a replaced status line `stale`.
 - [ ] End-to-end: a fake `agy` runs the installed status-line command with a fixture payload; the
       capture shows the Screen's sections; a second payload without one subagent shows it done.
@@ -129,5 +129,3 @@ in `hooks.rs`.
 - `agy` runs the status line at most every 300 ms, stops a run after 5 s and disables the command
   after 30 failures in a row; `deck agent-status` always exits with the chained command's status
   (0 without one), so deck never counts as a failure on its own.
-- The user's current `agy` status line (`~/.gemini/antigravity-cli/statusline.sh`) is the case of
-  requirement 1's chaining.

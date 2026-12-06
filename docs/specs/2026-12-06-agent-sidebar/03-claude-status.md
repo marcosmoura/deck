@@ -3,19 +3,19 @@ type: shippable
 status: draft
 ---
 
-# 03 — Claude Code's status line; the Context and Profile sections
+# 03 — Claude Code's status line; the Context and Provider sections
 
 ## Scope
 
 The user can try: run `deck hooks install claude`, start `claude` in deck and send a prompt; the
 column shows the session title, the Context section (`12.3%`, `123K / 1.0M`, a bar) and the
-Profile section (`Provider: Anthropic`, the model and effort, `● 5h 12%  ● 7d 9%` and `resets in
-3h 2m` on a subscription). A status line the user had before looks the same as before. `deck
+Provider section (`Provider: Anthropic`, the model and effort, `● 5h 12%  ● 7d 9%` and `resets in
+3h 2m` on a subscription). A status line set before the install looks the same as before. `deck
 hooks uninstall claude` puts it back.
 
 Crates: `deck` (new `agent_status.rs` for the `agent-status` command, `hooks.rs`), `deck-core`
 (the pure reduction of a Claude Code status-line payload to an `Update`, in `agent_info.rs` or a
-new `agent_info/claude.rs`), `deck-tui` (`agent_column.rs`: the Context and Profile sections).
+new `agent_info/claude.rs`), `deck-tui` (`agent_column.rs`: the Context and Provider sections).
 
 Start from `crates/deck/src/hooks.rs` (Claude Code's settings edit, safe writes, `status`),
 `deck agent-event`'s stdin reading and 500 ms watchdog, and sub-spec 02's `agent_column.rs`.
@@ -38,8 +38,7 @@ Start from `crates/deck/src/hooks.rs` (Claude Code's settings edit, safe writes,
    payload that is not a JSON object sends nothing but still runs `--then`.
 2. The Claude Code reducer (`deck-core`, pure) keeps only: `session_name` → `Title`; `version` →
    `Version`; `context_window.total_input_tokens` and `context_window_size` → `Context` (`used`,
-   `window`; `source_version` the version; absent or `null` before the first response: no
-   change); `model.display_name` (else `model.id`) and `effort.level` → `Provider` with `name:
+   `window`); `model.display_name` (else `model.id`) and `effort.level` → `Provider` with `name:
    "Anthropic"`; `rate_limits.five_hour` and `seven_day` → `Meters` labelled `5h` and `7d`
    (`used_percentage`, `resets_at` seconds → ms), and `rate_limits.spend_limit` → a meter labelled
    `spend`; an absent `rate_limits` → `Meters(None)` (no usage rows); a `context_window` that is absent or
@@ -65,28 +64,28 @@ Start from `crates/deck/src/hooks.rs` (Claude Code's settings edit, safe writes,
 
 ### The Context section (deck-tui)
 
-7. Header `▼ Context`, with `context.source_version` right-aligned and muted (`v2.1.335`).
-8. Row 1: the used share of the window in bold (`12.3%`, one decimal; `—` when `window` is 0),
-   then `/ <threshold>%` muted when `threshold_pct` is known (sub-spec 06); right-aligned, muted,
+7. Header `▼ Context`, with the agent's `version` right-aligned and muted, a `v` added by the
+   client when it starts with a digit (`v2.1.335`); no version, nothing on the right.
+8. Row 1: the used share of the window in bold (`12.3%`, one decimal; `—` when `window` is 0);
+   right-aligned, muted,
    `<used> / <window>` in short form (`950`, `82K`, `1.0M`: under 1000 as is, under 999 500 in
    `K` rounded, else `M` with one decimal).
 9. Row 2: the bar, the full text width, one row: `used / window` of its cells filled (at least one
-   cell when `used > 0`). Without `categories` the filled part is `accent` and the rest `element`
-   (filled look) or `bright-black` (bordered look); sub-spec 06 adds the coloured categories. In
+   cell when `used > 0`). The filled part is `accent` and the rest `element` (filled look) or
+   `bright-black` (bordered look). In
    the `Unicode` tier the bar is `█` for filled and `░` for the rest in those colours; in the
    other tiers, cells with a background colour (spaces) in the filled look.
 
-### The Profile section (deck-tui)
+### The Provider section (deck-tui)
 
-10. Header: `▼ Profile: <name>` with the name in the profile's colour (else `accent`) when
-    `AgentInfo.profile` is set (sub-spec 07), else `▼ Provider: <provider.name>`.
-11. Rows: `Model Provider: <name>` only under a profile header; `<model> · <effort>` (either alone
+10. Header: `▼ Provider: <provider.name>`. The screenshot's `Profile` header comes from a
+    third-party OpenCode plugin and is not shown (overview decisions 4 and 5).
+11. Rows: `<model> · <effort>` (either alone
     when the other is missing); then the meters on one row, `● <label> <percent>%` each, two
     spaces apart, wrapping to more rows when needed, the dot (`Dot` icon) and the text in `ok`
     under 70 %, `warning` from 70 %, `error` from 90 %; then one muted row `resets in <time>` of
     the meter with the highest percent that has a reset time (`6d 8h`, `3h 2m`, `12m`, `<1m`;
-    from the client's clock). A meter whose reset time has passed is left out. With
-    `as_of_ms` set (sub-spec 06), the reset row ends with ` · seen <age> ago`.
+    from the client's clock). A meter whose reset time has passed is left out.
 
 ## Screen
 
@@ -118,17 +117,16 @@ first response: Context shows its header and a muted `…`.
       exits 4; a slow daemon does not delay the output; without
       `DECK_TERMINAL_ID` it only runs `--then`; quoting round-trips a command with `'`, `"`, `$`
       and spaces.
-- [ ] Hooks tests (temp `CLAUDE_CONFIG_DIR`): install with no `statusLine`, with the user's own
-      (chained, keys kept), twice (idempotent); uninstall restores each case exactly; `status`
+- [ ] Hooks tests (temp `CLAUDE_CONFIG_DIR`): install with no `statusLine`, with an existing
+      command (chained, keys kept), twice (idempotent); uninstall restores each case exactly; `status`
       reports `stale` when `statusLine` is not deck's.
 - [ ] End-to-end: a fake `claude` that runs the installed status-line command with the docs'
       example payload; the capture shows the Context and Provider sections of the Screen; with a
       chained `printf 'mine'` command the fake agent receives `mine` on stdout.
 - [ ] Drawing unit tests: the short token form, the bar at 0, 1 and 100 %, meter colours at 69,
-      70 and 90 %, the reset of the highest-percent meter, a passed reset left out, the profile
-      header form.
+      70 and 90 %, the reset of the highest-percent meter, a passed reset left out.
 - [ ] `docs/features/agents.md` (the hooks section: the status line, `deck agent-status`),
-      `docs/features/agent-sidebar.md` (Context, Profile, Claude Code's sources) and
+      `docs/features/agent-sidebar.md` (Context, Provider, Claude Code's sources) and
       `docs/features/privacy.md` (what the status line sends to deck) are updated.
 - [ ] `cargo clippy -p deck -p deck-core -p deck-tui --all-targets -- -D warnings` and `just
       test-crate` for each pass.
@@ -145,10 +143,8 @@ first response: Context shows its header and a muted `…`.
 
 - Claude Code runs the status line after each assistant message, after `/compact`, on a mode
   change and when a rate-limit window resets, debounced at 300 ms, and cancels a run still going
-  when a new one starts; `deck agent-status` keeps its own work under the 500 ms watchdog so a
+  when a new one starts; `deck agent-status` keeps its own send under the 500 ms budget so a
   cancelled run leaves nothing behind.
-- With deck's command and no previous one, Claude Code shows an empty status line and drops some
-  footer hints (`? for shortcuts`); the hooks doc says so (overview decision 11).
 - `used_percentage` is not used: the docs say that from Claude Code 2.1.336 (one release after
   the 2.1.335 installed when this was written) it is measured against the auto-compact window,
   not the context window; the share is computed from the tokens, which is the same in both.

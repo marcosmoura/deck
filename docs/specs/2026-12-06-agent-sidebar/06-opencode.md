@@ -3,23 +3,22 @@ type: shippable
 status: draft
 ---
 
-# 06 — OpenCode, Magic Context and borrowed limits
+# 06 — OpenCode, and the OpenCode sidebar warning
 
 ## Scope
 
 The user can try: run `deck hooks install opencode` and start `opencode` in deck (with OpenCode's
-own sidebar set to `"hide"`); the column shows the session title, the Context section with Magic
-Context's version, `15.9% / 65%`, the bar coloured by category and the Hygiene, Historian,
-Memories and Status rows, `MCP (3 active)`, the Provider section (on the `claude-agent` provider,
-the limits Claude Code last reported, `· seen 4m ago`), and the subagents of the session with
-their nesting. The profile header comes in sub-spec 07.
+own sidebar set to `"hide"`); the column shows the session title, the Context section (the
+session's tokens against the model's context limit, with a bar), `MCP (3 active)`, the Provider
+section (provider, model and variant; no usage rows, since OpenCode reports no limits) and the
+session's subagents with their nesting. `deck hooks status` warns while OpenCode's own sidebar is
+on.
 
-Crates: `deck` (`opencode_plugin.js.tmpl`, `agent_status.rs`, `hooks.rs` for `status`),
-`deck-core` (the OpenCode snapshot reducer), `deck-daemon` (the borrowed meters), `deck-tui`
-(`agent_column.rs`: Magic Context's rows and the coloured bar).
+Crates: `deck` (`opencode_plugin.js.tmpl`, `agent_status.rs`, `hooks.rs`), `deck-core` (the
+OpenCode snapshot reducer, a small JSONC reader).
 
-Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test, `deck-core::agents::opencode`,
-and sub-specs 03 to 05.
+Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test,
+`deck-core::agents::opencode`, `deck hooks status`, and sub-specs 03 to 05.
 
 ## Requirements
 
@@ -28,99 +27,66 @@ and sub-specs 03 to 05.
 1. The plugin keeps a snapshot of the root session it shows (its own-session rule of DECK-13) and
    sends it by running `<deck> agent-status --agent opencode` with the snapshot as JSON on stdin,
    on the same promise queue as its events, when the snapshot changed, at most once every 2 s
-   (with a last one after a burst), and on the route's session changing. The snapshot, built from
-   `ctx.data` (`@opencode/plugin` 2.4's TUI context; field names checked by the worker in the
-   installed OpenCode's plugin types):
+   (with a last one after a burst), and on the route's session changing. Everything comes from
+   OpenCode's own session data, `ctx.data` (`@opencode/plugin` 2.4's TUI context; field names
+   checked by the worker in the plugin types of the OpenCode version it builds against):
    - `v`: `1`, the snapshot's format version;
    - `title`: `session.get(root).title`;
-   - `provider`: the provider id and name, the model's name and the variant of the root session's
-     last assistant message (`location.provider`, `location.model`);
-   - `context`: the last assistant message's tokens (input, output, reasoning, cache read and
-     write) and the model's context limit;
+   - `provider`: the provider's name, the model's name and the variant of the root session's last
+     assistant message (`location.provider`, `location.model`);
+   - `context`: the session's context, from the last assistant message's tokens (input, output,
+     reasoning, cache read and write) and the model's context limit;
    - `mcp`: `location.mcp.server`'s names and statuses;
    - `subagents`: `session.family(root)` without the root, in spawn order, each with its id,
      depth (its parent chain to the root, at most 4), title, agent, short model name, variant,
-     its last assistant message's tokens, its status (the rule of the user's subagents plugin:
-     running while busy after its last idle, `failed` and `interrupted` outcomes as `Failed` and
-     `Stopped`, else done) and its created and idle times;
-   - `magic`: requirement 3's answer, when there is one.
-     Never a prompt, a message text, a tool input or a path. `deck hooks status` reports a plugin
-     that predates the snapshot `stale`, as it does for a missing event.
+     its last assistant message's tokens, its status and its created and idle times. The status
+     comes from the session events deck already knows (DECK-13): `Running` from
+     `session.execution.started` until the execution ends; `Failed` when it ended with
+     `session.execution.failed`, `Stopped` with `interrupted`, else `Done`. The plugin follows
+     these events for the family's child sessions too, only to build the snapshot; they are not
+     forwarded as `AgentEvent`s, so the agent status rules of DECK-13 do not change.
+
+   No version is sent (the snapshot has none). Never a prompt, a message text, a tool input or a
+   path. `deck hooks status` reports a plugin that predates the snapshot `stale`, as it does for
+   a missing event.
+
 2. The OpenCode reducer (`deck-core`, pure, with `now_ms`) maps the snapshot to an `Update`: the
-   same bounds as every reducer; `Provider` with the provider id and the name as OpenCode names
-   it; the subagents as one `Subagents(list)` change (sub-spec 01 requirement 2) with their own
-   times; `Failed` counts as an error (overview decision 15). A snapshot whose `v` is not `1` is
-   dropped.
+   same bounds as every reducer; `Provider` with the name as OpenCode gives it; `Meters(None)`,
+   since OpenCode's plugin API reports no usage limits (checked in `@opencode/plugin` 2.4.2's
+   `dist/tui/context.d.ts`); the subagents as one `Subagents(list)` change (sub-spec 01
+   requirement 2) with their own times; `Failed` counts as an error (overview decision 13). A
+   snapshot whose `v` is not `1` is dropped.
 
-### Magic Context (deck, the plugin)
+### OpenCode's own sidebar (deck)
 
-3. When `@cortexkit/opencode-magic-context` is loaded, the plugin asks its server for the root
-   session's `sidebar-snapshot`, after each turn's end and at most once every 5 s: it finds the
-   port file the way that plugin's `rpcPortDirsForLookup` and `getMagicContextStorageDir` do in
-   0.49.116 (`src/shared/rpc-utils.ts`, `src/shared/data-path.ts`), and posts to
-   `http://127.0.0.1:<port>/rpc/sidebar-snapshot` with the file's bearer token and the body that
-   plugin's `callSessionRpc` sends, with a 1 s timeout. The token stays in the plugin's memory and
-   never reaches deck. Any failure (no file, no answer, a status other than 200, a body without
-   the numbers deck reads) gives no `magic` and leaves the Context section on OpenCode's own
-   numbers (overview decision 4). This is not a public API (overview sources): the docs say so,
-   and the version deck was written against.
-4. Mapping (worker confirms each field against 0.49.116's `SidebarSnapshot` and its own sidebar
-   code in `src/tui/slots/`, and records the mapping in `docs/features/agent-sidebar.md`):
-   `inputTokens` and `contextLimit` replace the context's `used` and `window`; the execute
-   threshold → `threshold_pct`; the plugin's version → `source_version`; the token categories:
-   `systemPromptTokens` → `System`, `compartmentTokens + factTokens` → `History`, `memoryTokens +
-   docsTokens + profileTokens` → `Memory`, `conversationTokens` → `Conversation`, `toolCallTokens`
-   → `ToolCalls`, `toolDefinitionTokens` → `ToolDefinitions`; the tail hygiene's `severity`, `u`
-   and `t` → Hygiene; `historianRunning` → Historian; the memory, compartment, queue and note
-   counts → Memories and Status, so the four rows read as Magic Context's own sidebar does for the
-   same snapshot.
-
-### The Context section with Magic Context (deck-tui)
-
-5. Row 1 gains `/ <threshold>%` (sub-spec 03 requirement 8). The bar draws each category's share
-   of the window in its colour, in the order of requirement 4, each at least one cell when not
-   zero (the cells come from the largest), the rest `element`: `System` `magenta`, `History`
-   `green`, `Memory` `blue`, `Conversation` `yellow`, `ToolCalls` `red`, `ToolDefinitions`
-   `bright-magenta`, `Other` `muted` (palette names, so the user's theme applies). Below it, four
-   rows, label muted on the left and value right-aligned: `Hygiene` `<pct>% · <u>/<t>` (bold),
-   `Historian` `idle` or `running` (`accent`), `Memories` `<a>/<b>`, `Status` `C:<n> Q:<n>
-   N:<n>`.
-
-### Borrowed Claude limits (deck-daemon)
-
-6. The daemon keeps, in memory only, the last meters any Claude Code terminal reported and when.
-   An OpenCode terminal whose provider id is `claude-agent` (OpenCode's Claude Agent provider,
-   which runs on the Claude subscription) gets those meters as a `Meters` part with `as_of_ms`
-   set to when they were reported, and gets them again whenever a Claude Code terminal reports
-   new ones; a later OpenCode snapshot never replaces them (sub-spec 01: each change touches only
-   its part). When a snapshot's provider id is not (or is no longer) `claude-agent`, the daemon
-   applies `Meters(None)`: other OpenCode providers show no usage rows (overview decision 5). After a daemon restart
-   there are none until a Claude Code status line runs. All Claude Code terminals are taken to be
-   one Claude account: with two accounts, the last report wins, and the docs say so.
+3. `deck hooks status` reads OpenCode's `cli.json` (`$OPENCODE_CONFIG_DIR/cli.json`, else
+   `$XDG_CONFIG_HOME/opencode/cli.json`, default `~/.config/opencode/cli.json`; at most 256 KiB)
+   and, when deck's OpenCode plugin is installed and `session.sidebar` is not `"hide"` (`"auto"`
+   is OpenCode's default, per <https://opencode.ai/v2/cli.json>), adds one line after OpenCode's
+   existing line: `opencode: OpenCode's own sidebar is on; set "session": { "sidebar": "hide" } in
+   <path>`. deck never writes that file (overview decision 8). A missing or unreadable file gives
+   the same line (the default is `"auto"`); a file that cannot be parsed gives no line, since deck
+   cannot tell what OpenCode makes of it. The feature doc says both.
+4. The file is JSONC: a small pure reader in `deck-core` removes `//` and `/* */` comments outside
+   strings and trailing commas before an object's or array's end, then parses with `serde_json`;
+   no crate is added (AGENTS.md).
 
 ## Screen
 
-OpenCode with Magic Context, filled look, default width (36 text cells between the padding
-columns; an icon is its two-cell slot). The header reads `Profile: anthropic` once sub-spec 07's
-command set it; here it does not:
+OpenCode, filled look, default width (36 text cells between the padding columns; an icon is its
+two-cell slot):
 
 ```text
 ░░Redesign TUI to match OpenCode      ░░
 ░░                                    ░░
-░░▼ Context                  v0.49.116░░  ← version muted
-░░15.9% / 65%              159K / 1.0M░░
-░░▓█████████████████████████▒▒▒▒▒▒▒▒▒▒░░  ← category colours, then element
-░░Hygiene                6.5% · 5K/77K░░  ← value bold
-░░Historian                       idle░░
-░░Memories                       18/18░░
-░░Status                   C:0 Q:0 N:0░░
+░░▼ Context                           ░░
+░░15.9%                    159K / 1.0M░░
+░░██████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░  ← accent, then element
 ░░                                    ░░
 ░░▶ MCP (3 active)                    ░░
 ░░                                    ░░
-░░▼ Provider: Claude Agent            ░░
+░░▼ Provider: Anthropic               ░░
 ░░Sonnet 5.5 · medium                 ░░
-░░● 7d 9%                             ░░
-░░resets in 6d 8h · seen 4m ago       ░░
 ░░                                    ░░
 ░░▼ Subagents                         ░░
 ░░● 0 run · ✓ 1 done · × 0 errors     ░░
@@ -132,44 +98,44 @@ command set it; here it does not:
 (`spec-reviewer Opus 5.5 · medium 89K` is 37 cells with its indent, one too many, so the model
 loses `Op` for `…`.)
 
+`deck hooks status` with OpenCode's sidebar on: its lines are unchanged, and one line is added
+after OpenCode's:
+
+```text
+opencode: OpenCode's own sidebar is on; set "session": { "sidebar": "hide" } in ~/.config/opencode/cli.json
+```
+
 ## Acceptance criteria
 
-- [ ] The plugin text test is extended: the rendered plugin runs `agent-status --agent opencode`,
-      has the 2 s throttle and the Magic Context call with its 1 s timeout, and `status` reports
-      an older plugin without them `stale`.
-- [ ] Reducer unit tests: a full snapshot, one without `magic`, `v` other than 1 dropped, bounds,
-      depth cut at 4, failed subagents counted, a fixed `now_ms`.
-- [ ] Daemon test: an OpenCode terminal on `claude-agent` gets the meters a Claude Code terminal
-      reported, with `as_of_ms`; a newer Claude report updates it; a later OpenCode snapshot keeps
-      them; a snapshot that switches to another provider removes them; another provider gets
-      none.
+- [ ] The plugin text test is extended: the rendered plugin runs `agent-status --agent opencode`
+      with the 2 s throttle, and `status` reports an older plugin without it `stale`.
+- [ ] Reducer unit tests: a full snapshot, one without subagents, `v` other than 1 dropped,
+      bounds, depth cut at 4, failed and interrupted subagents, `Meters(None)`, a fixed `now_ms`.
+- [ ] JSONC reader unit tests: line and block comments, `//` inside a string kept, trailing commas,
+      nested `session.sidebar`.
+- [ ] `deck hooks status` tests with `cli.json` absent, `"auto"`, `"hide"`, with comments, and
+      unparsable.
 - [ ] End-to-end: a fake `opencode` that runs `deck agent-status --agent opencode` with a fixture
-      snapshot (with `magic`); the capture shows the Screen's sections. A second fixture without
-      `magic` shows the plain Context section.
-- [ ] Checked against a live OpenCode 2.4 with Magic Context on this machine by the worker or the
-      lead: the column's numbers match OpenCode's own sidebar for the same session; or the reason
-      it could not be checked is in the feature doc.
-- [ ] `docs/features/agents.md` (the plugin's snapshot, Magic Context),
-      `docs/features/agent-sidebar.md` (OpenCode's and Magic Context's sources, the mapping,
-      borrowed limits and the one-account rule) and `docs/features/privacy.md` (the snapshot's
-      contents; the Magic Context call and its token stay inside OpenCode's process) are updated.
-- [ ] `cargo clippy -p deck -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings`
-      and `just test-crate` for each pass.
+      snapshot; the capture shows the Screen's sections.
+- [ ] Checked against a live OpenCode 2.4 by the worker or the lead: the column's title, context
+      and subagents match the session; or the reason it could not be checked is in the feature
+      doc.
+- [ ] `docs/features/agents.md` (the plugin's snapshot, the `cli.json` warning),
+      `docs/features/agent-sidebar.md` (OpenCode's sources; no usage limits for OpenCode; turning
+      OpenCode's own sidebar off) and `docs/features/privacy.md` (the snapshot's contents) are
+      updated.
+- [ ] `cargo clippy -p deck -p deck-core --all-targets -- -D warnings` and `just test-crate` for
+      each pass.
 
 ## Tests
 
-- `deck-core`: the snapshot reducer.
-- `deck-daemon`: borrowed meters.
-- `deck`: the plugin text, `hooks status` for an older plugin.
-- `deck-tui`: the Magic Context rows and the category bar.
+- `deck-core`: the snapshot reducer, the JSONC reader.
+- `deck`: the plugin text, `hooks status` (an older plugin, the `cli.json` cases).
 - End-to-end: the scenario above.
 
 ## Notes
 
 - The plugin runs in each OpenCode TUI's own process (DECK-13), so each terminal reports its own
   session even when several TUIs share one OpenCode server.
-- Magic Context's server is per directory; the plugin asks the one for the session's directory,
-  as Magic Context's own TUI does after its 0.49 change for sessions outside the start directory.
-- The Magic Context bearer token is a per-process key that Magic Context writes for its own TUI,
-  which runs in the same OpenCode process as deck's plugin; it is read there and never sent
-  anywhere but to that local server.
+- Nothing here reads another OpenCode plugin's data: the column shows what OpenCode itself knows
+  about the session, so it works the same with any set of plugins.
