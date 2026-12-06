@@ -8,8 +8,9 @@ The rules (statuses, dependencies, picking the next task, keeping it current) ar
 
 Every open task, in the order the user set on 22 Nov 2026. The list order is the priority; adding or removing an item needs no renumbering.
 
-6. DECK-41 Flaky test of the output pause during an upgrade
-7. DECK-49 Hardening for daily use
+1. DECK-58 Uniform TUI in OpenCode's style
+2. DECK-41 Flaky test of the output pause during an upgrade
+3. DECK-49 Hardening for daily use
 
 ### Not ordered yet
 
@@ -22,7 +23,6 @@ Open tasks the user has not placed in the queue:
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
 - DECK-55 Google Antigravity CLI as an agent
-- DECK-58 Uniform TUI in OpenCode's style
 
 ## Tasks
 
@@ -75,7 +75,7 @@ Open tasks the user has not placed in the queue:
 | DECK-55 | Google Antigravity CLI as an agent               | done       | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
 | DECK-56 | Clickable links                                  | done       | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck             | done       | DECK-56                                                       | —                                                                            |
-| DECK-58 | Uniform TUI in OpenCode's style                  | draft spec | —                                                             | [tui-redesign](specs/2026-12-06-tui-redesign/00-overview.md)                 |
+| DECK-58 | Uniform TUI in OpenCode's style                  | ready      | —                                                             | [tui-redesign](specs/2026-12-06-tui-redesign/00-overview.md)                 |
 
 ### Withdrawn
 
