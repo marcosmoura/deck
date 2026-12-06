@@ -23,6 +23,7 @@ Open tasks the user has not placed in the queue:
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
 - DECK-55 Google Antigravity CLI as an agent
+- DECK-59 Agent sidebar for every agent terminal
 
 ## Tasks
 
@@ -76,6 +77,7 @@ Open tasks the user has not placed in the queue:
 | DECK-56 | Clickable links                                  | done       | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck             | done       | DECK-56                                                       | —                                                                            |
 | DECK-58 | Uniform TUI in OpenCode's style                  | ready      | —                                                             | [tui-redesign](specs/2026-12-06-tui-redesign/00-overview.md)                 |
+| DECK-59 | Agent sidebar for every agent terminal           | needs spec | DECK-58                                                       | —                                                                            |
 
 ### Withdrawn
 
@@ -349,3 +351,12 @@ Open tasks the user has not placed in the queue:
 - What: shaded surfaces mixed from the outer terminal's background, one anatomy for every dialog and menu (filled, borderless, title and `esc`, accent selection, hints in words), a dimmed backdrop behind dialogs, the sidebar's line only on hover, the floating bar and grid borders restyled. See the spec.
 - Why: every surface was built by a different spec and looks it.
 - Acceptance: the spec's acceptance criteria; `just check` passes.
+
+### DECK-59
+
+**Agent sidebar for every agent terminal**, asked by the user on 6 Dec 2026, right after approving DECK-58: "Currently, OpenCode implements a super nice sidebar, with loads of great information, but when I switch to any other agents (Claude, agy...), that sidebar is not there, so I don't get the same experience. I'd like to implement this baked into Deck, on a sidebar per terminal with a running agent. The sidebar should have exactly this layout" (the screenshot is [reference-opencode-sidebar.png](specs/2026-12-06-agent-sidebar/reference-opencode-sidebar.png)). "We should take advantage of the fact that Deck can render svg images and, instead of rendering the unicode icons, render an actual nice icon from hugeicons library."
+
+- What: deck draws its own info sidebar beside each terminal that runs a coding agent (Claude Code, OpenCode, Antigravity), with the screenshot's layout, top to bottom: the session title; Context (tokens, % used); MCP (collapsible, `n active`); a second Context block (version, used % against a threshold, used / window tokens, a bar coloured by category, then Hygiene, Historian, Memories, Status: these come from OpenCode's Magic Context plugin); Profile (provider, model provider, a usage limit such as `7d 9%`, `resets in 6d 8h`); Subagents (run, done and error counts, then one entry per subagent with its time, a progress rule, and its agent, model, effort and tokens); and the directory and git branch at the bottom. Icons (the section carets, status dots, ticks and crosses) are Hugeicons images where the outer terminal shows images, glyphs elsewhere.
+- Why: only OpenCode shows this; with deck the same view would exist for every agent.
+- Open for the spec: where each field comes from for each agent (hooks, transcripts, status line data, OpenCode's API), which fields exist for which agent and what shows when one does not, which plugin-specific blocks are in scope, how the sidebar is placed and toggled beside a terminal (and in a grid of several), and whether it replaces OpenCode's own sidebar. Builds on DECK-58's look.
+- Acceptance: set by the spec.
