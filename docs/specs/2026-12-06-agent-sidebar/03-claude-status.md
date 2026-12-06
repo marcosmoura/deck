@@ -3,152 +3,189 @@ type: shippable
 status: draft
 ---
 
-# 03 — Claude Code's status line; the Context and Provider sections
+# 03 — Claude Code: title, context, provider and usage limits
 
 ## Scope
 
-The user can try: run `deck hooks install claude`, start `claude` in deck and send a prompt; the
-column shows the session title, the Context section (`12.3%`, `123K / 1.0M`, a bar) and the
-Provider section (`Provider: Anthropic`, the model and effort, `● 5h 12%  ● 7d 9%` and `resets in
-3h 2m` on a subscription). A status line set before the install looks the same as before. `deck
-hooks uninstall claude` puts it back.
+The user can try: with deck's hooks installed (`deck hooks install claude`, the hooks of today),
+start `claude` in deck and send a prompt; the column shows the session title, the Context section
+(`123K tokens`) and the Provider section (`Provider: Anthropic`, the model and effort, and on a
+Claude subscription `● 5h 12%  ● 7d 13%` with `resets Dec 12 at 9:59am`). Claude Code's settings,
+status line included, are untouched.
 
-Crates: `deck` (new `agent_status.rs` for the `agent-status` command, `hooks.rs`), `deck-core`
-(the pure reduction of a Claude Code status-line payload to an `Update`, in `agent_info.rs` or a
-new `agent_info/claude.rs`), `deck-tui` (`agent_column.rs`: the Context and Provider sections).
+Crates: `deck` (`agent_event.rs`: the payload and transcript reduction for Claude Code),
+`deck-core` (the pure reducers, the `/usage` text parser, the short model name), `deck-daemon`
+(new `server/usage.rs`: the usage command), `deck-tui` (`agent_column.rs`: the Context and
+Provider sections).
 
-Start from `crates/deck/src/hooks.rs` (Claude Code's settings edit, safe writes, `status`),
-`deck agent-event`'s stdin reading and 500 ms watchdog, and sub-spec 02's `agent_column.rs`.
+Start from `deck agent-event`'s Claude Code path (`crates/deck/src/agent_event.rs`, its stdin
+reading and 500 ms budget), the agent listing's process rules (`server/listing.rs`), and sub-spec
+02's `agent_column.rs`.
 
 ## Requirements
 
-### `deck agent-status` (deck, deck-core)
+### From the hooks (deck, deck-core)
 
-1. New hidden command `deck agent-status --agent <claude|opencode|antigravity> [--then
-   <command>]` (overview decision 10). It reads stdin to the end (at most 1 MiB), and then, in
-   parallel: (a) parses it as a JSON object, reduces it with the agent's pure reducer and sends
-   `Request::AgentInfo` for `DECK_TERMINAL_ID` (nothing outside deck, without a daemon or with no
-   change; never starts a daemon); the send has 500 ms in total (a thread that is abandoned when
-   late, or timeouts on the socket), and that budget never ends the process: unlike `deck
-   agent-event`'s watchdog (`std::process::exit` after 500 ms), nothing here may cut the chained
-   command, its output or its exit status; (b) with
-   `--then`, runs `/bin/sh -c <command>` with the same bytes on its stdin and deck's environment,
-   passes its stdout and stderr through as they come, and exits with its exit status (a signal:
-   128 + the number). Without `--then` it prints nothing and exits 0. An unknown `--agent` or a
-   payload that is not a JSON object sends nothing but still runs `--then`.
-2. The Claude Code reducer (`deck-core`, pure) keeps only: `session_name` → `Title`; `version` →
-   `Version`; `context_window.total_input_tokens` and `context_window_size` → `Context` (`used`,
-   `window`); `model.display_name` (else `model.id`) and `effort.level` → `Provider` with `name:
-   "Anthropic"`; `rate_limits.five_hour` and `seven_day` → `Meters` labelled `5h` and `7d`
-   (`used_percentage`, `resets_at` seconds → ms), and `rate_limits.spend_limit` → a meter labelled
-   `spend`; an absent `rate_limits` → `Meters(None)` (no usage rows); a `context_window` that is absent or
-   `null` sends no `Context` change, so Context stays pending (sub-spec 01 requirement 3). Nothing else of the payload (no
-   `transcript_path`, `cwd`, `workspace`, `cost`, `pr`) is read into the update. Field names from
-   <https://code.claude.com/docs/en/statusline> as of 6 Dec 2026.
+1. For a Claude Code hook event, `deck agent-event` sends, after its `Request::AgentEvent` and
+   inside the same 500 ms budget, one `Request::AgentInfo` with what the payload gives, when it
+   gives anything: `SessionStart`'s `session_title` (non-empty) → `Title`; `SessionStart`'s
+   `model` and any event's `effort.level` → `Provider { name: "Anthropic", model, effort }`.
+   Every field is optional; a missing one is left out of the change. Field names from
+   <https://code.claude.com/docs/en/hooks> as of 6 Dec 2026. The reduction is a pure function
+   in `deck-core` of the payload, the transcript entry of requirement 2 and `now_ms`.
+2. On `SessionStart`, `PostToolUse` and `Stop` of the main session (no `agent_id`), `deck
+   agent-event` reads the last 64 KiB of `transcript_path` and takes the last complete line that
+   is an `assistant` entry outside a sidechain with a `message.usage`: `input_tokens +
+   cache_creation_input_tokens + cache_read_input_tokens + output_tokens` → `Context { used,
+   window: 0 }`, and `message.model` → the Provider's model (it wins over `SessionStart`'s, which
+   can be an alias). The format is Claude Code's own, not documented (overview decision 4): a
+   missing file, a truncated last line, a field of another type or a parse error gives nothing
+   for that field, never an error. The path is used only to read; it is never sent.
+3. A model id is shown in a short form by a pure helper: `claude-opus-5-5` → `Opus 5.5` (drop
+   `claude-`, a trailing 8-digit date and a `[1m]`-style suffix, words capitalised, number parts
+   joined with `.`); an alias (`opus`) is capitalised; anything else is kept as it is. Sub-spec
+   04 reuses it.
+4. `Provider` changes merge: a change sets the fields it has and keeps the others (sub-spec 01
+   requirement 2 is read that way for `Provider`), so the effort of one event and the model of
+   another both stay.
 
-### Installing the status line (deck)
+### The usage command (deck-daemon, deck-core)
 
-3. `deck hooks install claude` also sets `statusLine` in the same `settings.json`, with the same
-   safe write: `{ "type": "command", "command": "<deck> agent-status --agent claude" }`, where
-   `<deck>` follows the hooks' path rule. When a `statusLine` with a `command` that is not deck's
-   exists, deck's command gets `--then '<that command>'` (single-quoted for `sh`, `'` written as
-   `'\''`) and the other keys of the object (`padding`, `refreshInterval`, `hideVimModeIndicator`)
-   are kept. When deck's command is already there, it is updated in place and its `--then` kept.
-4. `deck hooks uninstall claude` restores the `--then` command as the `command` (keeping the other
-   keys), or removes `statusLine` when deck's command had no `--then` and the object has no other
-   key deck did not write. A `statusLine` that is not deck's is never touched.
-5. `deck hooks status` reports Claude Code `stale` when the hooks are there but `statusLine` is not
-   deck's command (the user replaced it, say), with the reason on the line, and `install` fixes it
-   by chaining the new command.
-6. `--print` shows the `statusLine` change like the hooks.
+5. New `server/usage.rs` runs the agents' usage commands (overview decision 12). For Claude Code:
+   the first word of `[agents.claude] command` (default `claude`) with `-p /usage
+   --no-session-persistence --strict-mcp-config --settings {"disableAllHooks":true}` as separate
+   arguments, no shell, stdin closed, `DISABLE_AUTOUPDATER=1` added to the environment (so a run
+   never starts an update; <https://code.claude.com/docs/en/env-vars>), as `server/listing.rs`
+   runs `opencode`. The environment is that of the session of the terminal whose event started
+   the run, and the working directory that session's `~` (its `HOME`, when absolute; no run
+   otherwise). At most 30 s (then killed) and 64 KiB of output; stderr is dropped.
+6. When it runs (the user, 6 Dec 2026: "run everytime we have an answer from the agent ... do the
+   update async, in the bg, without blocking anything"): while `[agent_sidebar] enabled` and
+   `usage` are on, after every answer of a hooked Claude Code terminal (a `Stop` of its main
+   session) and when a terminal becomes hooked (sub-spec 01 requirement 7). No timer. The run is
+   a background task of the daemon: the event that triggered it is handled and answered at once,
+   nothing waits on the run, and it never runs under the state lock. At most one run per agent
+   kind is in flight; an answer that arrives meanwhile queues one more run, started when the
+   current one ends (any number of answers meanwhile queue only one). Stopping deck kills a run
+   in flight.
+7. The output is parsed by a pure `agent_info::parse_claude_usage(text) -> Option<Vec<Meter>>`
+   in `deck-core`: ANSI sequences and control characters removed; each line `Current session:
+   <n>% used` → a meter labelled `5h`, `Current week (all models): <n>% used` → `7d`, `Current
+   week (<name>): <n>% used` → `7d <name>` (name cut to 12 characters); a ` · resets <text>`
+   tail → `reset_text`, without a final ` (<timezone>)`. No such line (an API-key login, an error,
+   another language) → `None`. The format was read from Claude Code 2.1.335 (Notes) and is not
+   documented: a line it does not know is skipped.
+8. An answer is applied as a `Meters` change to every hooked Claude Code terminal, in every
+   session, and the last answer to each terminal whose info is created or cleared later (a new
+   terminal, a new session id). All Claude Code terminals are taken to be one Claude account: with
+   sessions on different accounts (another `CLAUDE_CONFIG_DIR` or `HOME`), the latest answer wins,
+   and the feature doc says so. A failed run (timeout,
+   exit status other than 0, nothing parsed) keeps the last answer when it is under 30 minutes
+   old, and applies `Meters(None)` when it is older (the age is checked at each failed run; there
+   is no timer). `daemon.log` gets one line per run with its outcome only (`usage claude: ok`,
+   `failed: timeout`, ...), never the output.
 
 ### The Context section (deck-tui)
 
-7. Header `▼ Context`, with the agent's `version` right-aligned and muted, a `v` added by the
-   client when it starts with a digit (`v2.1.335`); no version, nothing on the right.
-8. Row 1: the used share of the window in bold (`12.3%`, one decimal; `—` when `window` is 0);
-   right-aligned, muted,
-   `<used> / <window>` in short form (`950`, `82K`, `1.0M`: under 1000 as is, under 999 500 in
-   `K` rounded, else `M` with one decimal).
-9. Row 2: the bar, the full text width, one row: `used / window` of its cells filled (at least one
-   cell when `used > 0`). The filled part is `accent` and the rest `element` (filled look) or
-   `bright-black` (bordered look). In
-   the `Unicode` tier the bar is `█` for filled and `░` for the rest in those colours; in the
-   other tiers, cells with a background colour (spaces) in the filled look.
+9. Header `▼ Context`, with `AgentInfo.version` right-aligned and muted when there is one, a `v`
+   added when it starts with a digit (Claude Code sends none).
+10. With a `window` (sub-spec 06): row 1 is the used share in bold (`12.3%`, one decimal) and,
+    right-aligned and muted, `<used> / <window>`; row 2 is the bar, the full text width,
+    `used / window` of its cells filled (at least one when `used > 0`), the filled part `accent`,
+    the rest `element` (filled look) or `bright-black` (bordered look); in the `Unicode` tier `█`
+    and `░` in those colours, else cells with a background colour. Without a window (`0`): one
+    row, `<used> tokens`, the number in bold. Token counts use the short form: under 1000 as is,
+    under 999 500 in `K` rounded, else `M` with one decimal (`950`, `82K`, `1.0M`).
 
 ### The Provider section (deck-tui)
 
-10. Header: `▼ Provider: <provider.name>`. The screenshot's `Profile` header comes from a
-    third-party OpenCode plugin and is not shown (overview decisions 4 and 5).
-11. Rows: `<model> · <effort>` (either alone
-    when the other is missing); then the meters on one row, `● <label> <percent>%` each, two
-    spaces apart, wrapping to more rows when needed, the dot (`Dot` icon) and the text in `ok`
-    under 70 %, `warning` from 70 %, `error` from 90 %; then one muted row `resets in <time>` of
-    the meter with the highest percent that has a reset time (`6d 8h`, `3h 2m`, `12m`, `<1m`;
-    from the client's clock). A meter whose reset time has passed is left out.
+11. Header: `▼ Provider: <provider.name>`.
+12. Rows: `<model> · <effort>` (either alone when the other is missing); then the meters,
+    `● <label> <percent>%` each (rounded), two spaces apart, wrapping to more rows when needed,
+    the dot (`Dot` icon) and the text in `ok` under 70 %, `warning` from 70 %, `error` from 90 %;
+    then one muted row for the reset of the meter with the highest percent that has one:
+    `resets in <time>` from `resets_at_ms` (`6d 8h`, `3h 2m`, `12m`, `<1m`, from the client's
+    clock; a reset in the past leaves that meter's reset out), else `resets <reset_text>`.
 
 ## Screen
 
-Claude Code on a Max subscription, filled look, default width:
+Claude Code on a subscription, filled look, default width (36 text cells between the padding
+columns; an icon is its two-cell slot):
 
 ```text
 ░░Fix the login bug                   ░░
 ░░                                    ░░
-░░▼ Context                   v2.1.335░░  ← version muted
-░░12.3%                    123K / 1.0M░░  ← share bold, tokens muted
-░░████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒░░  ← accent, then element
+░░▼ Context                           ░░
+░░123K tokens                         ░░  ← number bold
 ░░                                    ░░
 ░░▼ Provider: Anthropic               ░░
 ░░Opus 5.5 · high                     ░░
-░░● 5h 12%  ● 7d 9%                   ░░  ← dots and text in ok
-░░resets in 3h 2m                     ░░  ← muted
+░░● 5h 12%  ● 7d 13%  ● 7d Fable 0%   ░░  ← dots and text in ok
+░░resets Dec 12 at 9:59am             ░░  ← muted
 ```
 
-On an API key (no `rate_limits`): the Provider section has no meter and no reset row. Before the
-first response: Context shows its header and a muted `…`.
+On an API key: the Provider section has no meter and no reset row. Before the first assistant
+reply: Context shows its header and a muted `…`.
 
 ## Acceptance criteria
 
-- [ ] Reducer unit tests with the docs' full example payload, a payload before the first response
-      (`current_usage` and `used_percentage` `null`), one without `rate_limits`, one with
-      `spend_limit`; no field outside requirement 2 reaches the update.
-- [ ] `deck agent-status` tests: `--then` output and exit status pass through (a command that
-      prints two lines and exits 3); a chained `sleep 1; echo x; exit 4` still prints `x` and
-      exits 4; a slow daemon does not delay the output; without
-      `DECK_TERMINAL_ID` it only runs `--then`; quoting round-trips a command with `'`, `"`, `$`
-      and spaces.
-- [ ] Hooks tests (temp `CLAUDE_CONFIG_DIR`): install with no `statusLine`, with an existing
-      command (chained, keys kept), twice (idempotent); uninstall restores each case exactly; `status`
-      reports `stale` when `statusLine` is not deck's.
-- [ ] End-to-end: a fake `claude` that runs the installed status-line command with the docs'
-      example payload; the capture shows the Context and Provider sections of the Screen; with a
-      chained `printf 'mine'` command the fake agent receives `mine` on stdout.
-- [ ] Drawing unit tests: the short token form, the bar at 0, 1 and 100 %, meter colours at 69,
-      70 and 90 %, the reset of the highest-percent meter, a passed reset left out.
-- [ ] `docs/features/agents.md` (the hooks section: the status line, `deck agent-status`),
-      `docs/features/agent-sidebar.md` (Context, Provider, Claude Code's sources) and
-      `docs/features/privacy.md` (what the status line sends to deck) are updated.
-- [ ] `cargo clippy -p deck -p deck-core -p deck-tui --all-targets -- -D warnings` and `just
-      test-crate` for each pass.
+- [ ] Reducer unit tests: `SessionStart` with and without `session_title` and `model`; an event
+      with `effort.level`; no field outside requirement 1 reaches the update.
+- [ ] Transcript reader unit tests with fixtures written by the test (never a real user file):
+      the last assistant entry wins, sidechain entries skipped, a truncated last line, a field of
+      the wrong type, a missing file; the path never appears in the request.
+- [ ] Short model name tests: `claude-opus-5-5`, `claude-sonnet-5-5-20261101`, an alias, an
+      unknown name.
+- [ ] `parse_claude_usage` tests: the Notes' output, one with a `Current session` row, ANSI
+      colours, an API-key output (`None`), an unknown line skipped, a long model name cut.
+- [ ] Daemon tests with a fake `claude` on `PATH` (a script that prints a fixture and logs its
+      arguments, environment and working directory): it runs with the arguments and environment
+      of requirement 5 in `~`; once when a terminal becomes hooked and once per `Stop`; three
+      `Stop`s during a slow run (a script that sleeps) give one queued run, not three; the
+      `AgentEvent` of a `Stop` is answered before the run ends; not while `usage = false` or with
+      no hooked Claude Code terminal; a script that sleeps past the limit is killed and the last
+      answer kept; two terminals in two sessions both get the meters, and a terminal whose
+      session id changes keeps them; `daemon.log` holds no output.
+- [ ] End-to-end: a fake `claude` with hooks sends `SessionStart` and `Stop` with a fixture
+      transcript, and the fake usage script answers; the capture shows the Screen's sections.
+- [ ] Drawing unit tests: the short token form, both Context forms, the bar at 0, 1 and 100 %,
+      meter colours at 69, 70 and 90 %, the reset of the highest-percent meter, both reset forms,
+      a passed reset left out.
+- [ ] `docs/features/agents.md` (what `deck agent-event` reports for Claude Code; the usage
+      command), `docs/features/agent-sidebar.md` (Context, Provider, Claude Code's sources and
+      their undocumented parts) and `docs/features/privacy.md` (what reaches deck; the usage
+      command and that only its percentages and reset words are kept) are updated.
+- [ ] `cargo clippy -p deck -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings`
+      and `just test-crate` for each pass.
 
 ## Tests
 
-- `deck-core`: the reducer.
-- `deck`: `agent-status` (spawned as a process, with a fake daemon socket or none), `hooks`
-  install, uninstall and status for the status line.
+- `deck-core`: the hook reducer, the short model name, `parse_claude_usage`.
+- `deck`: the transcript reader.
+- `deck-daemon`: the usage runner with a fake `claude`.
 - `deck-tui`: the two sections drawn into a buffer.
 - End-to-end: the fake-agent scenario above.
 
 ## Notes
 
-- Claude Code runs the status line after each assistant message, after `/compact`, on a mode
-  change and when a rate-limit window resets, debounced at 300 ms, and cancels a run still going
-  when a new one starts; `deck agent-status` keeps its own send under the 500 ms budget so a
-  cancelled run leaves nothing behind.
-- `used_percentage` is not used: the docs say that from Claude Code 2.1.336 (one release after
-  the 2.1.335 installed when this was written) it is measured against the auto-compact window,
-  not the context window; the share is computed from the tokens, which is the same in both.
-- Claude Code reads one `statusLine` per settings file, and a project's `.claude/settings.json`
-  or `.claude/settings.local.json` wins over the user's: in such a project deck's command does not
-  run and the column keeps only what hooks give. The hooks section of `docs/features/agents.md`
-  says so; `deck hooks status` checks only the user's file.
+- `claude -p "/usage"` printed, with Claude Code 2.1.335 on a subscription (6 Dec 2026):
+
+  ```text
+  You are currently using your subscription to power your Claude Code usage
+
+  Current week (all models): 13% used · resets Dec 12 at 9:59am (Europe/Madrid)
+  Current week (Fable): 0% used · resets Dec 12 at 9:59am (Europe/Madrid)
+
+  What's contributing to your usage?
+  ...
+  ```
+
+  A `Current session` row shows while a five-hour window is open. The command makes no model call.
+  CodexBar runs the same command as its fallback CLI source
+  (<https://github.com/steipete/CodexBar/blob/main/docs/claude.md>).
+
+- `--no-session-persistence` keeps the run out of Claude Code's transcripts, so it never shows in
+  deck's restore dialog; `--settings {"disableAllHooks":true}` keeps deck's own hooks (and any
+  other) from firing for it; `--strict-mcp-config` starts no MCP server.
+- Claude Code reports no context window to hooks or in its transcript, so its Context shows tokens
+  only (overview non-goals).

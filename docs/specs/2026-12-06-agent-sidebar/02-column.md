@@ -7,10 +7,11 @@ status: draft
 
 ## Scope
 
-The user can try: start `claude`, `opencode` or `agy` in a terminal wider than 120 columns; a
-column 40 columns wide appears on its right with the directory and branch at the bottom, the
-first prompt as the title once the agent has one, and a muted `…` for each section the agent will
-fill once it reports (with hooks installed); the agent redraws narrower. `prefix i` hides and shows
+The user can try: with deck's hooks installed, start `claude`, `opencode` or `agy` in a terminal
+wider than 120 columns; once the agent's first hook event arrives, a column 40 columns wide
+appears on its right with the directory and branch at the bottom, the first prompt as the title
+once the agent has one, and a muted `…` for each section the agent will fill once it reports; the
+agent redraws narrower. Without the hooks there is no column. `prefix i` hides and shows
 it; narrowing the window below 120 columns hides it by itself. In a grid, each agent terminal has
 its own column inside its box. The sections themselves fill in sub-specs 03 to 06.
 
@@ -33,6 +34,8 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
    column }`. Pure, unit-tested with the grid shapes. The client's look (filled or bordered) never
    changes the split: it only changes what is drawn inside the column's fixed width.
 2. A terminal has a column when `config.agent_sidebar.enabled`, its view has an agent state and
+   `hooked` is set (sub-spec 01 requirement 7; overview decision 10: an agent found only by its
+   process gets none, and a hooked state that fell back to the process state keeps its column),
    `!info_hidden`, and `agent_split` gives `Column`. The daemon sizes the PTY to `term` and the
    client draws the terminal in `term`, both from the same inputs (the session view and the
    viewport the daemon follows), as with `layout` today. A change of any input (agent state
@@ -128,7 +131,8 @@ takes the whole box.
       8-row limits, widths 24 and 80; its `term` equals what the daemon gives the PTY.
 - [ ] The daemon sizes an agent terminal's PTY to `term` (daemon test: a terminal gets a hook
       agent state, its PTY narrows by 40; `ToggleAgentSidebar` widens it back; the agent leaving
-      widens it).
+      widens it); a terminal with a process-only agent state keeps its full width; a hooked state
+      that falls back to the process state after 60 s keeps the narrow width.
 - [ ] End-to-end: a fake `claude` (a script found by the `process` rule) with hooks sends a
       `SessionStart`; the capture shows the column with the pending sections and the directory and
       branch of a temp git repository; `prefix i` hides it and the capture shows the full-width
@@ -162,8 +166,10 @@ takes the whole box.
   with its own layout, as it already does for grids); the agent exiting (the state clears 3 s
   after it left the foreground with hooks, and the column goes with it); a daemon restart
   (`info_hidden` is lost and every column comes back).
-- Starting `claude` in a shell narrows the terminal about a second later (the process tick finds
-  it, then the PTY resizes); Claude Code, OpenCode and `agy` all redraw on a resize.
+- Starting `claude` in a shell narrows the terminal when its first hook event arrives
+  (`SessionStart` for Claude Code and Antigravity, `session.created` or the first status event for
+  OpenCode), then the PTY resizes; Claude Code, OpenCode and `agy` all redraw on a resize. An
+  agent without hooks keeps the full width (overview decision 10).
 - DECK-58 (the TUI redesign) is being specified again: its first spec was stopped and removed on
   6 Dec 2026. The names used here for its look (`panel`, `element`, `App::filled()`,
   `surface.rs`, the harness switch, the hint format) come from that first draft; they are checked

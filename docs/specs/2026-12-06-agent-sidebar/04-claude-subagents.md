@@ -44,9 +44,8 @@ path, and sub-spec 02's clock timer rule.
    sources): a missing file, a field of another type or a parse error gives nothing for that
    field, never an error. Paths are used only to read; no path is sent. The time budget of
    `deck agent-event` (500 ms) covers the reads.
-5. A model id is shown in a short form, by a pure helper: `claude-opus-5-5` → `Opus 5.5` (drop
-   `claude-`, a trailing 8-digit date, words capitalised, number parts joined with `.`); an alias
-   (`opus`) is capitalised.
+5. A model id is shown in its short form, by sub-spec 03's helper (`claude-opus-5-5` →
+   `Opus 5.5`).
 6. Status of a subagent still `Running` when the main session's `SessionEnd` or a new session id
    arrives: the info is cleared anyway (sub-spec 01). A `Stop` of the main session (no
    `agent_id`) with `background_tasks` empty sends `EndRunning { status: Stopped, ended_ms: now }`
@@ -98,8 +97,7 @@ columns on each side (`░░`); an icon is its two-cell slot (`✓ `):
 
 - [ ] Unit tests: the two events map to the right changes; an empty `agent_type` is ignored; the
       meta and transcript readers with real-shaped fixtures (written by the test, no real user
-      file), a missing file, a truncated last line, a field of the wrong type; the short model
-      form; `Stop` with no background tasks stops the running ones.
+      file), a missing file, a truncated last line, a field of the wrong type; `Stop` with no background tasks stops the running ones.
 - [ ] Hooks tests: install adds the two events; `status` reports an install without them `stale`.
 - [ ] End-to-end: a fake `claude` sends `SubagentStart` twice and `SubagentStop` once with fixture
       files; the capture shows the tally, the three rows per subagent and the rules; a capture a
@@ -113,7 +111,7 @@ columns on each side (`░░`); an icon is its two-cell slot (`✓ `):
 
 ## Tests
 
-- `deck-core`: event mapping, model short form.
+- `deck-core`: event mapping.
 - `deck`: the metadata readers.
 - `deck-tui`: the section drawn into a buffer, the clock timer rule.
 - End-to-end: the scenario above.

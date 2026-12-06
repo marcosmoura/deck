@@ -14,7 +14,7 @@ section (provider, model and variant; no usage rows, since OpenCode reports no l
 session's subagents with their nesting. `deck hooks status` warns while OpenCode's own sidebar is
 on.
 
-Crates: `deck` (`opencode_plugin.js.tmpl`, `agent_status.rs`, `hooks.rs`), `deck-core` (the
+Crates: `deck` (`opencode_plugin.js.tmpl`, `agent_event.rs`, `hooks.rs`), `deck-core` (the
 OpenCode snapshot reducer, a small JSONC reader).
 
 Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test,
@@ -25,8 +25,9 @@ Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test,
 ### The plugin's snapshot (deck, the OpenCode TUI plugin)
 
 1. The plugin keeps a snapshot of the root session it shows (its own-session rule of DECK-13) and
-   sends it by running `<deck> agent-status --agent opencode` with the snapshot as JSON on stdin,
-   on the same promise queue as its events, when the snapshot changed, at most once every 2 s
+   sends it as one more event of the plugin's own shape, as it sends `deck.text` today (overview
+   decision 13): `{ "type": "deck.snapshot", "data": <snapshot> }`, through `deck agent-event
+   --agent opencode` on the same promise queue as its events, when the snapshot changed, at most once every 2 s
    (with a last one after a burst), and on the route's session changing. Everything comes from
    OpenCode's own session data, `ctx.data` (`@opencode/plugin` 2.4's TUI context; field names
    checked by the worker in the plugin types of the OpenCode version it builds against):
@@ -51,11 +52,13 @@ Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test,
    a missing event.
 
 2. The OpenCode reducer (`deck-core`, pure, with `now_ms`) maps the snapshot to an `Update`: the
-   same bounds as every reducer; `Provider` with the name as OpenCode gives it; `Meters(None)`,
-   since OpenCode's plugin API reports no usage limits (checked in `@opencode/plugin` 2.4.2's
-   `dist/tui/context.d.ts`); the subagents as one `Subagents(list)` change (sub-spec 01
-   requirement 2) with their own times; `Failed` counts as an error (overview decision 13). A
-   snapshot whose `v` is not `1` is dropped.
+   same bounds as every reducer; `Provider` with the name as OpenCode gives it; the subagents as
+   one `Subagents(list)` change (sub-spec 01 requirement 2) with their own times; `Failed` counts
+   as an error (overview decision 15). A snapshot whose `v` is not `1` is dropped. OpenCode gets
+   no meters: its plugin API reports no usage limits (checked in `@opencode/plugin` 2.4.2's
+   `dist/tui/context.d.ts`) and the daemon runs no usage command for it, so its Provider section
+   has no usage rows. `deck agent-event` sends the snapshot's update as `Request::AgentInfo` and
+   no `Request::AgentEvent` for it (a snapshot changes no status).
 
 ### OpenCode's own sidebar (deck)
 
@@ -107,16 +110,17 @@ opencode: OpenCode's own sidebar is on; set "session": { "sidebar": "hide" } in 
 
 ## Acceptance criteria
 
-- [ ] The plugin text test is extended: the rendered plugin runs `agent-status --agent opencode`
-      with the 2 s throttle, and `status` reports an older plugin without it `stale`.
+- [ ] The plugin text test is extended: the rendered plugin sends `deck.snapshot` events with the
+      2 s throttle, and `status` reports an older plugin without them `stale`.
 - [ ] Reducer unit tests: a full snapshot, one without subagents, `v` other than 1 dropped,
-      bounds, depth cut at 4, failed and interrupted subagents, `Meters(None)`, a fixed `now_ms`.
+      bounds, depth cut at 4, failed and interrupted subagents, no `Meters` change, a fixed
+      `now_ms`; `deck agent-event` sends no `AgentEvent` for a snapshot.
 - [ ] JSONC reader unit tests: line and block comments, `//` inside a string kept, trailing commas,
       nested `session.sidebar`.
 - [ ] `deck hooks status` tests with `cli.json` absent, `"auto"`, `"hide"`, with comments, and
       unparsable.
-- [ ] End-to-end: a fake `opencode` that runs `deck agent-status --agent opencode` with a fixture
-      snapshot; the capture shows the Screen's sections.
+- [ ] End-to-end: a fake `opencode` that runs `deck agent-event --agent opencode` with a
+      `deck.snapshot` fixture; the capture shows the Screen's sections.
 - [ ] Checked against a live OpenCode 2.4 by the worker or the lead: the column's title, context
       and subagents match the session; or the reason it could not be checked is in the feature
       doc.

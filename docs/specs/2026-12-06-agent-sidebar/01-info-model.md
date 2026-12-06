@@ -27,14 +27,16 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 1. `AgentInfo`, all fields optional or empty by default, postcard-encodable:
    - `title: Option<String>` (at most 200 characters, first line, control characters removed);
    - `version: Option<String>` (the agent's version, 32 characters);
-   - `context: Option<Context>`: `used: u64`, `window: u64` (0 when unknown), the session's
-     context as the agent itself reports it;
+   - `context: Option<Context>`: `used: u64`, `window: u64` (0 when the agent does not give it,
+     Claude Code), the session's context as the agent itself reports it;
    - `mcp: Option<Vec<McpServer>>`: `name` (64 characters), `status` (`Connected`, `Enabled`,
      `Pending`, `NeedsAuth`, `Failed`, `Disabled`); at most 32 servers;
    - `provider: Option<Provider>`: `name: Option<String>` (`Anthropic`, `Google`, an OpenCode
      provider's name, 64 characters), `model: Option<String>`, `effort: Option<String>`;
-   - `meters: Option<Vec<Meter { label, percent: f32, resets_at_ms: Option<u64> }>>`: the usage
-     limits the agent reports, at most 6;
+   - `meters: Option<Vec<Meter { label, percent: f32, resets_at_ms: Option<u64>, reset_text:
+     Option<String> }>>`: the usage limits of the agent's account, at most 6; `label` at most 24
+     characters, `reset_text` (a reset as the agent words it, when it gives no instant) at most 40. Only the daemon sets them, from the agents' usage commands (overview decision 12;
+     sub-specs 03 and 05).
    - `subagents: Option<Vec<Subagent>>`: `id` (128 characters), `depth: u8` (0 for one the root
      started; at most 4), `title`, `agent`, `model`, `effort` (each `Option<String>`, 120
      characters), `tokens: Option<u64>`, `status` (`Running`, `Done`, `Failed`, `Stopped`),
@@ -46,8 +48,11 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 2. `Update`, the payload of `Request::AgentInfo`: a list of `Change`s, applied in order. Each
    part has its own change and no change touches another part: `Title`, `Version`, `Context`,
    `Mcp`, `Provider` (the name, model and effort only) and `Meters` each carry an `Option` of
-   their part: `Some` sets it, `None` says the agent has none (the part is
-   hidden). `Subagents(Vec<Subagent>)` reports the whole list (see below). For subagents also:
+   their part: `Some` sets it, `None` says the agent has none (the part is hidden). A
+   `Some(provider)` sets only the fields it has and keeps the others, since the model and the
+   effort can arrive in different events. A `Meters`
+   change in a `Request::AgentInfo` is ignored: meters come only from the daemon's usage
+   commands, which apply it themselves. `Subagents(Vec<Subagent>)` reports the whole list (see below). For subagents also:
    - `Subagent(Subagent)` upserts one by id. An unknown id is added only when its status is
      `Running`; a known id never changes its `status`, `started_ms` or `ended_ms` through an
      upsert, only the fields that are `Some` in the change (title, agent, model, effort, tokens,
@@ -69,12 +74,13 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 3. Pending rows, per part: the client shows a muted `…` under each section the agent will fill
    and has not reported yet (overview decision 2). A pure table `agent_info::fills(kind)` names
    them (Claude Code: context, provider; OpenCode: context, MCP, provider; Antigravity: context,
-   MCP, provider; Subagents is never pending, since an empty list is hidden anyway), only when the
-   state's `source` is `hooks` (a process-only agent sends nothing, so nothing is pending).
-   `AgentInfo::pending` starts as that table when the info is created or cleared, and `apply`
-   removes a part from it when a change for that part arrives, `Some` or `None`. So a part stays
-   pending through reports that do not speak of it (a subagent event, a status line before the
-   first response) and is hidden only once the agent said it has none.
+   MCP, provider; Subagents is never pending, since an empty list is hidden anyway, and neither are
+   the meters, which belong to the Provider section), only for a hooked terminal (requirement 7;
+   a process-only agent has no column, overview decision 10). `AgentInfo::pending` starts as
+   that table when the info is created or cleared, and `apply` removes a part from it when a
+   change for that part arrives, `Some` or `None`. So a part stays pending through reports that
+   do not speak of it (a subagent event, a hook before the first assistant reply) and is hidden
+   only once the agent said it has none.
 
 ### The branch (deck-core, new `git_head.rs`)
 
@@ -86,31 +92,44 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 
 ### Protocol and model (deck-core)
 
-5. New `Request::AgentInfo { terminal: TerminalId, kind: AgentKind, update: Update }`, answered
+5. New `Request::AgentInfo { terminal: TerminalId, kind: AgentKind, session_id: Option<String>,
+   update: Update }` (`session_id`: the agent session the update is about, when the sender knows
+   it), answered
    `Ok` or an error like `AgentEvent`. New `ServerMsg::AgentInfo { terminal_id: TerminalId, info:
    Option<AgentInfo>, branch: Option<String> }`. New `Action::ToggleAgentSidebar { terminal:
-   TerminalId }`. `TerminalView` gains `info_hidden: bool`. `Config` gains `agent_sidebar:
-   AgentSidebar { enabled: bool, width: u16 }`. Each new variant is appended after the existing
-   ones, so older variants keep their indices. `PROTOCOL_VERSION` goes up by one (overview
-   decision 9).
+   TerminalId }`. `TerminalView` gains `info_hidden: bool` and `hooked: bool` (requirement 7).
+   `Config` gains `agent_sidebar:
+   AgentSidebar { enabled: bool, width: u16, usage: bool }`. Each new variant is appended after
+   the existing ones, so older variants keep their indices. `PROTOCOL_VERSION` goes up by one
+   (overview decision 11).
 6. `[agent_sidebar]` in `config.toml`: `enabled` (default `true`), `width` (default `40`, clamped
-   to 24..=80 with a warning naming the key when outside). Documented in `default.toml` with a
-   comment; the reference test passes.
+   to 24..=80 with a warning naming the key when outside), `usage` (default `true`: whether the
+   daemon runs the agents' usage commands, overview decision 12; sub-specs 03 and 05 use it).
+   Documented in `default.toml` with a comment; the reference test passes.
 
 ### The daemon (deck-daemon)
 
-7. Each terminal's runtime keeps an `AgentInfo` and its branch; the model keeps `info_hidden`.
+7. Each terminal's runtime keeps an `AgentInfo`, its branch and a `hooked` flag; the model keeps
+   `info_hidden`.
+   - `hooked` is set by the first hook event (any `Request::AgentEvent`) of the terminal's
+     current agent state and kept through the fallback to the process state (the 60 s
+     rule, or 30 minutes while OpenCode waits on subagents), so a long silent turn never hides the
+     column; it is cleared with the agent state. It is sent as `TerminalView.hooked`.
    - When the terminal's agent state is cleared (the agent left, `SessionEnd`; the fallback to the
-     process state is not a clear), the info and the branch are both cleared.
-   - When a new session id replaces the stored one, only the info is cleared.
+     process state is not a clear), the info, the branch and `hooked` are cleared.
+   - When a new session id replaces the stored one, the info is cleared except its `meters`, which
+     belong to the agent's account, not to the session (sub-spec 03).
    - The info and the branch are never saved in `state.json` or the live-upgrade handoff, never
      written to `daemon.log` (log lines carry the terminal id and the count of changes only) and
      never put in a notification. After a restart or `deck upgrade` they refill on the agent's next
      report, and the branch on the first read (requirement 10).
-   - `info_hidden` is not saved in `state.json` and starts `false`; it travels in the live-upgrade
-     handoff with the rest of the model, so an upgrade keeps a hidden column hidden.
+   - `info_hidden` and `hooked` are not saved in `state.json` and start `false`; both travel in
+     the live-upgrade handoff, so an upgrade keeps a hidden column hidden and a shown one shown
+     (no PTY widens until the next hook event).
 8. `Request::AgentInfo` for a terminal with no agent state, or an agent state of another kind, is
-   refused with `no <kind> agent in terminal <id>` and changes nothing. A `Request::AgentInfo`
+   refused with `no <kind> agent in terminal <id>` and changes nothing. A request whose
+   `session_id` is set and differs from the terminal's stored session id is answered `Ok` and
+   dropped (another conversation's report, such as a subagent's own hooks). A `Request::AgentInfo`
    during shutdown is ignored like an `AgentEvent`.
 9. A change is sent to every client attached to the terminal's session as `ServerMsg::AgentInfo`,
    at most once every 250 ms per terminal, with a last one after a burst (the title throttle's
@@ -147,6 +166,11 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
       checkout of another branch (rewriting `HEAD`) is seen within one tick
       (`DECK_TEST_CWD_POLL_MS`).
 - [ ] `ToggleAgentSidebar` flips `info_hidden` in the next `SessionView`.
+- [ ] `hooked`: a unit test of the agent state machine in `crates/deck-daemon/src/agents.rs`
+      (which takes `now`, like the existing fallback tests): set by the first hook event, kept
+      through the 60 s and 30-minute fallbacks, cleared when the agent leaves; a daemon test that
+      a new session id clears the info but keeps its meters, and that `hooked` and `info_hidden`
+      survive the handoff.
 - [ ] Nothing of `AgentInfo` appears in `state.json` or `daemon.log` (daemon test greps both for a
       title it sent).
 - [ ] `cargo clippy -p deck-core -p deck-daemon --all-targets -- -D warnings`, `just test-crate
@@ -162,8 +186,6 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 
 ## Notes
 
-- `AgentInfo` is sent apart from `SessionView` on purpose: the status line runs after every
-  assistant message and the subagent list can be long, while a `SessionView` carries every
-  terminal of the session.
-- The throttle's 250 ms is a lead's choice: the status line itself is debounced at 300 ms by both
-  agents.
+- `AgentInfo` is sent apart from `SessionView` on purpose: hooks report after every tool call and
+  the subagent list can be long, while a `SessionView` carries every terminal of the session.
+- The throttle's 250 ms is a lead's choice: tool calls can come several a second.
