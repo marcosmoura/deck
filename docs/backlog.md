@@ -77,7 +77,7 @@ Open tasks the user has not placed in the queue:
 | DECK-56 | Clickable links                                  | done        | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck             | done        | DECK-56                                                       | —                                                                            |
 | DECK-58 | Uniform TUI in OpenCode's style                  | in-progress | —                                                             | [tui-redesign](specs/2026-12-06-tui-redesign/00-overview.md)                 |
-| DECK-59 | Agent sidebar for every agent terminal           | needs spec  | DECK-58                                                       | —                                                                            |
+| DECK-59 | Agent sidebar for every agent terminal           | draft spec  | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
 
 ### Withdrawn
 
@@ -360,3 +360,4 @@ Open tasks the user has not placed in the queue:
 - Why: only OpenCode shows this; with deck the same view would exist for every agent.
 - Open for the spec: where each field comes from for each agent (hooks, transcripts, status line data, OpenCode's API), which fields exist for which agent and what shows when one does not, which plugin-specific blocks are in scope, how the sidebar is placed and toggled beside a terminal (and in a grid of several), and whether it replaces OpenCode's own sidebar. Builds on DECK-58's look.
 - Acceptance: set by the spec.
+- Scope chosen by the user on 6 Dec 2026, while the spec was written: only Magic Context's Context block (the plain one is dropped); rows an agent cannot supply are hidden; Claude Code's and Antigravity's data come from deck's status-line command, chained to the user's own; Magic Context in, OpenCode only; a provider block for every agent; a column on the right of each agent terminal, hidden under 80 columns; `[agent_sidebar]` config, a key, fixed width; OpenCode's own sidebar turned off by the user.
