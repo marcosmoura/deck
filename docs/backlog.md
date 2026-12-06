@@ -22,6 +22,7 @@ Open tasks the user has not placed in the queue:
 - DECK-36 Setting for kitty file mediums
 - DECK-38 Daemon not dumpable on Linux
 - DECK-55 Google Antigravity CLI as an agent
+- DECK-58 Uniform TUI in OpenCode's style
 
 ## Tasks
 
@@ -74,6 +75,7 @@ Open tasks the user has not placed in the queue:
 | DECK-55 | Google Antigravity CLI as an agent               | done       | —                                                             | [antigravity](specs/2026-12-04-antigravity/00-overview.md)                   |
 | DECK-56 | Clickable links                                  | done       | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck             | done       | DECK-56                                                       | —                                                                            |
+| DECK-58 | Uniform TUI in OpenCode's style                  | draft spec | —                                                             | [tui-redesign](specs/2026-12-06-tui-redesign/00-overview.md)                 |
 
 ### Withdrawn
 
@@ -339,3 +341,11 @@ Open tasks the user has not placed in the queue:
 - What: a panel whose `name_source` is not `manual` takes its name from its first terminal (in grid order) that has an agent. Source, in order: the agent's terminal title (OSC 0/2), with leading spinner or status glyphs (any non-alphanumeric prefix) stripped, once it differs (case-insensitively) from the bare program name and the product names (`claude`, `Claude Code`, `codex`, `Codex`, `opencode`, `OpenCode`); otherwise the first prompt of the agent's session from its `UserPromptSubmit` hook event (DECK-06), first line only. Names are cut to 32 display cells (by Unicode width) with `…`. The naming logic is pure and lives in `deck-core`. The `name_source` becomes `auto`. A manual rename (`prefix ,` or `deck rename-panel`) sets `manual` and is never overwritten; `deck rename-panel --auto` (a new flag this task adds to DECK-05's command) returns the panel to `auto`. When the agent exits, the auto name stays until another agent renames it.
 - Why: panels full of agents all read "claude" otherwise.
 - Acceptance: unit tests in `deck-core` for the title cleanup (including product-name titles), the source order, the 32-cell cut with wide characters and the manual lock; an end-to-end test where a fake agent script sets its title with OSC 2 and its panel's sidebar row shows the new name, and where a manual rename then survives another title change; `docs/features/agents.md` (created by DECK-06) describes it.
+
+### DECK-58
+
+**Uniform TUI in OpenCode's style**, asked by the user on 6 Dec 2026: "I'd like to redesign the TUI, to have a more uniform design. The inspiration should be OpenCode TUI."
+
+- What: shaded surfaces mixed from the outer terminal's background, one anatomy for every dialog and menu (filled, borderless, title and `esc`, accent selection, hints in words), a dimmed backdrop behind dialogs, the sidebar's line only on hover, the floating bar and grid borders restyled. See the spec.
+- Why: every surface was built by a different spec and looks it.
+- Acceptance: the spec's acceptance criteria; `just check` passes.
