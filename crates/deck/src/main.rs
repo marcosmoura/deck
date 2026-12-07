@@ -8,6 +8,7 @@ mod control;
 mod daemon_cmd;
 mod guide;
 mod hooks;
+mod launchd;
 mod platform;
 mod skills;
 mod stats_cmd;

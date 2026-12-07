@@ -1,5 +1,6 @@
 //! The `unsafe` of the binary: process identity, the user at the other end of a socket, liveness,
-//! signals, detaching, reading stdin and telling when it is gone. Everything else is safe code.
+//! signals, detaching, the umask and the open-file limits, reading stdin and telling when it is
+//! gone. Everything else is safe code.
 
 #![allow(unsafe_code)]
 
@@ -128,6 +129,34 @@ pub fn detach_spawn(cmd: &mut Command) -> io::Result<Arc<AtomicBool>> {
         flag.store(true, Ordering::Release);
     });
     Ok(exited)
+}
+
+/// This process's file mode creation mask. Reading it means setting it: it is set to `077`
+/// (the strictest, should another thread create a file in between) and put back at once.
+#[allow(
+    clippy::useless_conversion,
+    reason = "mode_t is u16 on macOS, u32 on Linux"
+)]
+pub fn umask() -> u32 {
+    // SAFETY: `umask` has no preconditions and cannot fail; it only swaps the mask.
+    let old = unsafe { libc::umask(0o077) };
+    // SAFETY: as above; this puts the original mask back.
+    unsafe { libc::umask(old) };
+    u32::from(old)
+}
+
+/// This process's limits on open files, soft and hard; `None` is infinite.
+pub fn open_file_limits() -> io::Result<(Option<u64>, Option<u64>)> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `limit` is a valid `rlimit` for `getrlimit` to fill.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut limit) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let finite = |n: libc::rlim_t| (n != libc::RLIM_INFINITY).then_some(n);
+    Ok((finite(limit.rlim_cur), finite(limit.rlim_max)))
 }
 
 /// Waits up to `timeout` for input on stdin and reads what is there: `Some(bytes)` (empty

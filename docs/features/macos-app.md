@@ -25,7 +25,8 @@ Deck.app (bundle id `io.github.marcosmoura.deck`) starts a Ghostty instance of i
 `deck` is the first executable of `~/.local/bin/deck`, `/opt/homebrew/bin/deck` and `/usr/local/bin/deck`, else what `command -v deck` prints in the user's shell started the same way (`<shell> -l -i -c`, given 5 seconds). The shell is the one the user database records for the user, else `$SHELL`, else `/bin/zsh`. `DECK_APP` is already set while the shell's startup files run, so a line that should not run in Deck.app (one that starts tmux, say) can test it.
 
 - A click on Deck in the Dock, choosing it in the app switcher, or opening Deck.app again brings deck's window forward. A second Deck.app never starts.
-- Closing the window, or detaching deck, quits Deck.app. Quitting Deck.app closes the window. Either way the deck daemon and its sessions keep running.
+- Closing the window, or detaching deck, quits Deck.app. Quitting Deck.app closes the window. Either way, and also when Deck.app is quit from the Dock, the deck daemon and its sessions keep running: deck starts the daemon as a job of your `launchd` session, so macOS does not count it as one of Deck.app's processes ([sessions](sessions.md#attach)). A daemon started by an older deck needs one restart (`deck kill-server`, then `deck`) for that.
+- For the same reason, programs in deck do not use Ghostty's or Deck.app's privacy permissions: macOS asks once for `deck` itself, per folder (Documents, Desktop, Downloads), for the local network and for driving other apps, or you give `deck` Full Disk Access in System Settings ([privacy](privacy.md#things-that-may-surprise-you)).
 - Without Ghostty, or without a `deck` it can find, Deck.app shows an alert that says what to install, and quits.
 - A deck notification clicked while Deck.app runs brings Deck.app forward, not the user's other Ghostty ([agents](agents.md#attention)).
 

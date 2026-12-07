@@ -72,7 +72,10 @@ decisions 2 to 7 were tightened after the spec review of 7 Dec 2026.
    - `EnvironmentVariables`: the client's whole environment except `XPC_SERVICE_NAME` and
      `XPC_FLAGS`, which belong to the app the client runs in. The daemon must have the rest: its
      paths come from `TMPDIR`, `DECK_HOME` and the XDG variables, and restored sessions get it;
-   - `WorkingDirectory`: the client's working directory, as today;
+   - `WorkingDirectory`: `/`. The daemon reads nothing relative to its own directory (a client
+     sends its directory when it connects), and a job whose directory is under `~/Documents`,
+     `~/Desktop` or `~/Downloads` can be refused by macOS before it runs (changed after the
+     review of sub-spec 01; it was the client's directory);
    - `Umask` and `SoftResourceLimits`/`HardResourceLimits` with `NumberOfFiles`: the client's own
      values, so the daemon and every shell it starts keep the limits and the umask a terminal tab
      has (a `launchd` job would otherwise get `launchd`'s, such as 256 open files);
@@ -91,7 +94,11 @@ decisions 2 to 7 were tightened after the spec review of 7 Dec 2026.
    timeout, the retries and the message for a state file written by a newer deck keep working.
    Each attempt remembers how it started: a `launchd` attempt is gone when `launchctl list
    <label>` has shown a PID and no longer does, or shows none 1 second after the bootstrap; a
-   `detach_spawn` attempt is gone when its flag says so, as today.
+   `detach_spawn` attempt is gone when its flag says so, as today. A `launchd` attempt that is
+   gone without ever having shown a PID (`launchd` took the job but could not run it) makes the
+   next attempt use `detach_spawn` (added after the review of sub-spec 01). So does a client
+   whose `DECK_HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `TMPDIR` or `HOME`
+   holds a relative path, which would mean another place from the job's directory `/`.
 5. **Fallback to today's start.** (lead) When `/bin/launchctl` cannot run or `bootstrap` fails
    (no GUI session, such as a login over `ssh` only), that attempt starts the daemon with
    `detach_spawn`. Outside a GUI session no app can be quit from under it.
@@ -123,7 +130,7 @@ decisions 2 to 7 were tightened after the spec review of 7 Dec 2026.
 
 | Sub-spec                  | Type      | Crate | Summary                                                  | Depends | Status |
 | ------------------------- | --------- | ----- | -------------------------------------------------------- | ------- | ------ |
-| [01](01-launchd-start.md) | shippable | deck  | Start the daemon as a `launchd` job on macOS, with tests | —       | draft  |
+| [01](01-launchd-start.md) | shippable | deck  | Start the daemon as a `launchd` job on macOS, with tests | —       | done   |
 
 ## Affected docs
 

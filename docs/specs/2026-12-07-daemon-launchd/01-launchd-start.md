@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 01 — Start the daemon as a launchd job on macOS
@@ -68,6 +68,8 @@ no `unsafe` (`launchctl` is run as a command).
       `shutting down: SIGTERM`).
 - [ ] The same with Deck.app (`just app`): closing its window, and quitting it from the Dock,
       leave the daemon and its sessions running.
+- [ ] After `deck kill-server`, `deck` started from a shell whose directory is `~/Documents`
+      starts the daemon (through `launchd`, or through the fallback when macOS refuses the job).
 - [ ] In a deck shell, `ulimit -n`, `ulimit -Hn` and `umask` print what they print in a Ghostty
       tab.
 - [ ] In a deck shell, `ls ~/Documents ~/Desktop ~/Downloads` works, after at most one macOS
@@ -78,9 +80,9 @@ no `unsafe` (`launchctl` is run as a command).
       `launchctl list | grep io.github.marcosmoura.deck.daemon` prints nothing for it; the next
       `deck` starts a new daemon.
 - [ ] `deck upgrade` hands over as before.
-- [ ] No plist is left in the runtime directory after a start, successful or not.
-- [ ] `just check` passes; no test creates a real `launchd` job.
-- [ ] Docs updated (overview's Affected docs).
+- [x] No plist is left in the runtime directory after a start, successful or not.
+- [x] `just check` passes; no test creates a real `launchd` job.
+- [x] Docs updated (overview's Affected docs).
 
 ## Tests
 
@@ -103,6 +105,10 @@ no `unsafe` (`launchctl` is run as a command).
   cannot quit apps from the Dock.
 
 ## Notes
+
+- Committed on 7 Dec 2026 with the criteria the agent can check ticked; the unticked ones are
+  the user's checks on their Mac. The user had the branch merged on 8 Dec 2026 to try it with
+  the rest of `main`; the checks are made there.
 
 - Evidence for the cause is in the overview's Goal (system log of 7 Dec 2026). If the user's
   check, with a daemon started after `deck kill-server`, shows the daemon still stopped when the

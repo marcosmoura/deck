@@ -16,7 +16,7 @@ use deck_daemon::{
 };
 use tokio::signal::unix::{SignalKind, signal};
 
-use crate::platform;
+use crate::{launchd, platform};
 
 /// A log over this size is rotated when the daemon starts.
 const LOG_LIMIT: u64 = 10 * 1024 * 1024;
@@ -168,6 +168,11 @@ fn serve(
         let on_locked = || {
             let original = redirect_to_log(&log_paths)?;
             *original_stderr.lock().unwrap_or_else(|e| e.into_inner()) = Some(original);
+            let service = std::env::var("XPC_SERVICE_NAME").ok();
+            tracing::info!(
+                "{}",
+                launchd::start_line(std::os::unix::process::parent_id(), service.as_deref())
+            );
             Ok(())
         };
         Ok::<_, io::Error>(

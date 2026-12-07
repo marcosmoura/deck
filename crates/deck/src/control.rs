@@ -7,8 +7,6 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
@@ -18,7 +16,7 @@ use deck_core::protocol::{
 };
 use deck_daemon::{DaemonPaths, check_runtime_dir, saved_session_count};
 
-use crate::{platform, upgrade_cmd};
+use crate::{launchd, platform, upgrade_cmd};
 
 /// How long the launcher waits for a daemon it started to accept connections.
 const START_TIMEOUT: Duration = Duration::from_secs(3);
@@ -429,7 +427,8 @@ fn ensure_daemon(paths: &DaemonPaths) -> anyhow::Result<()> {
     let mut deadline = Instant::now() + START_TIMEOUT;
     let log_start = fs::metadata(&paths.log_file).map_or(0, |m| m.len());
     let mut attempts = 0;
-    let mut exited: Option<Arc<AtomicBool>> = None;
+    let mut started = launchd::Attempts::new(launchd::enabled());
+    let launchctl = launchd::Launchctl::from_env();
     loop {
         if daemon_answers(paths) {
             return Ok(());
@@ -439,7 +438,7 @@ fn ensure_daemon(paths: &DaemonPaths) -> anyhow::Result<()> {
             deadline = Instant::now() + START_TIMEOUT;
             continue;
         }
-        let gone = exited.as_ref().is_none_or(|e| e.load(Ordering::Acquire));
+        let gone = started.gone(&launchctl);
         // Our daemon is gone: it may have refused a state file written by a newer deck.
         if gone
             && attempts > 0
@@ -461,12 +460,38 @@ fn ensure_daemon(paths: &DaemonPaths) -> anyhow::Result<()> {
                 }
             }
             attempts += 1;
-            exited = Some(
-                platform::detach_spawn(Command::new(&exe).arg("daemon"))
+            started.started(
+                start_daemon(paths, &exe, &launchctl, started.uses_launchd(), attempts)
                     .context("cannot start the daemon")?,
             );
         }
         std::thread::sleep(POLL);
+    }
+}
+
+/// One attempt at starting the daemon: as a `launchd` job when `via_launchd` (macOS), so
+/// quitting the terminal app does not stop it, else (or when that fails) as a detached child.
+fn start_daemon(
+    paths: &DaemonPaths,
+    exe: &Path,
+    launchctl: &launchd::Launchctl,
+    via_launchd: bool,
+    attempt: u32,
+) -> io::Result<launchd::Started> {
+    let spawn = || platform::detach_spawn(Command::new(exe).arg("daemon"));
+    let job = via_launchd
+        .then(|| launchd::JobContext::current(exe))
+        .flatten();
+    match job {
+        Some(job) => launchd::start(
+            launchctl,
+            &paths.runtime_dir,
+            &paths.socket,
+            attempt,
+            &job,
+            spawn,
+        ),
+        None => spawn().map(launchd::Started::Spawned),
     }
 }
 
@@ -698,6 +723,10 @@ pub fn kill_server(forget: bool) -> anyhow::Result<ExitCode> {
     }
     if !wait_unlocked(&paths.lock, STOP_TIMEOUT) {
         bail!("the daemon did not stop; see {}", paths.log_file.display());
+    }
+    // The finished job, and the environment it holds, do not stay in `launchd`.
+    if launchd::enabled() {
+        launchd::Launchctl::from_env().clear_stopped(&launchd::socket_hash(&paths.socket));
     }
     if forget {
         forget_state(&paths)?;

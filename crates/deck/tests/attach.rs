@@ -553,3 +553,39 @@ fn a_smaller_client_draws_the_larger_layout_cropped() {
     big.wait_for_row_start("24 78", TIMEOUT);
     assert_eq!(rows(&big).len(), 24);
 }
+
+/// On macOS the daemon is a `launchd` job; when `launchctl` fails (no GUI session), the
+/// client spawns it itself. A fake `launchctl` that always fails stands in for the real one,
+/// so no job is ever added.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_failing_launchctl_falls_back_to_spawning_the_daemon() {
+    let fake = tempfile::tempdir().unwrap();
+    let calls = fake.path().join("calls.log");
+    let script = fake.path().join("launchctl");
+    fs::write(
+        &script,
+        format!("#!/bin/sh\necho \"$1\" >> '{}'\nexit 1\n", calls.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let h = Harness::builder(SIZE)
+        .env_remove("DECK_TEST_NO_LAUNCHD")
+        .env("DECK_TEST_LAUNCHCTL", &script.to_string_lossy())
+        .deck();
+    h.wait_for_text("$", TIMEOUT);
+    let calls_made = fs::read_to_string(&calls).unwrap_or_default();
+    assert!(calls_made.lines().any(|l| l == "bootstrap"), "{calls_made}");
+    let run = h.home().path().join("run");
+    let left: Vec<_> = fs::read_dir(&run)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "plist"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let log = h.home().log_file();
+    wait_until("the start-up line", TIMEOUT, || {
+        fs::read_to_string(&log).is_ok_and(|l| l.contains("started by deck"))
+    });
+}

@@ -519,6 +519,8 @@ fn kill_server_with_a_minimal_environment_during_the_handoff_is_answered_by_the_
         .deck_command(&["kill-server"])
         .env_clear()
         .env("DECK_HOME", home.path())
+        // Never the real `launchctl`, which `kill-server` runs on macOS.
+        .env("DECK_TEST_NO_LAUNCHD", "1")
         .output()
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));

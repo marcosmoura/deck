@@ -153,6 +153,9 @@ impl Home {
         // The fonts installed on a developer's machine must not change the results either: the
         // client skips its font checks (`defaults`, `fc-list`).
         set("DECK_TEST_NO_FONT_CHECK", Some("1"));
+        // No test adds a job to the developer's `launchd` session: the client spawns the
+        // daemon itself. The test of the fallback removes it (`env_remove`).
+        set("DECK_TEST_NO_LAUNCHD", Some("1"));
         // The daemon gets the developer's `PATH` and `HOME`: it must never run their own
         // `claude` for the usage limits. A test of the usage command removes this and puts a
         // fake `claude` on its `PATH`.
