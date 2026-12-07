@@ -79,7 +79,7 @@ Open tasks the user has not placed in the queue:
 | DECK-58 | Uniform TUI in OpenCode's style                        | done        | —                                                             | [uniform-tui](specs/2026-12-06-uniform-tui/00-overview.md)                   |
 | DECK-59 | Agent sidebar for every agent terminal                 | in-progress | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
 | DECK-60 | Deck.app for macOS                                     | done        | —                                                             | —                                                                            |
-| DECK-61 | The daemon survives quitting the terminal app on macOS | draft spec  | —                                                             | [daemon-launchd](specs/2026-12-07-daemon-launchd/00-overview.md)             |
+| DECK-61 | The daemon survives quitting the terminal app on macOS | in-progress | —                                                             | [daemon-launchd](specs/2026-12-07-daemon-launchd/00-overview.md)             |
 
 ### Withdrawn
 
