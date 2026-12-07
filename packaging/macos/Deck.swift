@@ -46,7 +46,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "--window-padding-y=0",
             // The client brings Deck.app forward, not the user's other Ghostty.
             "--env=DECK_APP=\(Bundle.main.bundleIdentifier ?? "")",
-            "-e", deck,
+            // deck runs in the user's login, interactive shell, so it gets the environment
+            // (PATH and the rest) a Ghostty tab has; Ghostty alone passes launchd's.
+            "-e", userShell(), "-l", "-i", "-c", "exec '\(deck.replacingOccurrences(of: "'", with: "'\\''"))'",
         ]
         NSWorkspace.shared.openApplication(at: ghosttyURL, configuration: config) { app, error in
             DispatchQueue.main.async {
@@ -89,6 +91,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    // The user's login shell, as the user database records it.
+    func userShell() -> String {
+        if let entry = getpwuid(getuid()), let shell = entry.pointee.pw_shell {
+            let path = String(cString: shell)
+            if FileManager.default.isExecutableFile(atPath: path) { return path }
+        }
+        return ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+    }
+
     // `deck` in its usual install places, else wherever the user's login shell finds it.
     func findDeck() -> String? {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -96,10 +107,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         where FileManager.default.isExecutableFile(atPath: path) {
             return path
         }
-        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let shell = userShell()
         let process = Process()
         process.executableURL = URL(fileURLWithPath: shell)
-        process.arguments = ["-l", "-c", "command -v deck"]
+        process.arguments = ["-l", "-i", "-c", "command -v deck"]
+        // As in deck's window, so startup files that test DECK_APP behave the same.
+        var environment = ProcessInfo.processInfo.environment
+        environment["DECK_APP"] = Bundle.main.bundleIdentifier ?? ""
+        process.environment = environment
         let out = Pipe()
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = out

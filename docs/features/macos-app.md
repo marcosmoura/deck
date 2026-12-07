@@ -10,19 +10,19 @@ Deck.app runs deck as an app of its own on macOS: "Deck" in the Dock and the app
 
 Deck.app (bundle id `io.github.marcosmoura.deck`) starts a Ghostty instance of its own, apart from any Ghostty already open, with `deck` as its command. That instance reads the user's normal Ghostty config, then these overrides:
 
-| Setting                                | Why                                                                    |
-| -------------------------------------- | ---------------------------------------------------------------------- |
-| `macos-titlebar-style = hidden`        | no titlebar and no window buttons; the frame and rounded corners stay  |
-| `macos-hidden = always`                | no second Ghostty icon in the Dock or the app switcher: Deck.app is it |
-| `window-save-state = never`            | the window does not restore Ghostty tabs or splits                     |
-| `confirm-close-surface = false`        | closing the window only detaches deck; the sessions keep running       |
-| `wait-after-command = false`           | the window closes as soon as deck detaches                             |
-| `quit-after-last-window-closed = true` | Ghostty, and with it Deck.app, quits when deck's window closes         |
-| `window-padding-x = 0`, `-y`           | deck draws its own margins                                             |
-| `env = DECK_APP=<bundle id>`           | the client knows it runs in Deck.app ([agents](agents.md#attention))   |
-| `-e <deck>`                            | the command                                                            |
+| Setting                                | Why                                                                                                                         |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `macos-titlebar-style = hidden`        | no titlebar and no window buttons; the frame and rounded corners stay                                                       |
+| `macos-hidden = always`                | no second Ghostty icon in the Dock or the app switcher: Deck.app is it                                                      |
+| `window-save-state = never`            | the window does not restore Ghostty tabs or splits                                                                          |
+| `confirm-close-surface = false`        | closing the window only detaches deck; the sessions keep running                                                            |
+| `wait-after-command = false`           | the window closes as soon as deck detaches                                                                                  |
+| `quit-after-last-window-closed = true` | Ghostty, and with it Deck.app, quits when deck's window closes                                                              |
+| `window-padding-x = 0`, `-y`           | deck draws its own margins                                                                                                  |
+| `env = DECK_APP=<bundle id>`           | the client knows it runs in Deck.app ([agents](agents.md#attention))                                                        |
+| `-e <shell> -l -i -c "exec '<deck>'"`  | the command: deck in the user's login, interactive shell, so it has the environment (`PATH` and the rest) a Ghostty tab has |
 
-`deck` is the first executable of `~/.local/bin/deck`, `/opt/homebrew/bin/deck` and `/usr/local/bin/deck`, else what `command -v deck` prints in the user's login shell (`$SHELL -l -c`, given 5 seconds; a login zsh reads `.zprofile`, not `.zshrc`).
+`deck` is the first executable of `~/.local/bin/deck`, `/opt/homebrew/bin/deck` and `/usr/local/bin/deck`, else what `command -v deck` prints in the user's shell started the same way (`<shell> -l -i -c`, given 5 seconds). The shell is the one the user database records for the user, else `$SHELL`, else `/bin/zsh`. `DECK_APP` is already set while the shell's startup files run, so a line that should not run in Deck.app (one that starts tmux, say) can test it.
 
 - A click on Deck in the Dock, choosing it in the app switcher, or opening Deck.app again brings deck's window forward. A second Deck.app never starts.
 - Closing the window, or detaching deck, quits Deck.app. Quitting Deck.app closes the window. Either way the deck daemon and its sessions keep running.
