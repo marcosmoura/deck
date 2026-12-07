@@ -312,19 +312,10 @@ fn a_window_resized_during_a_drag_keeps_the_gap_on_the_pointer() {
     wait_until("the wider window", TIMEOUT, || {
         h.tile(2).is_some_and(|t| t.col + t.width == 120)
     });
-    // The same motion again until the gap moves: this works around input the client's
-    // reader can hold after a window resize until more bytes arrive, a reader issue tracked
-    // separately and not part of what this test checks.
-    let deadline = std::time::Instant::now() + TIMEOUT;
-    while corner(&h, 2) != Some((0, 81)) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the gap never followed: terminal 2 at {:?}",
-            corner(&h, 2)
-        );
-        h.send_keys("\x1b[<32;80;6M");
-        sleep(Duration::from_millis(100));
-    }
+    // One motion, which may come within the throttle's time of the last one sent: it is
+    // held and sent when that time is over, with no other motion after it.
+    h.send_keys("\x1b[<32;80;6M");
+    wait_corner(&h, 2, (0, 81));
     h.capture("drag-after-resize");
     h.send_keys("\x1b[<0;80;6m");
     sleep(Duration::from_millis(200));

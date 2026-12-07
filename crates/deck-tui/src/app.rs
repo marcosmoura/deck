@@ -559,8 +559,8 @@ impl App {
         self.configured = false;
     }
 
-    /// The next moment `tick` has something to do: a toast goes, the resize repeat ends or
-    /// the spinner moves.
+    /// The next moment `tick` has something to do: a toast goes, the resize repeat ends, the
+    /// spinner moves or a held drag motion is due.
     pub fn wake_deadline(&self) -> Option<Instant> {
         let edge = self.edge.as_ref().map(|e| e.next);
         let tip = self.tip.filter(|_| !self.tip_up).map(|(_, at)| at);
@@ -571,6 +571,7 @@ impl App {
             edge,
             tip,
             self.dirs_deadline(),
+            self.drag_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -686,7 +687,7 @@ impl App {
         self.tip = row.map(|sel| (sel, now + TIP_DELAY));
     }
 
-    /// Moves the spinner and drops the toasts whose time is over.
+    /// Moves the spinner, drops the toasts whose time is over and applies a held drag motion.
     pub fn tick(&mut self, now: Instant) -> Vec<Out> {
         self.dirs_tick(now);
         if let Some((sel, at)) = self.tip
@@ -718,7 +719,9 @@ impl App {
             self.dirty = true;
         }
         self.settle_toasts(now);
-        self.edge_tick(now)
+        let mut outs = self.drag_tick(now);
+        outs.extend(self.edge_tick(now));
+        outs
     }
 
     /// The cursor shape, and whether it blinks, the outer terminal should show, when a

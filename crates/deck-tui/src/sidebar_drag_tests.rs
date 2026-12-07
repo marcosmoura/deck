@@ -137,6 +137,23 @@ fn motion_is_throttled_and_the_last_position_is_sent_on_release() {
 }
 
 #[test]
+fn a_motion_held_back_by_the_throttle_is_applied_when_its_time_is_over() {
+    let mut a = app();
+    let t0 = Instant::now();
+    press(&mut a, 28, t0);
+    assert_eq!(drag(&mut a, 30, t0), [viewport(69)]);
+    // Too soon, and the pointer stops there: the tick at the end of the throttle's time
+    // applies it.
+    assert_eq!(drag(&mut a, 35, later(t0, 10)), []);
+    assert_eq!(a.drag_deadline(), Some(t0 + DRAG_EVERY));
+    assert!(a.tick(later(t0, 20)).is_empty());
+    assert_eq!(a.tick(t0 + DRAG_EVERY), [viewport(64)]);
+    assert_eq!(a.sidebar_width, 35);
+    assert_eq!(a.drag_deadline(), None);
+    assert!(a.sidebar_drag.is_some(), "the drag goes on");
+}
+
+#[test]
 fn the_drag_is_never_forwarded_to_a_program() {
     let mut a = app();
     let t0 = Instant::now();

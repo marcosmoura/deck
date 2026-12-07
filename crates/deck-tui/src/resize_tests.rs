@@ -338,6 +338,31 @@ fn dragging_the_gap_column_follows_the_pointer_and_never_reaches_a_program() {
 }
 
 #[test]
+fn a_motion_held_back_by_the_throttle_is_sent_when_its_time_is_over() {
+    let mut a = app_with(3, 2);
+    let t0 = Instant::now();
+    let (down, drag) = (ct::MouseEventKind::Down, ct::MouseEventKind::Drag);
+    assert!(at(&mut a, t0, &[left(down, 49, 5)]).is_empty());
+    assert_eq!(
+        at(&mut a, t0, &[left(drag, 59, 5)]),
+        [set(3, 3, ratios(Some(602), &[1000], &[500, 500]))]
+    );
+    // Too soon: nothing goes, but the pointer stops there and no motion follows. The tick at
+    // the end of the throttle's time sends it, and nothing is held after.
+    assert!(at(&mut a, t0 + MS(10), &[left(drag, 69, 5)]).is_empty());
+    assert_eq!(a.drag_deadline(), Some(t0 + MS(33)));
+    assert!(a.wake_deadline().is_some_and(|d| d <= t0 + MS(33)));
+    assert!(a.tick(t0 + MS(20)).is_empty());
+    assert_eq!(
+        a.tick(t0 + MS(33)),
+        [set(3, 3, ratios(Some(704), &[1000], &[500, 500]))]
+    );
+    assert_eq!(a.drag_deadline(), None);
+    assert!(a.tick(t0 + MS(80)).is_empty());
+    assert!(a.drag.is_some(), "the drag goes on");
+}
+
+#[test]
 fn a_drag_stops_at_the_minimum_and_a_gap_row_drags_vertically() {
     let mut a = app_with(3, 1);
     let t0 = Instant::now();

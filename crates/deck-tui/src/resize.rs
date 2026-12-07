@@ -30,6 +30,10 @@ pub(crate) struct Drag {
     grab: i32,
     /// The ratios of the last `SetRatios` sent, and when.
     sent: Option<(Ratios, Instant)>,
+    /// The last motion that came too soon after a send: `tick` applies it when the
+    /// throttle's time is over, so the boundary ends on the pointer even when no other
+    /// motion follows.
+    held: Option<ct::MouseEvent>,
 }
 
 /// The sidebar's separator being dragged.
@@ -37,6 +41,8 @@ pub(crate) struct Drag {
 pub(crate) struct SidebarDrag {
     /// When the width last changed, for the throttle.
     applied: Option<Instant>,
+    /// The pointer's column of the last motion that came too soon; see [`Drag::held`].
+    held: Option<u16>,
 }
 
 /// The position of `boundary` along its axis, in cells of the panel area, and where its span
@@ -144,7 +150,10 @@ impl App {
             }
         }
         if event.kind == Kind::Down(Left) && self.on_separator(event.column, event.row) {
-            self.sidebar_drag = Some(SidebarDrag { applied: None });
+            self.sidebar_drag = Some(SidebarDrag {
+                applied: None,
+                held: None,
+            });
             self.dirty = true;
             return Some(Vec::new());
         }
@@ -162,6 +171,7 @@ impl App {
             || drag
                 .applied
                 .is_none_or(|at| now.saturating_duration_since(at) >= DRAG_EVERY);
+        drag.held = (!due).then_some(column);
         if width == self.sidebar_width || !due {
             return Vec::new();
         }
@@ -224,6 +234,7 @@ impl App {
             boundary,
             grab: pointer - at,
             sent: None,
+            held: None,
         });
         self.dirty = true;
         Some(Vec::new())
@@ -268,10 +279,47 @@ impl App {
             None => (&grid.effective, None),
         };
         let due = release || since.is_none_or(|at| now.saturating_duration_since(at) >= DRAG_EVERY);
+        drag.held = (!due).then_some(event);
         if next == *last || !due {
             return Vec::new();
         }
         drag.sent = Some((next.clone(), now));
         vec![self.set_ratios(panel, n, next)]
+    }
+
+    /// When a held drag motion is due: the end of the throttle's time after the last send.
+    pub(crate) fn drag_deadline(&self) -> Option<Instant> {
+        let grid = self
+            .drag
+            .as_ref()
+            .filter(|d| d.held.is_some())
+            .and_then(|d| d.sent.as_ref())
+            .map(|(_, at)| *at + DRAG_EVERY);
+        let side = self
+            .sidebar_drag
+            .as_ref()
+            .filter(|d| d.held.is_some())
+            .and_then(|d| d.applied)
+            .map(|at| at + DRAG_EVERY);
+        grid.into_iter().chain(side).min()
+    }
+
+    /// Applies the held drag motions whose throttle time is over.
+    pub(crate) fn drag_tick(&mut self, now: Instant) -> Vec<Out> {
+        let mut outs = Vec::new();
+        let due = |at: Option<Instant>| at.is_some_and(|at| now >= at + DRAG_EVERY);
+        if let Some(drag) = &self.drag
+            && let Some(event) = drag.held
+            && due(drag.sent.as_ref().map(|(_, at)| *at))
+        {
+            outs.extend(self.drag_to(event, now, false));
+        }
+        if let Some(drag) = &self.sidebar_drag
+            && let Some(column) = drag.held
+            && due(drag.applied)
+        {
+            outs.extend(self.sidebar_drag_to(column, now, false));
+        }
+        outs
     }
 }
