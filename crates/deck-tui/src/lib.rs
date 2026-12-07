@@ -970,7 +970,7 @@ fn open_link(uri: &str, ctx: &Ctx) {
 /// Brings the outer terminal's window forward, off the client's loop: the terminal app can
 /// take its time.
 fn raise_window(ctx: &Ctx) {
-    let (raiser, back) = (ctx.raiser, ctx.helpers.clone());
+    let (raiser, back) = (ctx.raiser.clone(), ctx.helpers.clone());
     std::thread::spawn(move || {
         let _ = back.send(Helped::Raised(raise::run(raiser)));
     });

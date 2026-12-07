@@ -17,4 +17,5 @@ One page per feature, written by the work that ships it and kept current by ever
 - [Links](links.md): links programs print (OSC 8) and plain URLs and paths of existing files deck detects, opened with the outer terminal's own gesture, the dotted mark under every link, the URI check, links across wrapped rows, the file checks and their bounds.
 - [Compatibility](compatibility.md): what the differential suite covers and how deck differs from the reference emulator.
 - [Completion](completion.md): shell completion for bash, zsh and fish, `COMPLETE=<shell> deck`.
+- [macOS app](macos-app.md): Deck.app, `just app`, deck in a Ghostty window of its own without a titlebar, what it overrides and its limits.
 - [Stats](stats.md): `deck stats`, `deck stats --json` and the stats line in `daemon.log`.

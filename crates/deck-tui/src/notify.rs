@@ -83,7 +83,9 @@ pub fn show(
     };
     match notifier {
         Notifier::TerminalNotifier(program) => {
-            let bundle = std::env::var("__CFBundleIdentifier").ok();
+            // Inside Deck.app the click brings Deck.app forward, not the user's other Ghostty.
+            let bundle =
+                crate::raise::deck_app().or_else(|| std::env::var("__CFBundleIdentifier").ok());
             let args = terminal_notifier_args(alert, &exe, socket, bundle.as_deref());
             spawn_watched(
                 "terminal-notifier",

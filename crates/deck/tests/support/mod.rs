@@ -139,6 +139,8 @@ impl Home {
             // macOS names the terminal app here; with Ghostty's id the client would ask the
             // developer's Ghostty to bring a window forward (`deck focus --raise`).
             "__CFBundleIdentifier",
+            // Inside Deck.app the client would open Deck.app instead.
+            "DECK_APP",
             "KITTY_WINDOW_ID",
             "GHOSTTY_RESOURCES_DIR",
             "WEZTERM_EXECUTABLE",

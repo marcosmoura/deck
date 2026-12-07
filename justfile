@@ -20,7 +20,7 @@ lint:
 # that the workflows run only pinned actions and a pinned mise.
 lint-ci:
     actionlint
-    shellcheck install.sh packaging/install-check.sh packaging/homebrew/render.sh packaging/homebrew/check.sh .github/check-pins.sh
+    shellcheck install.sh packaging/install-check.sh packaging/homebrew/render.sh packaging/homebrew/check.sh packaging/macos/build.sh .github/check-pins.sh
     sh packaging/install-check.sh
     sh packaging/homebrew/check.sh
     sh .github/check-pins.sh
@@ -70,3 +70,12 @@ run *args:
 # Build and install deck into $PREFIX/bin (default ~/.local/bin).
 install:
     cargo install --path crates/deck --locked --root "${PREFIX:-$HOME/.local}"
+
+# Build Deck.app (macOS) and install it into $APP_DIR (default ~/Applications). It runs the
+# `deck` that `just install` put in place, in a Ghostty instance of its own.
+app:
+    sh packaging/macos/build.sh target/app
+    mkdir -p "${APP_DIR:-$HOME/Applications}"
+    rm -rf "${APP_DIR:-$HOME/Applications}/Deck.app"
+    cp -R target/app/Deck.app "${APP_DIR:-$HOME/Applications}/Deck.app"
+    @echo "installed ${APP_DIR:-$HOME/Applications}/Deck.app"

@@ -102,6 +102,7 @@ accent = "#cba6f7"
 
 - [docs/features](docs/features/README.md): how each feature works, in detail.
 - From source: `mise install`, then `just install` (or `just run` to try it apart from your real sessions).
+- On macOS with Ghostty, `just app` adds Deck.app: deck in a window of its own, without a titlebar ([macOS app](docs/features/macos-app.md)).
 - Contributing: start with [AGENTS.md](AGENTS.md).
 
 MIT licensed.
