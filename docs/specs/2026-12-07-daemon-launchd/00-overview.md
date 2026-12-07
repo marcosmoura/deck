@@ -57,8 +57,8 @@ from the Dock or otherwise, leaves it and every session running. Linux is unchan
 
 ## Decisions
 
-Decision 1 comes from the user on 7 Dec 2026 (start the daemon through `launchd`, as proposed).
-Decision 8 waits for the user (below). The others are the lead's (lead) and stay open to change;
+Decisions 1 and 8 come from the user on 7 Dec 2026 (start the daemon through `launchd`, as
+proposed; accept the move of privacy permissions, with the spec). The others are the lead's (lead) and stay open to change;
 decisions 2 to 7 were tightened after the spec review of 7 Dec 2026.
 
 1. **launchd starts the daemon on macOS.** The client submits a one-shot job to the user's GUI
@@ -106,7 +106,7 @@ decisions 2 to 7 were tightened after the spec review of 7 Dec 2026.
    to the developer's `launchd` session and keep `DECK_TEST_PARENT_PID`'s clean-up. A hidden
    `DECK_TEST_LAUNCHCTL` names another program to run instead of `/bin/launchctl`, so a test can
    give a fake one. Both are test seams, not settings, like `DECK_TEST_NO_USAGE`.
-8. **Privacy permissions move from the terminal app to deck (needs the user's yes).** A process
+8. **Privacy permissions move from the terminal app to deck.** A process
    that macOS no longer counts as the terminal app's also stops using that app's privacy
    permissions. Today a program in a deck terminal reads `~/Documents`, reaches the local
    network or drives another app with Ghostty's permissions, because Ghostty is responsible for
@@ -115,14 +115,9 @@ decisions 2 to 7 were tightened after the spec review of 7 Dec 2026.
    grants `deck` Full Disk Access in System Settings. A `deck` built on this Mac (signed ad hoc)
    can be asked again after each `just install`, since macOS tells builds apart by their
    signature. Any way of keeping the daemon alive when the app quits has this effect: it is what
-   "not the app's process" means to macOS. Recommended: accept it, and document it.
-
-## Open questions
-
-- Decision 8: does the user accept that deck's terminals get their own privacy permissions
-  instead of the terminal app's? Recommended: yes, it is the price of the fix. The alternative,
-  keeping the daemon the app's and having it ignore the Dock's `SIGTERM`, would also ignore it
-  at logout and break the save, and the Dock may follow up with `SIGKILL`.
+   "not the app's process" means to macOS. Accepted by the user and documented. Keeping the
+   daemon the app's and ignoring the Dock's `SIGTERM` was rejected: it would ignore logout too and
+   break the save, and the Dock may follow up with `SIGKILL`.
 
 ## Sub-specs
 
