@@ -10,7 +10,7 @@
 mod support;
 
 use serde_json::Value;
-use support::{Color, Harness, TIMEOUT, stderr, stdout, wait_until};
+use support::{CellView, Color, Harness, PAD, TIMEOUT, screen_row, stderr, stdout, wait_until};
 
 const SIZE: (u16, u16) = (80, 24);
 const PAGE_UP: &str = "\x1b[5~";
@@ -20,20 +20,31 @@ fn prefixed(h: &mut Harness, key: &str) {
     h.send_keys(key);
 }
 
+/// The rows of the terminal's screen: the window's rows without the padding column before
+/// the panel's only terminal (the floating bar's row loses a blank cell).
 fn rows(h: &Harness) -> Vec<String> {
-    h.screen_text().split('\n').map(str::to_string).collect()
+    h.screen_text()
+        .split('\n')
+        .map(|r| screen_row(r).unwrap_or(r).to_string())
+        .collect()
+}
+
+/// The cell at the terminal's own `row` and `col`: right of the gap beside the sidebar in
+/// the window.
+fn cell(h: &Harness, row: usize, col: usize) -> CellView {
+    h.cell(row, col + PAD.len())
 }
 
 fn status(h: &Harness) -> String {
     rows(h).pop().unwrap_or_default()
 }
 
-/// `(offset, history)` of the `[offset/history]` in the floating bar.
+/// `(offset, history)` of the `offset/history` after `SCROLL` in the floating bar.
 fn indicator(h: &Harness) -> Option<(u32, u32)> {
     let bar = status(h);
-    let inner = &bar[bar.find('[')? + 1..];
-    let (offset, rest) = inner.split_once('/')?;
-    let (history, _) = rest.split_once(']')?;
+    let rest = bar[bar.find("SCROLL")? + 6..].trim_start();
+    let (position, _) = rest.split_once(' ')?;
+    let (offset, history) = position.split_once('/')?;
     Some((offset.parse().ok()?, history.parse().ok()?))
 }
 
@@ -52,7 +63,7 @@ fn with_history() -> Harness {
 }
 
 fn enter_scroll_mode(h: &mut Harness) {
-    prefixed(h, "[");
+    prefixed(h, "v");
     h.wait_for_text("SCROLL", TIMEOUT);
 }
 
@@ -111,9 +122,11 @@ fn history(h: &Harness) -> Vec<String> {
     stdout(&out).lines().map(str::to_string).collect()
 }
 
-/// A mouse event at the 1-based window cell, as an SGR sequence.
+/// A mouse event at the 1-based cell of the terminal's screen, as an SGR sequence: one
+/// column right in the window, past the padding column.
 fn mouse(h: &mut Harness, code: u8, col: u16, row: u16, release: bool) {
     let end = if release { 'm' } else { 'M' };
+    let col = col + u16::try_from(PAD.len()).unwrap_or(2);
     h.send_keys(&format!("\x1b[<{code};{col};{row}{end}"));
 }
 
@@ -251,7 +264,7 @@ fn a_mouse_selection_survives_scrolling_away_and_back_and_copies_the_same_text()
     mouse(&mut h, 0, 3, 7, true);
     let first = wait_for_copy(&h, 1);
     assert_eq!(first.split('\n').count(), 3, "{first}");
-    let inverse = |h: &Harness, row: usize| h.cell(row, 0).inverse();
+    let inverse = |h: &Harness, row: usize| cell(h, row, 0).inverse();
     wait_until("the selection to be drawn", TIMEOUT, || {
         inverse(&h, 4) && inverse(&h, 5) && inverse(&h, 6)
     });
@@ -317,14 +330,15 @@ fn a_wrapped_line_copies_the_same_from_the_screen_and_after_scrolling_partly_awa
     let row = |n: usize| u16::try_from(top + n).unwrap();
     // The three rows of the wrapped line, by the mouse: copied from the screen.
     mouse(&mut h, 0, 1, row(1), false);
-    mouse(&mut h, 32, 80, row(3), false);
-    mouse(&mut h, 0, 80, row(3), true);
+    // The terminal's last column: 78, the window's 80 less the padding.
+    mouse(&mut h, 32, 78, row(3), false);
+    mouse(&mut h, 0, 78, row(3), true);
     let on_screen = wait_for_copy(&h, 1);
     assert_eq!(on_screen, "0".repeat(200));
     // One notch back moves its rows three lines down: two of them are below the screen.
     wheel(&mut h, true);
     wait_until("the view to move", TIMEOUT, || {
-        h.cell(top + 3, 0).inverse() && !h.cell(top + 2, 0).inverse()
+        cell(&h, top + 3, 0).inverse() && !cell(&h, top + 2, 0).inverse()
     });
     h.capture("wrapped-partly-off-screen");
     h.send_keys("y");
@@ -390,8 +404,9 @@ fn row_of(h: &Harness, prefix: &str) -> Option<usize> {
     rows(h).iter().position(|r| r.starts_with(prefix))
 }
 
+/// Whether a toast shows `text`, and the floating bar does not.
 fn flashed(h: &Harness, text: &str) -> bool {
-    status(h).contains(text)
+    h.toast(text).is_some() && !status(h).contains(text)
 }
 
 #[test]
@@ -410,14 +425,14 @@ fn question_mark_finds_error_far_up_and_n_and_capital_n_move_between_matches() {
     h.capture("search-found");
     // The copy cursor is on the match's start; the matches are drawn in the search colours.
     let at = row_of(&h, "2100 error").unwrap();
-    let cursor = h.cell(at, 5);
+    let cursor = cell(&h, at, 5);
     assert_eq!(
         cursor.bg,
         Color::Indexed(4),
         "the cursor, in the accent colour"
     );
     for col in 6..10 {
-        let cell = h.cell(at, col);
+        let cell = cell(&h, at, col);
         assert_eq!(
             (cell.fg, cell.bg),
             (Color::Indexed(0), Color::Indexed(11)),
@@ -425,7 +440,7 @@ fn question_mark_finds_error_far_up_and_n_and_capital_n_move_between_matches() {
         );
         assert!(cell.bold(), "the current match is bold");
     }
-    let before = h.cell(at, 4);
+    let before = cell(&h, at, 4);
     assert_ne!(before.bg, Color::Indexed(11));
     h.send_keys("n");
     h.wait_for_row_start("2000 error", TIMEOUT);
@@ -444,16 +459,16 @@ fn all_matches_on_screen_are_drawn_and_the_current_one_apart() {
     enter_scroll_mode(&mut h);
     h.send_keys("?error\r");
     wait_until("a match", TIMEOUT, || {
-        row_of(&h, "a error b error c").is_some_and(|r| h.cell(r, 12).bg == Color::Indexed(11))
+        row_of(&h, "a error b error c").is_some_and(|r| cell(&h, r, 12).bg == Color::Indexed(11))
     });
     let at = row_of(&h, "a error b error c").unwrap();
     h.capture("search-two-matches");
     // The nearer (last) is the current; the first is a plain match.
     for col in 2..7 {
-        assert_eq!(h.cell(at, col).bg, Color::Indexed(3), "col {col}");
-        assert!(!h.cell(at, col).bold());
+        assert_eq!(cell(&h, at, col).bg, Color::Indexed(3), "col {col}");
+        assert!(!cell(&h, at, col).bold());
     }
-    assert_ne!(h.cell(at, 8).bg, Color::Indexed(3));
+    assert_ne!(cell(&h, at, 8).bg, Color::Indexed(3));
 }
 
 #[test]
@@ -493,11 +508,11 @@ fn smart_case_a_capital_matches_only_that_case_and_lower_case_both() {
         row_of(&h, "2003 error").unwrap(),
     );
     wait_until("the highlight", TIMEOUT, || {
-        h.cell(first, 7).bg == Color::Indexed(11)
+        cell(&h, first, 7).bg == Color::Indexed(11)
     });
     // `error` is no match of `Error`: not drawn as one, nor as the current one.
     for col in 5..10 {
-        let bg = h.cell(second, col).bg;
+        let bg = cell(&h, second, col).bg;
         assert_ne!(bg, Color::Indexed(3), "col {col}");
         assert_ne!(bg, Color::Indexed(11), "col {col}");
     }
@@ -507,14 +522,14 @@ fn smart_case_a_capital_matches_only_that_case_and_lower_case_both() {
     // Lower case finds both: the next one down from `Error` is `error`.
     h.send_keys("/error\r");
     wait_until("the current match", TIMEOUT, || {
-        row_of(&h, "2003 error").is_some_and(|r| h.cell(r, 7).bg == Color::Indexed(11))
+        row_of(&h, "2003 error").is_some_and(|r| cell(&h, r, 7).bg == Color::Indexed(11))
     });
     // Both are drawn now, the other one as a plain match.
     let first = row_of(&h, "2000 Error").unwrap();
-    assert_eq!(h.cell(first, 7).bg, Color::Indexed(3));
+    assert_eq!(cell(&h, first, 7).bg, Color::Indexed(3));
     h.send_keys("n");
     wait_until("the wrap to the first", TIMEOUT, || {
-        row_of(&h, "2000 Error").is_some_and(|r| h.cell(r, 7).bg == Color::Indexed(11))
+        row_of(&h, "2000 Error").is_some_and(|r| cell(&h, r, 7).bg == Color::Indexed(11))
     });
 }
 
@@ -541,11 +556,11 @@ fn escape_clears_the_highlights_before_it_leaves_scroll_mode() {
     h.wait_for_row_start("2100 error", TIMEOUT);
     let at = row_of(&h, "2100 error").unwrap();
     wait_until("the highlight", TIMEOUT, || {
-        h.cell(at, 7).bg == Color::Indexed(11)
+        cell(&h, at, 7).bg == Color::Indexed(11)
     });
     h.send_keys("\x1b");
     wait_until("the highlight to go", TIMEOUT, || {
-        h.cell(at, 7).bg != Color::Indexed(11)
+        cell(&h, at, 7).bg != Color::Indexed(11)
     });
     assert!(status(&h).contains("SCROLL"), "{}", status(&h));
     h.send_keys("\x1b");

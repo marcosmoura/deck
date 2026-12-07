@@ -14,8 +14,9 @@ mod tests;
 /// The panel area keeps at least this many columns, or the sidebar is hidden.
 pub const MIN_PANEL_COLS: u16 = 20;
 
-/// The width of the collapsed sidebar, in columns, without its separator.
-pub const COLLAPSED_SIDEBAR_WIDTH: u16 = 8;
+/// The width of the collapsed sidebar, in columns, without its separator: odd, so with its
+/// separator column it is ten, where a two-cell icon has a middle.
+pub const COLLAPSED_SIDEBAR_WIDTH: u16 = 9;
 
 /// Columns the sidebar and its separator take in a window `cols` wide: none when the user
 /// hid it (`shown` false) or when the panel area would be narrower than [`MIN_PANEL_COLS`].
@@ -411,58 +412,231 @@ pub fn layout(area: Rect, n: usize, ratios: &Ratios) -> Vec<Rect> {
     rects
 }
 
-/// The inner size (what the PTY gets) of a terminal in a rect, for `n` terminals: the
-/// whole rect for one terminal (no border), else the rect minus its border. At least 1×1.
-pub fn inner(rect: Rect, n: usize) -> (u16, u16) {
-    let border = if n >= 2 { 2 } else { 0 };
-    (
-        rect.width.saturating_sub(border).max(1),
-        rect.height.saturating_sub(border).max(1),
+/// The blank cells around and between the terminals of a panel (the `gaps` setting): `left`
+/// columns between the sidebar and the grid, `col` columns between terminals side by side
+/// and `row` rows between terminals one above the other; nothing at the top, the right or
+/// the bottom of the panel area. And the padding inside each terminal's block (the
+/// `padding` setting): `pad_x` columns on its left and right and `pad_y` rows above and
+/// below its screen, under its title row, on the block's shade.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gaps {
+    pub left: u16,
+    pub col: u16,
+    pub row: u16,
+    pub pad_x: u16,
+    pub pad_y: u16,
+}
+
+impl Gaps {
+    /// `gaps = true`, `padding = false`: two columns beside the sidebar and between columns,
+    /// one row between rows, no padding inside the blocks.
+    pub const ON: Self = Self {
+        left: 2,
+        col: 2,
+        row: 1,
+        pad_x: 0,
+        pad_y: 0,
+    };
+    /// `gaps = false`, `padding = false`: terminals touch each other and the sidebar.
+    pub const OFF: Self = Self {
+        left: 0,
+        col: 0,
+        row: 0,
+        pad_x: 0,
+        pad_y: 0,
+    };
+
+    /// The gaps and padding of one terminal: without the padding while a coding agent runs
+    /// in it, since an agent's screen has its own margins. `block` does not depend on the
+    /// padding, so the blocks stay where they are; only `inner` changes.
+    pub const fn for_terminal(self, agent: bool) -> Self {
+        if agent {
+            Self {
+                pad_x: 0,
+                pad_y: 0,
+                ..self
+            }
+        } else {
+            self
+        }
+    }
+
+    /// The gaps and padding for the `gaps` and `padding` settings: the padding is two
+    /// columns on either side and a row above and below.
+    pub const fn new(gaps: bool, padding: bool) -> Self {
+        let mut out = if gaps { Self::ON } else { Self::OFF };
+        if padding {
+            out.pad_x = 2;
+            out.pad_y = 1;
+        }
+        out
+    }
+}
+
+/// The part of the panel `area` the grid of `n` terminals is laid out in: for one or more,
+/// the area without its first `gaps.left` columns (it keeps the full height and reaches the
+/// right edge); for none, the area. An area not wider than the gap is not inset.
+pub fn inset(area: Rect, n: usize, gaps: Gaps) -> Rect {
+    if n == 0 || area.width <= gaps.left {
+        return area;
+    }
+    Rect::new(
+        area.x + gaps.left,
+        area.y,
+        area.width - gaps.left,
+        area.height,
     )
 }
 
-/// Whether every inner size of the layout is at least `min_cols × min_rows`.
-pub fn fits(area: Rect, n: usize, ratios: &Ratios, min_cols: u16, min_rows: u16) -> bool {
-    layout(area, n, ratios).into_iter().all(|rect| {
-        let (cols, rows) = inner(rect, n);
-        cols >= min_cols && rows >= min_rows
-    })
+/// The block of a terminal (its title row and its screen, the cells drawn on its shade) in
+/// its `rect` of the layout of `n` terminals in the panel `area` (see [`panel_rects`]): the
+/// rect without its last `gaps.col` columns when it ends left of the grid's right edge (the
+/// gap columns), and without its last `gaps.row` rows when it ends above the grid's bottom
+/// edge (the gap rows). One terminal's block is its rect. At least 1×1.
+pub fn block(rect: Rect, n: usize, area: Rect, gaps: Gaps) -> Rect {
+    if n < 2 {
+        return rect;
+    }
+    let grid = inset(area, n, gaps);
+    let gap_col = if rect.right() < grid.right() {
+        gaps.col
+    } else {
+        0
+    };
+    let gap_row = if rect.bottom() < grid.bottom() {
+        gaps.row
+    } else {
+        0
+    };
+    Rect::new(
+        rect.x,
+        rect.y,
+        rect.width.saturating_sub(gap_col).max(1),
+        rect.height.saturating_sub(gap_row).max(1),
+    )
+}
+
+/// The inner rect of a terminal (the cells that show its screen, and the size its PTY gets)
+/// in its `rect` of the layout of `n` terminals in the panel `area` (see [`panel_rects`]):
+/// the whole rect for one terminal; else its [`block`] without its top row (the title row).
+/// At least 1×1: a block one row high has no title row.
+pub fn inner(rect: Rect, n: usize, area: Rect, gaps: Gaps) -> Rect {
+    let block = block(rect, n, area, gaps);
+    let title = u16::from(n >= 2 && block.height > 1);
+    let screen = Rect::new(block.x, block.y + title, block.width, block.height - title);
+    pad(screen, gaps)
+}
+
+/// `screen` without the padding of `gaps` on its sides, at least 1×1: an axis too short for
+/// its padding keeps one cell, in the middle of where it would be.
+fn pad(screen: Rect, gaps: Gaps) -> Rect {
+    if gaps.pad_x == 0 && gaps.pad_y == 0 {
+        return screen;
+    }
+    let axis = |start: u16, len: u16, pad: u16| {
+        if len > 2 * pad {
+            (start + pad, len - 2 * pad)
+        } else {
+            (start + len.saturating_sub(1) / 2, len.min(1))
+        }
+    };
+    let (x, width) = axis(screen.x, screen.width, gaps.pad_x);
+    let (y, height) = axis(screen.y, screen.height, gaps.pad_y);
+    Rect::new(x, y, width.max(1), height.max(1))
+}
+
+/// The smallest track of each axis that leaves a terminal `min_cols × min_rows` inside:
+/// a column track has the gap columns after it, and a row track the title row on top and
+/// the gap rows after it. The right-most and bottom-most tracks have no gap and are held to
+/// the same minimums, so one rule holds for every track.
+fn track_minimums(min_cols: u16, min_rows: u16, gaps: Gaps) -> (u32, u32) {
+    (
+        u32::from(min_cols) + 2 * u32::from(gaps.pad_x) + u32::from(gaps.col),
+        u32::from(min_rows) + 2 * u32::from(gaps.pad_y) + 1 + u32::from(gaps.row),
+    )
+}
+
+/// Whether every terminal of the layout in the panel `area` is at least
+/// `min_cols × min_rows` inside: with one terminal its inset area, else every track of the
+/// inset area at least the minimum plus its gaps and title row (see [`fit`], which moves
+/// the tracks to the same minimums).
+pub fn fits(
+    area: Rect,
+    n: usize,
+    ratios: &Ratios,
+    min_cols: u16,
+    min_rows: u16,
+    gaps: Gaps,
+) -> bool {
+    let area = inset(area, n, gaps);
+    if n < 2 {
+        return n == 0
+            || (u32::from(area.width) >= u32::from(min_cols) + 2 * u32::from(gaps.pad_x)
+                && u32::from(area.height) >= u32::from(min_rows) + 2 * u32::from(gaps.pad_y));
+    }
+    let ratios = effective(ratios, n);
+    let (cols, rows) = track_minimums(min_cols, min_rows, gaps);
+    axis_tracks(area, n, &ratios, true)
+        .iter()
+        .all(|&track| track >= cols)
+        && axis_tracks(area, n, &ratios, false)
+            .iter()
+            .all(|&track| track >= rows)
 }
 
 /// The smallest inner size every terminal of a panel may get when one is added.
 pub const MIN_INNER: (u16, u16) = (10, 3);
 
-/// The rects of the `n` terminals of a panel with the stored `ratios` in `area`: the grid
-/// drawn with [`fit`] applied, which is what the PTYs are sized from.
-pub fn panel_rects(area: Rect, n: usize, ratios: &Ratios) -> Vec<Rect> {
-    let effective = fit(area, n, ratios, MIN_INNER.0, MIN_INNER.1);
-    layout(area, n, &effective)
+/// The rects of the `n` terminals of a panel with the stored `ratios` in the panel `area`:
+/// the grid laid out in the [`inset`] area with [`fit`] applied, which is what the PTYs are
+/// sized from (through [`inner`]).
+pub fn panel_rects(area: Rect, n: usize, ratios: &Ratios, gaps: Gaps) -> Vec<Rect> {
+    let effective = fit(area, n, ratios, MIN_INNER.0, MIN_INNER.1, gaps);
+    layout(inset(area, n, gaps), n, &effective)
 }
 
 /// Whether a panel of `n - 1` terminals has room for the `n`-th: the default ratios for `n`
-/// give every terminal at least [`MIN_INNER`].
-pub fn has_room_for(area: Rect, n: usize) -> bool {
-    fits(area, n, &Ratios::default_for(n), MIN_INNER.0, MIN_INNER.1)
+/// give every terminal at least [`MIN_INNER`] (see [`fits`]).
+pub fn has_room_for(area: Rect, n: usize, gaps: Gaps) -> bool {
+    fits(
+        area,
+        n,
+        &Ratios::default_for(n),
+        MIN_INNER.0,
+        MIN_INNER.1,
+        gaps,
+    )
 }
 
-/// The effective ratios for one viewport: the stored ones when they fit, else per axis
-/// each boundary moved by the fewest cells that gives every terminal the minimum inner
-/// size, else (axis too short) that axis's defaults. Never changes the stored ratios.
+/// The effective ratios for one viewport (the panel `area`): the stored ones when they fit,
+/// else per axis of the inset area each boundary moved by the fewest cells that gives every
+/// track the minimum inner size plus its gaps and title row, else (axis too short) that
+/// axis's defaults. Never changes the stored ratios.
 #[expect(
     clippy::indexing_slicing,
     reason = "`positions` holds both ends plus one entry per boundary, so the inner slices and `positions[1]` (odd layouts have at least two tracks) are in range"
 )]
-pub fn fit(area: Rect, n: usize, ratios: &Ratios, min_cols: u16, min_rows: u16) -> Ratios {
+pub fn fit(
+    area: Rect,
+    n: usize,
+    ratios: &Ratios,
+    min_cols: u16,
+    min_rows: u16,
+    gaps: Gaps,
+) -> Ratios {
     let base = effective(ratios, n);
     if n < 2 {
         return base;
     }
+    let area = inset(area, n, gaps);
     let defaults = Ratios::default_for(n);
     let shape = shape(n);
     let mut out = base.clone();
 
+    let (min_col_track, min_row_track) = track_minimums(min_cols, min_rows, gaps);
+
     // Horizontal axis.
-    let m = u32::from(min_cols) + 2;
+    let m = min_col_track;
     let tracks = axis_tracks(area, n, &base, true);
     if tracks.iter().any(|&t| t < m) {
         let width = u32::from(area.width);
@@ -495,7 +669,7 @@ pub fn fit(area: Rect, n: usize, ratios: &Ratios, min_cols: u16, min_rows: u16) 
     }
 
     // Vertical axis.
-    let m = u32::from(min_rows) + 2;
+    let m = min_row_track;
     let tracks = axis_tracks(area, n, &base, false);
     if tracks.iter().any(|&t| t < m) {
         let height = u32::from(area.height);
@@ -634,7 +808,7 @@ pub fn neighbor(rects: &[Rect], from: usize, dir: Direction) -> Option<usize> {
         .map(|(_, i)| i)
 }
 
-/// A movable border of the grid.
+/// A movable boundary of the grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Boundary {
     /// Between terminal 1 and the right-hand grid (odd counts).
@@ -752,13 +926,14 @@ fn set_pair(shares: &mut [u16], i: usize, pos: u32, len: u32) {
 
 /// Moves `boundary` toward cell `target`, stopping at the nearest position where no
 /// terminal on the axis is below the minimum, unless it already was (then it just must
-/// not get smaller).
+/// not get smaller). `area` is the grid's area: the panel area already [`inset`].
 fn move_boundary(
     n: usize,
     ratios: &Ratios,
     boundary: Boundary,
     area: Rect,
     (min_cols, min_rows): (u16, u16),
+    gaps: Gaps,
     target: i64,
 ) -> Ratios {
     let base = effective(ratios, n);
@@ -768,7 +943,12 @@ fn move_boundary(
     if len == 0 {
         return base;
     }
-    let minimum = u32::from(if horizontal { min_cols } else { min_rows }) + 2;
+    let (min_col_track, min_row_track) = track_minimums(min_cols, min_rows, gaps);
+    let minimum = if horizontal {
+        min_col_track
+    } else {
+        min_row_track
+    };
     let old = axis_tracks(area, n, &base, horizontal);
     let current = i64::from(pos);
     let mut q = target.clamp(0, i64::from(len));
@@ -791,7 +971,8 @@ fn move_boundary(
 /// Moves `boundary` by `delta_permille` of its span (positive = right or down), by at
 /// least one cell, clamped so no terminal goes below the minimum inner size (a terminal
 /// already below it never gets smaller). Returns the ratios unchanged when no move is
-/// possible. `ratios` should be the effective ones (see [`fit`]).
+/// possible. `ratios` should be the effective ones (see [`fit`]); `area` is the panel area,
+/// and the boundary's span is in its [`inset`] area.
 ///
 /// Per-mille shares cannot address every cell of a span over 1000 cells, so a boundary
 /// lands exactly on the requested cell only for spans up to 1000 cells.
@@ -801,9 +982,10 @@ pub fn resize(
     boundary: Boundary,
     delta_permille: i32,
     area: Rect,
-    min_cols: u16,
-    min_rows: u16,
+    min: (u16, u16),
+    gaps: Gaps,
 ) -> Ratios {
+    let area = inset(area, n, gaps);
     let base = effective(ratios, n);
     let Some((_, len, pos)) = boundary_span(area, n, &base, boundary) else {
         return base;
@@ -815,27 +997,30 @@ pub fn resize(
     if step == 0 {
         step = i64::from(delta_permille.signum());
     }
-    move_boundary(
-        n,
-        &base,
-        boundary,
-        area,
-        (min_cols, min_rows),
-        i64::from(pos) + step,
-    )
+    move_boundary(n, &base, boundary, area, min, gaps, i64::from(pos) + step)
 }
 
-/// The boundary whose two border columns (or rows) contain the point, for mouse drags.
-/// `Main` spans the full height, `Col` boundaries the grid's height, `Row` boundaries
-/// the grid's width only; where a `Col` and a `Row` cross, `Col` wins.
+/// The boundary a point of the panel `area` is on, for mouse drags: a boundary between
+/// columns on its gap columns (the last `gaps.col` columns of the terminals left of it), one
+/// between rows on its gap rows (the last `gaps.row` rows of the terminals above it). `Main`
+/// spans the grid's full height, `Col` boundaries too, `Row` boundaries the grid's width
+/// only; where gap columns and gap rows cross, the column wins. The gap beside the sidebar
+/// and the title rows hit nothing, and without gaps nothing does (resize with the keys).
 #[expect(
     clippy::indexing_slicing,
     reason = "`layout` returns one rect per terminal, and the indexes follow the shape: `rects[1]` exists with a main split, `off + i` and `off + (i + 1) * cols` are grid terminals"
 )]
-pub fn hit_boundary(area: Rect, n: usize, ratios: &Ratios, x: u16, y: u16) -> Option<Boundary> {
+pub fn hit_boundary(
+    area: Rect,
+    n: usize,
+    ratios: &Ratios,
+    gaps: Gaps,
+    (x, y): (u16, u16),
+) -> Option<Boundary> {
     if n < 2 {
         return None;
     }
+    let area = inset(area, n, gaps);
     let (px, py) = (u32::from(x), u32::from(y));
     if px < area.left() || px >= area.right() || py < area.top() || py >= area.bottom() {
         return None;
@@ -843,19 +1028,22 @@ pub fn hit_boundary(area: Rect, n: usize, ratios: &Ratios, x: u16, y: u16) -> Op
     let rects = layout(area, n, ratios);
     let shape = shape(n);
     let off = usize::from(shape.main);
-    let near = |edge: u32, v: u32| v == edge || v + 1 == edge;
+    // A gap is the last columns or rows before the edge.
+    let (cols, rows) = (u32::from(gaps.col), u32::from(gaps.row));
+    let gap_col = |edge: u32| px < edge && px + cols >= edge;
 
-    if shape.main && near(rects[1].left(), px) {
+    if shape.main && gap_col(rects[1].left()) {
         return Some(Boundary::Main);
     }
     for i in 0..shape.cols - 1 {
-        if near(rects[off + i].right(), px) {
+        if gap_col(rects[off + i].right()) {
             return Some(Boundary::Col(i));
         }
     }
     if px >= rects[off].left() {
         for i in 0..shape.rows - 1 {
-            if near(rects[off + (i + 1) * shape.cols].top(), py) {
+            let edge = rects[off + (i + 1) * shape.cols].top();
+            if py < edge && py + rows >= edge {
                 return Some(Boundary::Row(i));
             }
         }
@@ -863,24 +1051,26 @@ pub fn hit_boundary(area: Rect, n: usize, ratios: &Ratios, x: u16, y: u16) -> Op
     None
 }
 
-/// `ratios` with `boundary` put at cell `pos` of its span (from the span's start), with
-/// the clamping of [`resize`]. Used to follow the pointer while dragging. Exact landing on
-/// `pos` holds for spans up to 1000 cells (per-mille cannot address more).
+/// `ratios` with `boundary` put at cell `pos` of its span (from the span's start, in the
+/// [`inset`] area of the panel `area`), with the clamping of [`resize`]. Used to follow the
+/// pointer while dragging. Exact landing on `pos` holds for spans up to 1000 cells
+/// (per-mille cannot address more).
 pub fn ratio_at(
     area: Rect,
     n: usize,
     ratios: &Ratios,
     boundary: Boundary,
     pos: u16,
-    min_cols: u16,
-    min_rows: u16,
+    (min_cols, min_rows): (u16, u16),
+    gaps: Gaps,
 ) -> Ratios {
     move_boundary(
         n,
         ratios,
         boundary,
-        area,
+        inset(area, n, gaps),
         (min_cols, min_rows),
+        gaps,
         i64::from(pos),
     )
 }

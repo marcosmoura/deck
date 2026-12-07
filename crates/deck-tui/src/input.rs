@@ -23,7 +23,7 @@ pub enum Action {
     CloseTerminal,
     /// Moves focus to the terminal in that direction.
     FocusTerminal(Direction),
-    /// Moves the border of the focused terminal's edge in that direction.
+    /// Moves the boundary on the focused terminal's edge in that direction.
     Resize(Direction),
     ResetLayout,
     NewPanel,
@@ -34,7 +34,7 @@ pub enum Action {
     RenamePanel,
     ClosePanel,
     NewProject,
-    /// Opens the New menu for the active project.
+    /// Opens the new-panel dialog for the active project.
     NewMenu,
     RenameProject,
     CloseProject,
@@ -88,33 +88,30 @@ impl Action {
     }
 }
 
-/// The help lines of the keys typed in scroll mode, after the `scroll` binding's keys.
-const SCROLL_MODE_HELP: &[(&str, &str)] = &[
-    ("h j k l", "Scroll mode: move the copy cursor"),
-    ("w b e 0 ^ $", "Scroll mode: move by word and in the line"),
-    (
-        "H M L g G",
-        "Scroll mode: top, middle, bottom of the screen, of the history",
-    ),
-    ("C-u C-d C-b C-f", "Scroll mode: half and whole pages"),
-    (
-        "v V o y Enter",
-        "Scroll mode: select, select lines, other end, copy",
-    ),
-    (
-        "/ ? n N",
-        "Scroll mode: search down, up, next, the other way",
-    ),
-    ("q Esc", "Scroll mode: clear the selection, then leave"),
+/// The keys typed in scroll mode and what they do, for the command palette's `Scroll mode`
+/// group. They are fixed: no config changes them.
+pub(crate) const SCROLL_MODE_KEYS: &[(&str, &str)] = &[
+    ("h j k l", "Move the copy cursor"),
+    ("w b e 0 ^ $", "Move by word and in the line"),
+    ("H M L g G", "Screen top, middle, bottom; history ends"),
+    ("C-u C-d C-b C-f", "Half and whole pages"),
+    ("v V o y Enter", "Select, select lines, other end, copy"),
+    ("/ ? n N", "Search down, up, next, the other way"),
+    ("q Esc", "Clear the selection, then leave"),
 ];
 
-/// One line of the help overlay.
+/// One action of the command palette.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HelpRow {
+pub struct Command {
     pub group: HelpGroup,
-    /// The prefix and the key(s), e.g. `⌥Space c`.
-    pub keys: String,
+    /// What the row runs; `None` for `Focus panel N`, which stands for nine actions and is
+    /// shown like a fixed key.
+    pub action: Option<Action>,
     pub text: String,
+    /// The prefix and the key(s), e.g. `⌥Space c`; empty for an action with no key.
+    pub keys: String,
+    /// The key(s) without the prefix, e.g. `c`: what the palette's filter matches.
+    pub key: String,
 }
 
 /// The prefix and the keys bound after it.
@@ -197,10 +194,11 @@ impl Bindings {
         parts
     }
 
-    /// Every action with its keys, in the order of the binding table, for the help overlay.
-    /// `panel_1` to `panel_9` share one line, and so do the four `focus_*` actions and the
-    /// four `resize_*` ones.
-    pub fn help_rows(&self) -> Vec<HelpRow> {
+    /// Every action with its keys, in the order of the binding table, for the command
+    /// palette: one per action, but `panel_1` to `panel_9` share one, `Focus panel N`, whose
+    /// keys are `1-9` while they are the defaults. An action the user unbound
+    /// (`detach = []`) is listed with no keys.
+    pub fn commands(&self) -> Vec<Command> {
         let prefix = self.prefix_label();
         let labels = |name: &str| -> Vec<String> {
             self.table
@@ -210,7 +208,7 @@ impl Bindings {
         };
         let mut rows = Vec::new();
         for def in DEFAULT_BINDINGS {
-            let (keys, text) = if def.name == "panel_1" {
+            let (keys, text, action) = if def.name == "panel_1" {
                 let all: Vec<Vec<String>> =
                     (1..=9).map(|n| labels(&format!("panel_{n}"))).collect();
                 let default = all
@@ -225,61 +223,38 @@ impl Bindings {
                         .collect::<Vec<_>>()
                         .join(" ")
                 };
-                (keys, "Focus panel N".to_string())
-            } else if def.name == "focus_left" {
-                let all: Vec<String> = ["left", "right", "up", "down"]
-                    .iter()
-                    .map(|d| labels(&format!("focus_{d}")).join("/"))
-                    .collect();
-                (all.join(" "), "Focus the terminal by direction".to_string())
-            } else if def.name == "resize_left" {
-                let all: Vec<String> = ["left", "right", "up", "down"]
-                    .iter()
-                    .map(|d| labels(&format!("resize_{d}")).join("/"))
-                    .collect();
-                (
-                    all.join(" "),
-                    "Resize the terminal by direction".to_string(),
-                )
-            } else if def.name.starts_with("panel_")
-                || matches!(
-                    def.name,
-                    "focus_right"
-                        | "focus_up"
-                        | "focus_down"
-                        | "resize_right"
-                        | "resize_up"
-                        | "resize_down"
-                )
-            {
+                (keys, "Focus panel N".to_string(), None)
+            } else if def.name.starts_with("panel_") {
                 continue;
             } else {
-                (labels(def.name).join("/"), def.help.to_string())
+                let action = Action::from_name(def.name);
+                (labels(def.name).join("/"), def.help.to_string(), action)
             };
-            // An action the user unbound (`detach = []`) stays listed, so it is visible.
-            let keys = if keys.trim().is_empty() {
-                "unbound".to_string()
+            let key = keys.trim().to_string();
+            let keys = if key.is_empty() {
+                String::new()
             } else {
-                format!("{prefix} {keys}")
+                format!("{prefix} {key}")
             };
-            rows.push(HelpRow {
+            rows.push(Command {
                 group: def.group,
-                keys,
+                action,
                 text,
+                keys,
+                key,
             });
         }
-        // The keys of scroll mode are fixed; they follow the `scroll` binding, and none
-        // are listed while it is unbound.
-        if let Some(enter) = self.key_label(Action::Scroll) {
-            for (keys, text) in SCROLL_MODE_HELP {
-                rows.push(HelpRow {
-                    group: HelpGroup::Terminal,
-                    keys: format!("{enter} {keys}"),
-                    text: (*text).to_string(),
-                });
-            }
-        }
         rows
+    }
+
+    /// Scroll mode's fixed keys and what they do, for the command palette; none while the
+    /// `scroll` action has no key, since scroll mode cannot be entered then.
+    pub fn scroll_keys(&self) -> &'static [(&'static str, &'static str)] {
+        if self.key_label(Action::Scroll).is_some() {
+            SCROLL_MODE_KEYS
+        } else {
+            &[]
+        }
     }
 }
 
@@ -596,8 +571,10 @@ mod tests {
         assert!(!b.is_prefix(&ctrl_space));
         let d = KeyEvent::new(KeyCode::Char('d'), Modifiers::NONE);
         assert_eq!(b.lookup(&d), Some(Action::Detach));
+        let v = KeyEvent::new(KeyCode::Char('v'), Modifiers::NONE);
+        assert_eq!(b.lookup(&v), Some(Action::Scroll));
         let bracket = KeyEvent::new(KeyCode::Char('['), Modifiers::NONE);
-        assert_eq!(b.lookup(&bracket), Some(Action::Scroll));
+        assert_eq!(b.lookup(&bracket), None);
     }
 
     #[test]
@@ -609,7 +586,21 @@ mod tests {
         assert_eq!(b.lookup(&key('p')), Some(Action::PrevPanel));
         assert_eq!(b.lookup(&key('3')), Some(Action::GotoPanel(3)));
         assert_eq!(b.lookup(&key('0')), None);
-        assert_eq!(b.lookup(&key(',')), Some(Action::RenamePanel));
+        assert_eq!(b.lookup(&key('r')), Some(Action::RenamePanel));
+        let shifted = |c: char| KeyEvent::new(KeyCode::Char(c), Modifiers::SHIFT);
+        assert_eq!(b.lookup(&shifted('R')), Some(Action::RenameProject));
+        assert_eq!(b.lookup(&key('s')), Some(Action::NewMenu));
+        assert_eq!(b.lookup(&shifted('S')), Some(Action::Sessions));
+        assert_eq!(b.lookup(&key('u')), Some(Action::Restore));
+        assert_eq!(b.lookup(&key('o')), Some(Action::NewProject));
+        assert_eq!(b.lookup(&shifted('B')), Some(Action::CollapseSidebar));
+        // The old keys are free.
+        for old in [',', '.', '[', '$'] {
+            assert_eq!(b.lookup(&key(old)), None, "{old}");
+        }
+        for old in ['N', 'P', 'Q'] {
+            assert_eq!(b.lookup(&shifted(old)), None, "{old}");
+        }
         assert_eq!(
             b.lookup(&KeyEvent::new(KeyCode::Char('X'), Modifiers::SHIFT)),
             Some(Action::ClosePanel)
@@ -627,33 +618,45 @@ mod tests {
             assert_eq!(b.lookup(&key(c)), want);
             assert_eq!(b.lookup(&KeyEvent::new(code, Modifiers::NONE)), want);
         }
-        assert_eq!(b.lookup(&key('s')), Some(Action::Sessions));
-        assert_eq!(b.lookup(&key('$')), Some(Action::RenameSession));
+
         assert_eq!(
             b.lookup(&KeyEvent::new(KeyCode::Tab, Modifiers::NONE)),
             Some(Action::FocusSidebar)
         );
-        let rows = b.help_rows();
+        let rows = b.commands();
         let p = b.prefix_label();
-        assert!(rows.iter().any(|r| r.keys == format!("{p} 1-9")));
+        let panels = rows.iter().find(|r| r.keys == format!("{p} 1-9")).unwrap();
+        assert_eq!(
+            (panels.text.as_str(), panels.action),
+            ("Focus panel N", None)
+        );
         assert!(rows.iter().all(|r| !r.text.is_empty()));
         assert!(!rows.iter().any(|r| r.keys.ends_with(" 2")));
-        assert_eq!(
-            rows.len(),
-            DEFAULT_BINDINGS.len() - 14 + SCROLL_MODE_HELP.len()
-        );
-        // An unbound action stays listed as unbound.
-        let config = Config::parse("[keys]\ndetach = []").unwrap().config;
-        let rows = Bindings::from_config(&config).help_rows();
-        assert!(
-            rows.iter()
-                .any(|r| r.keys == "unbound" && r.text == "Detach from the session")
-        );
+        // One row per action, the nine `panel_N` as one; every other row runs its action.
+        assert_eq!(rows.len(), DEFAULT_BINDINGS.len() - 8);
+        assert_eq!(rows.iter().filter(|r| r.action.is_none()).count(), 1);
+        let left = rows
+            .iter()
+            .find(|r| r.action == Some(Action::FocusTerminal(Direction::Left)))
+            .unwrap();
+        assert_eq!(left.keys, format!("{p} Left/h"));
+        assert_eq!(b.scroll_keys(), SCROLL_MODE_KEYS);
+        // An unbound action stays listed, with no keys.
+        let config = Config::parse("[keys]\ndetach = []\nscroll = []")
+            .unwrap()
+            .config;
+        let unbound = Bindings::from_config(&config);
+        let rows = unbound.commands();
+        assert!(rows.iter().any(|r| r.keys.is_empty()
+            && r.text == "Detach from the session"
+            && r.action == Some(Action::Detach)));
+        // Without a key for scroll mode its keys are not listed.
+        assert!(unbound.scroll_keys().is_empty());
         // An override shows its new key.
         let config = Config::parse("[keys]\nnew_panel = [\"t\", \"C-n\"]")
             .unwrap()
             .config;
-        let rows = Bindings::from_config(&config).help_rows();
+        let rows = Bindings::from_config(&config).commands();
         assert!(
             rows.iter()
                 .any(|r| r.keys.starts_with(&format!("{p} t/")) && r.text == "New panel")

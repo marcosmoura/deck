@@ -6,7 +6,7 @@ use std::fs;
 use std::time::Duration;
 
 use alacritty_terminal::vte::ansi::Color;
-use support::{Harness, TIMEOUT, wait_until};
+use support::{Harness, TIMEOUT, ToastLevel, wait_until};
 
 const SIZE: (u16, u16) = (100, 24);
 const PREFIX: &[u8] = b"\x1b ";
@@ -31,7 +31,7 @@ fn running(extra: &[(&str, &str)]) -> Harness {
         builder = builder.config(key, value);
     }
     let h = builder.deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h
 }
 
@@ -66,7 +66,13 @@ fn contents(extra: &str) -> String {
     } else {
         "notify = \"terminal\"\n"
     };
-    format!("{SHELL}{args}{notify}{extra}")
+    // Nor the padding inside the block, which would change the shell's size.
+    let padding = if extra.contains("padding") {
+        ""
+    } else {
+        "padding = false\n"
+    };
+    format!("{SHELL}{args}{padding}{notify}{extra}")
 }
 
 fn prefixed(h: &mut Harness, key: &str) {
@@ -74,18 +80,11 @@ fn prefixed(h: &mut Harness, key: &str) {
     h.send_keys(key);
 }
 
-/// The first cell of the session name in the sidebar header, which takes the accent colour.
+/// The first cell of the session name in the sidebar header (row 1, under the padding row,
+/// column 5, after the collapse chip),
+/// which takes the accent colour.
 fn accent(h: &Harness) -> Color {
-    h.cell(0, 4).fg
-}
-
-#[expect(clippy::panic, reason = "missing text fails the integration test")]
-fn find(h: &Harness, text: &str) -> (usize, usize) {
-    h.screen_text()
-        .lines()
-        .enumerate()
-        .find_map(|(y, r)| r.find(text).map(|i| (y, r[..i].chars().count())))
-        .unwrap_or_else(|| panic!("{text:?} is not on the screen:\n{}", h.screen_text()))
+    h.cell(1, 5).fg
 }
 
 fn wait_accent(h: &Harness, color: Color) {
@@ -95,12 +94,15 @@ fn wait_accent(h: &Harness, color: Color) {
 #[test]
 fn a_new_accent_applies_without_reattaching_and_reloaded_flashes() {
     let h = running(&[]);
-    h.wait_for_active_row(" ❯  sh", TIMEOUT);
+    h.wait_for_active_row("  ❯  sh", TIMEOUT);
     assert_eq!(accent(&h), BLUE);
     write(&h, "[theme]\naccent = \"red\"\n");
     wait_accent(&h, RED);
-    assert_eq!(h.cell(0, 4).fg, RED, "the session name");
-    h.wait_for_text("config reloaded", TIMEOUT);
+    assert_eq!(h.cell(1, 5).ch, 'm', "the session name");
+    assert_eq!(h.cell(1, 5).fg, RED, "the session name");
+    // An info toast: its bars are in the accent, the new one.
+    let toast = h.wait_for_toast("config reloaded", TIMEOUT);
+    assert_eq!(h.cell(toast.row, toast.col).fg, RED, "the toast's bar");
     h.capture("reloaded");
 }
 
@@ -108,9 +110,9 @@ fn a_new_accent_applies_without_reattaching_and_reloaded_flashes() {
 fn a_rebound_detach_key_works_and_the_old_one_flashes() {
     let mut h = running(&[]);
     write(&h, "[keys]\ndetach = \"q\"\n");
-    h.wait_for_text("config reloaded", TIMEOUT);
+    h.wait_for_toast("config reloaded", TIMEOUT);
     prefixed(&mut h, "d");
-    h.wait_for_text("no binding for d", TIMEOUT);
+    h.wait_for_toast("no binding for d", TIMEOUT);
     prefixed(&mut h, "q");
     let status = h.wait_for_exit(TIMEOUT);
     assert!(status.success(), "{status}");
@@ -120,16 +122,13 @@ fn a_rebound_detach_key_works_and_the_old_one_flashes() {
 fn a_wider_sidebar_shrinks_the_shells_columns() {
     let mut h = running(&[]);
     h.send_keys("stty size\r");
-    h.wait_for_text("24 71", TIMEOUT);
+    h.wait_for_text("24 69", TIMEOUT);
     write(&h, "sidebar_width = 40\n");
     wait_until("the wider sidebar", TIMEOUT, || {
-        h.screen_text()
-            .lines()
-            .nth(5)
-            .is_some_and(|r| r.chars().nth(40) == Some('│'))
+        h.separator_column(5) == Some(40)
     });
     h.send_keys("stty size\r");
-    h.wait_for_text("24 59", TIMEOUT);
+    h.wait_for_text("24 57", TIMEOUT);
     h.capture("wider-sidebar");
 }
 
@@ -138,13 +137,21 @@ fn an_invalid_file_shows_its_location_and_keeps_the_previous_config() {
     let h = running(&[("theme", "{ accent = \"green\" }")]);
     wait_accent(&h, GREEN);
     write(&h, "[theme]\naccent = \"purple\"\n");
-    // Line 5: `shell`, `shell_args` and `notify` come first.
-    h.wait_for_text("config.toml:5:10:", TIMEOUT);
-    let (row, col) = find(&h, "config.toml:5:10:");
-    assert_eq!(row, 23);
-    assert_eq!(h.cell(row, col).fg, RED, "the error colour");
-    assert_eq!(accent(&h), GREEN);
+    // Line 6: `shell`, `shell_args`, `padding` and `notify` come first.
+    let toast = h.wait_for_toast("config.toml:6:10:", TIMEOUT);
     h.capture("invalid");
+    // An error toast at the top right, its bars in the error colour; its text is longer
+    // than a toast is wide, so it wraps, and nothing of it is on the last row.
+    assert_eq!(toast.level, ToastLevel::Error);
+    assert_eq!(h.cell(toast.row, toast.col).fg, RED, "the error colour");
+    assert_eq!((toast.row, toast.col + toast.width), (1, 98));
+    assert!(toast.width <= 60 && toast.lines.len() > 1, "{toast:?}");
+    assert!(
+        toast.text().ends_with("(kept the previous config)"),
+        "{toast:?}"
+    );
+    assert!(!h.rows()[23].contains("config"), "{}", h.rows()[23]);
+    assert_eq!(accent(&h), GREEN);
 }
 
 #[test]
@@ -185,15 +192,19 @@ fn new_shell_args_reach_new_terminals_only() {
 fn key_conflicts_are_an_error_or_a_warning_naming_both_actions() {
     let h = running(&[]);
     write(&h, "[keys]\ndetach = \"q\"\nscroll = \"q\"\n");
-    h.wait_for_text("bound to both", TIMEOUT);
+    let error = h.wait_for_toast("bound to both", TIMEOUT);
+    assert_eq!(error.level, ToastLevel::Error);
     h.capture("conflict-error");
 
     write(&h, "[keys]\ndetach = \"n\"\n");
-    // It waits its turn behind the error flash (6 s) and `config reloaded` (2 s).
-    h.wait_for_text("replaces next_panel", Duration::from_secs(15));
-    let (row, col) = find(&h, "replaces next_panel");
-    assert_eq!(row, 23);
-    assert_eq!(h.cell(row, col).fg, YELLOW, "the warning colour");
+    // It has a toast of its own, under the error's while that one is still there.
+    let warning = h.wait_for_toast("replaces next_panel", Duration::from_secs(15));
+    assert_eq!(warning.level, ToastLevel::Warning);
+    assert_eq!(
+        h.cell(warning.row, warning.col).fg,
+        YELLOW,
+        "the warning colour"
+    );
     h.capture("conflict-warning");
 }
 
@@ -205,8 +216,8 @@ fn an_invalid_file_at_start_runs_with_the_defaults_and_shows_the_error() {
         .config("theme", "{ accent = \"purple\" }")
         .env("SHELL", "/bin/sh")
         .deck();
-    // Line 4: the harness writes `shell`, `shell_args` and `notify` first.
-    h.wait_for_text("config.toml:4:20:", TIMEOUT);
+    // Line 5: the harness writes `shell`, `shell_args`, `padding` and `notify` first.
+    h.wait_for_toast("config.toml:5:20:", TIMEOUT);
     wait_accent(&h, BLUE);
     h.capture("start-invalid");
 }
@@ -219,8 +230,8 @@ fn the_first_shell_starts_at_its_final_size() {
         .config("sidebar_width", "40")
         .config("shell_args", &format!("[\"-c\", \"{script}\"]"))
         .deck();
-    // 100 - 41 columns, 24 rows: no border, no status row.
-    h.wait_for_text("24 59", TIMEOUT);
+    // 100 - 41 columns less the two gap columns beside the sidebar, 24 rows: no status row.
+    h.wait_for_text("24 57", TIMEOUT);
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!h.screen_text().contains("RESIZED"), "{}", h.screen_text());
     h.capture("first-size");
@@ -232,20 +243,39 @@ fn a_space_gap_puts_a_blank_row_between_spaces_without_reattaching() {
     let out = h.run_deck(&["new-space", "api", "--dir", "/tmp"]);
     assert!(out.status.success(), "{}", support::stderr(&out));
     h.wait_for_text("api", TIMEOUT);
-    let before = find_opt(&h, "api").expect("api in the sidebar");
-    write(&h, "sidebar_space_gap = 1\n");
-    h.wait_for_text("config reloaded", TIMEOUT);
-    wait_until("the blank row", TIMEOUT, || {
-        find_opt(&h, "api") == Some(before + 1)
-    });
-    let text = h.screen_text();
-    let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[before].chars().take(28).all(|c| c == ' '), "{text}");
-    h.capture("space-gap");
+    // The default: one blank row between the two spaces.
+    let default = find_opt(&h, "api").expect("api in the sidebar");
+    let blank = |y: usize| {
+        let text = h.screen_text();
+        let lines: Vec<&str> = text.lines().collect();
+        lines[y].chars().take(28).all(|c| c == ' ')
+    };
+    assert!(blank(default - 1), "{}", h.screen_text());
+    assert!(!blank(default - 2), "{}", h.screen_text());
+    h.capture("space-gap-default");
+    // No gap: the second space moves up onto the blank row.
     write(&h, "sidebar_space_gap = 0\n");
+    h.wait_for_text("config reloaded", TIMEOUT);
     wait_until("no blank row", TIMEOUT, || {
-        find_opt(&h, "api") == Some(before)
+        find_opt(&h, "api") == Some(default - 1)
     });
+    assert!(!blank(default - 2), "{}", h.screen_text());
+    h.capture("space-gap-0");
+    // The widest gap: three blank rows.
+    write(&h, "sidebar_space_gap = 3\n");
+    wait_until("three blank rows", TIMEOUT, || {
+        find_opt(&h, "api") == Some(default + 2)
+    });
+    for y in default - 1..default + 2 {
+        assert!(blank(y), "row {y}:\n{}", h.screen_text());
+    }
+    h.capture("space-gap");
+    // Without the key the default is back.
+    write(&h, "");
+    wait_until("the default gap", TIMEOUT, || {
+        find_opt(&h, "api") == Some(default)
+    });
+    assert!(blank(default - 1), "{}", h.screen_text());
 }
 
 fn find_opt(h: &Harness, text: &str) -> Option<usize> {

@@ -1,16 +1,31 @@
-//! Prompts, confirmations and the help overlay: what takes the keyboard before anything
-//! else, and the one-line editor of the prompts.
+//! Prompts and confirmations: what takes the keyboard before anything
+//! else, and the one-line editor of the prompts. A confirmation and a one-line input are
+//! dialogs of the kit ([`crate::dialog`]): this module lays them out, draws them and gives
+//! them the mouse.
 
 use std::path::{Component, Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use deck_core::action::{Action as Act, ActionError, default_project_name};
-use deck_core::keys::{KeyCode, KeyEvent};
+use deck_core::action::{Action as Act, ActionError};
+use deck_core::keys::{KeyCode, KeyEvent, KeyEventKind};
 use deck_core::model::{PanelId, ProjectId, TerminalId};
 use deck_core::protocol::{ClientMsg, Request};
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event as ct;
+use ratatui::layout::Position;
 
 use crate::app::{App, Out};
+use crate::dialog::{Frame, Width, wrap};
+use crate::draw::truncate;
 use crate::picker::Req;
+
+/// How long `Enter` presses nothing after a confirmation opens: the `Enter` that chose
+/// `Close` in a menu, held a moment too long or sent twice, must not also confirm it. A
+/// terminal without the kitty keyboard protocol sends a held key as presses.
+pub(crate) const ENTER_DELAY: Duration = Duration::from_millis(300);
+/// The rows of a confirmation or a one-line input around its text: the three above the body,
+/// a blank row, the buttons and the last row.
+const FIXED_ROWS: u16 = 6;
 
 /// What a prompt or confirmation is about; when it goes away meanwhile the dialog closes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,13 +40,6 @@ pub enum Target {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptKind {
-    /// `Directory:` of a new project.
-    ProjectDir,
-    /// `Project name:`, for the directory the first prompt resolved.
-    ProjectName {
-        root: PathBuf,
-        dir_text: String,
-    },
     RenamePanel(PanelId),
     RenameProject(ProjectId),
     /// `New session:`, from the picker; an empty name lets the daemon choose.
@@ -53,12 +61,23 @@ pub struct Prompt {
 impl Prompt {
     pub fn label(&self) -> &'static str {
         match self.kind {
-            PromptKind::ProjectDir => "Directory:",
-            PromptKind::ProjectName { .. } => "Space name:",
             PromptKind::RenamePanel(_) => "Rename panel:",
             PromptKind::RenameProject(_) => "Rename space:",
             PromptKind::NewSession => "New session:",
             PromptKind::RenameSession { .. } => "Rename session:",
+        }
+    }
+
+    /// The dialog's title: the label without its colon.
+    pub fn title(&self) -> &'static str {
+        self.label().trim_end_matches(':')
+    }
+
+    /// The label of the dialog's one button.
+    pub fn button(&self) -> &'static str {
+        match self.kind {
+            PromptKind::NewSession => "Create",
+            _ => "Save",
         }
     }
 }
@@ -67,21 +86,88 @@ impl Prompt {
 pub struct Confirm {
     pub target: Target,
     pub question: String,
+    /// `Cancel` is the active button; the action is when the dialog opens.
+    pub cancel: bool,
+    /// When it opened: `Enter` presses nothing for [`ENTER_DELAY`] after it. `None` until
+    /// the event that opened it is over ([`App::settle_confirm`]), and `Enter` presses
+    /// nothing then either.
+    pub opened: Option<Instant>,
+}
+
+impl Confirm {
+    /// A confirmation with its action button active.
+    pub fn new(target: Target, question: String) -> Self {
+        Self {
+            target,
+            question,
+            cancel: false,
+            opened: None,
+        }
+    }
+
+    /// Whether `Enter` presses the active button at `now`: not right after the dialog
+    /// opened.
+    fn takes_enter(&self, now: Instant) -> bool {
+        self.opened
+            .is_some_and(|at| now.saturating_duration_since(at) >= ENTER_DELAY)
+    }
+
+    /// The dialog's title.
+    pub fn title(&self) -> &'static str {
+        match self.target {
+            Target::Terminal(..) => "Close terminal",
+            Target::Panel(..) => "Close panel",
+            Target::Project(..) => "Close space",
+            Target::Session(_) => "Kill session",
+        }
+    }
+
+    /// The label of the button that does what the dialog asks about.
+    pub fn action(&self) -> &'static str {
+        match self.target {
+            Target::Session(_) => "Kill",
+            _ => "Close",
+        }
+    }
+
+    /// The index of the active button among `Cancel` and the action.
+    fn active(&self) -> usize {
+        usize::from(!self.cancel)
+    }
+}
+
+/// A confirmation or a one-line input as it is on screen: its frame, the wrapped lines of
+/// its text (the question, or the refusal under the field) and its row of buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    pub frame: Frame,
+    lines: Vec<String>,
+    buttons_y: u16,
+    labels: Vec<&'static str>,
+}
+
+impl Shown {
+    /// Whether the dialog has rows of text: a question, or the message under a field.
+    pub(crate) fn has_text(&self) -> bool {
+        !self.lines.is_empty()
+    }
+
+    /// The button that holds the cell `at`, a column and a row.
+    fn button_at(&self, at: (u16, u16)) -> Option<usize> {
+        self.frame.button_at(self.buttons_y, &self.labels, at)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Modal {
     Prompt(Prompt),
     Confirm(Confirm),
-    Help,
 }
 
 /// What to reopen when the daemon refuses the action a prompt submitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Retry {
     pub prompt: Prompt,
-    /// For a new project: the directory prompt, reopened when the directory is the problem.
-    pub path_prompt: Option<Prompt>,
 }
 
 /// A one-line text editor.
@@ -198,11 +284,6 @@ impl App {
         }));
     }
 
-    pub(crate) fn open_new_project(&mut self) {
-        let cwd = self.cwd.to_string_lossy().into_owned();
-        self.open_prompt(PromptKind::ProjectDir, &cwd, None);
-    }
-
     pub(crate) fn open_rename_panel(&mut self, panel: PanelId) {
         let Some((_, p)) = self.mirror.find_panel(panel) else {
             return;
@@ -241,7 +322,7 @@ impl App {
             }
         );
         let target = Target::Panel(panel, p.name.clone());
-        self.modal = Some(Modal::Confirm(Confirm { target, question }));
+        self.modal = Some(Modal::Confirm(Confirm::new(target, question)));
     }
 
     /// Asks before closing a terminal; a kept terminal whose process already ended closes at
@@ -264,7 +345,7 @@ impl App {
         }
         let question = format!("Close terminal {}?", index + 1);
         let target = Target::Terminal(focused, index + 1);
-        self.modal = Some(Modal::Confirm(Confirm { target, question }));
+        self.modal = Some(Modal::Confirm(Confirm::new(target, question)));
         Vec::new()
     }
 
@@ -279,7 +360,131 @@ impl App {
             plural(terminals, "terminal", "terminals")
         );
         let target = Target::Project(project, p.name.clone());
-        self.modal = Some(Modal::Confirm(Confirm { target, question }));
+        self.modal = Some(Modal::Confirm(Confirm::new(target, question)));
+    }
+
+    /// The open confirmation or one-line input as it is drawn, for the draw and the mouse;
+    /// `None` without one, and in a window too small for its frame (under 20 columns or 7
+    /// rows), where nothing of it is drawn and only its keys work. Text that wraps to more
+    /// rows than the window has for it is cut to those rows, the last one ending in `…`, so
+    /// a long question or refusal never makes the dialog too tall to draw.
+    pub(crate) fn shown_dialog(&self) -> Option<Shown> {
+        let cols = Frame::text_cols(self.size, Width::Medium);
+        let (mut lines, above, labels) = match &self.modal {
+            Some(Modal::Confirm(c)) => (wrap(&c.question, cols), 0, vec!["Cancel", c.action()]),
+            // The refusal of what the prompt sent shows under its field while it is live.
+            Some(Modal::Prompt(p)) => {
+                let refusal = self.flash().map(|flash| wrap(&flash.text, cols));
+                (refusal.unwrap_or_default(), 1, vec![p.button()])
+            }
+            _ => return None,
+        };
+        // A question keeps one row at least: a window with no row for it has no dialog.
+        let least = usize::from(above == 0);
+        let room = usize::from(self.size.1.saturating_sub(FIXED_ROWS + above)).max(least);
+        if lines.len() > room {
+            lines.truncate(room);
+            if let Some(last) = lines.last_mut() {
+                *last = truncate(&format!("{last}…"), cols);
+            }
+        }
+        // The body: the text (and the field above it), a blank row and the buttons.
+        let text = above + u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        let body = text.saturating_add(2);
+        let frame = Frame::new(self.size, Width::Medium, body, false)?;
+        Some(Shown {
+            buttons_y: frame.body_y() + text + 1,
+            frame,
+            lines,
+            labels,
+        })
+    }
+
+    /// Whether the open one-line input shows the client's live message itself, on the rows
+    /// under its field. When it does not (no dialog is drawn, or the window has no row for
+    /// it), the message is a toast.
+    pub(crate) fn dialog_shows_flash(&self) -> bool {
+        matches!(self.modal, Some(Modal::Prompt(_)))
+            && self.shown_dialog().is_some_and(|s| s.has_text())
+    }
+
+    /// Notes when a confirmation opened, once the event that opened it is over: `Enter`
+    /// presses nothing for [`ENTER_DELAY`] from `now`.
+    pub(crate) fn settle_confirm(&mut self, now: Instant) {
+        if let Some(Modal::Confirm(c)) = &mut self.modal
+            && c.opened.is_none()
+        {
+            c.opened = Some(now);
+        }
+    }
+
+    /// Presses button `i` of the open confirmation or one-line input.
+    fn press_button(&mut self, i: usize) -> Vec<Out> {
+        match self.modal.take() {
+            Some(Modal::Confirm(_)) if i == 0 => Vec::new(),
+            Some(Modal::Confirm(confirm)) => self.confirmed(confirm),
+            Some(Modal::Prompt(prompt)) => self.submit(prompt),
+            other => {
+                self.modal = other;
+                Vec::new()
+            }
+        }
+    }
+
+    /// The mouse while a confirmation or a one-line input is open; nothing reaches what is
+    /// under it. A press outside the dialog and a click on `esc` close it like `Esc`, a click
+    /// on a button presses it at once, and the pointer on a button makes it the active one.
+    pub(crate) fn dialog_mouse(&mut self, event: ct::MouseEvent) -> Vec<Out> {
+        let Some(shown) = self.shown_dialog() else {
+            return Vec::new();
+        };
+        let at = (event.column, event.row);
+        match event.kind {
+            ct::MouseEventKind::Moved => {
+                if let (Some(i), Some(Modal::Confirm(c))) = (shown.button_at(at), &mut self.modal)
+                    && c.active() != i
+                {
+                    c.cancel = i == 0;
+                    self.dirty = true;
+                }
+                Vec::new()
+            }
+            ct::MouseEventKind::Down(button) => {
+                // The rest of the click is the dialog's, even once the dialog is gone.
+                self.swallow_release = true;
+                let inside = shown.frame.rect.contains(Position::from(at));
+                let left = button == ct::MouseButton::Left;
+                // Closing is what `Esc` does to both dialogs: nothing is sent.
+                if !inside || (left && shown.frame.esc().contains(Position::from(at))) {
+                    self.modal = None;
+                    self.dirty = true;
+                    return Vec::new();
+                }
+                let Some(i) = shown.button_at(at).filter(|_| left) else {
+                    return Vec::new();
+                };
+                self.dirty = true;
+                self.press_button(i)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Does what an accepted confirmation asked about.
+    fn confirmed(&mut self, confirm: Confirm) -> Vec<Out> {
+        let action = match confirm.target {
+            Target::Panel(panel, _) => Act::ClosePanel { panel },
+            Target::Project(project, _) => Act::CloseProject { project },
+            Target::Terminal(terminal, _) => Act::CloseTerminal { terminal },
+            Target::Session(name) => {
+                if self.mirror.session_name() == Some(name.as_str()) {
+                    Act::KillSession
+                } else {
+                    return vec![self.request(Request::KillSession { name }, Req::Kill)];
+                }
+            }
+        };
+        vec![self.act(action, None)]
     }
 
     /// Text pasted into an open prompt.
@@ -289,60 +494,53 @@ impl App {
         }
     }
 
-    /// A key while a dialog is open; it never goes anywhere else.
-    pub(crate) fn modal_key(&mut self, key: KeyEvent) -> Vec<Out> {
+    /// A key while a dialog is open; it never goes anywhere else. `kind` tells a repeat,
+    /// which never presses a button, and `now` is when the key came: `Enter` presses
+    /// nothing right after a confirmation opened ([`ENTER_DELAY`]).
+    pub(crate) fn modal_key(
+        &mut self,
+        key: KeyEvent,
+        kind: KeyEventKind,
+        now: Instant,
+    ) -> Vec<Out> {
         let Some(modal) = self.modal.take() else {
             return Vec::new();
         };
         let plain = !key.mods.ctrl && !key.mods.alt;
+        let repeat = kind == KeyEventKind::Repeat;
         match modal {
-            Modal::Help => {
-                let close = plain && matches!(key.code, KeyCode::Esc | KeyCode::Char('q' | '?'));
-                if !close {
-                    self.modal = Some(Modal::Help);
-                    let (room, total) = crate::draw::help_room(self);
-                    let max = total.saturating_sub(room);
-                    let page = room.max(1);
-                    let at = self.help_scroll;
-                    self.help_scroll = match key.code {
-                        KeyCode::Up | KeyCode::Char('k') => at.saturating_sub(1),
-                        KeyCode::Down | KeyCode::Char('j') => at + 1,
-                        KeyCode::PageUp => at.saturating_sub(page),
-                        KeyCode::PageDown => at + page,
-                        KeyCode::Home => 0,
-                        KeyCode::End => max,
-                        _ => at,
+            Modal::Confirm(mut confirm) => {
+                // `Left`, `Right`, `Tab` and `Shift+Tab` move the active button.
+                let cancel = match key.code {
+                    KeyCode::Char('y') if plain => return self.confirmed(confirm),
+                    KeyCode::Char('n') | KeyCode::Esc if plain => return Vec::new(),
+                    // `Enter` presses the active button, unless it is a repeat or came
+                    // right after the dialog opened: then it does nothing.
+                    KeyCode::Enter if plain && !repeat && confirm.takes_enter(now) => {
+                        return if confirm.cancel {
+                            Vec::new()
+                        } else {
+                            self.confirmed(confirm)
+                        };
                     }
-                    .min(max);
-                }
+                    KeyCode::Enter => confirm.cancel,
+                    KeyCode::Left if plain => true,
+                    KeyCode::Right if plain => false,
+                    KeyCode::Tab if plain => !confirm.cancel,
+                    _ => confirm.cancel,
+                };
+                confirm.cancel = cancel;
+                self.modal = Some(Modal::Confirm(confirm));
                 Vec::new()
             }
-            Modal::Confirm(confirm) => match key.code {
-                KeyCode::Char('y') if plain => {
-                    let action = match confirm.target {
-                        Target::Panel(panel, _) => Act::ClosePanel { panel },
-                        Target::Project(project, _) => Act::CloseProject { project },
-                        Target::Terminal(terminal, _) => Act::CloseTerminal { terminal },
-                        Target::Session(name) => {
-                            if self.mirror.session_name() == Some(name.as_str()) {
-                                Act::KillSession
-                            } else {
-                                return vec![
-                                    self.request(Request::KillSession { name }, Req::Kill),
-                                ];
-                            }
-                        }
-                    };
-                    vec![self.act(action, None)]
-                }
-                KeyCode::Char('n') | KeyCode::Esc if plain => Vec::new(),
-                _ => {
-                    self.modal = Some(Modal::Confirm(confirm));
-                    Vec::new()
-                }
-            },
             Modal::Prompt(mut prompt) => match key.code {
                 KeyCode::Esc if plain => Vec::new(),
+                // A repeat never presses the button: an `Enter` held on one prompt must not
+                // save the next one too.
+                KeyCode::Enter if repeat => {
+                    self.modal = Some(Modal::Prompt(prompt));
+                    Vec::new()
+                }
                 KeyCode::Enter => self.submit(prompt),
                 _ => {
                     prompt.editor.on_key(&key);
@@ -356,40 +554,9 @@ impl App {
     fn submit(&mut self, prompt: Prompt) -> Vec<Out> {
         let text = prompt.editor.text();
         match prompt.kind.clone() {
-            PromptKind::ProjectDir => {
-                let root = resolve_dir(&text, &self.cwd, self.home.as_deref());
-                let name = default_project_name(&root, self.home.as_deref());
-                let kind = PromptKind::ProjectName {
-                    root,
-                    dir_text: text,
-                };
-                self.open_prompt(kind, &name, None);
-                Vec::new()
-            }
-            PromptKind::ProjectName { root, dir_text } => {
-                let path_prompt = Prompt {
-                    kind: PromptKind::ProjectDir,
-                    editor: Editor::new(&dir_text),
-                    target: None,
-                };
-                let action = Act::NewProject { name: text, root };
-                vec![self.act(
-                    action,
-                    Some(Retry {
-                        prompt,
-                        path_prompt: Some(path_prompt),
-                    }),
-                )]
-            }
             PromptKind::RenamePanel(panel) => {
                 let action = Act::RenamePanel { panel, name: text };
-                vec![self.act(
-                    action,
-                    Some(Retry {
-                        prompt,
-                        path_prompt: None,
-                    }),
-                )]
+                vec![self.act(action, Some(Retry { prompt }))]
             }
             PromptKind::NewSession => {
                 let name = (!text.trim().is_empty()).then(|| text.clone());
@@ -397,17 +564,11 @@ impl App {
                     name,
                     cwd: self.cwd.clone(),
                 };
-                let retry = Retry {
-                    prompt,
-                    path_prompt: None,
-                };
+                let retry = Retry { prompt };
                 vec![self.request(request, Req::Create(Some(retry)))]
             }
             PromptKind::RenameSession { from, current } => {
-                let retry = Retry {
-                    prompt,
-                    path_prompt: None,
-                };
+                let retry = Retry { prompt };
                 if current {
                     let action = Act::RenameSession { name: text };
                     vec![self.act(action, Some(retry))]
@@ -421,13 +582,7 @@ impl App {
                     project,
                     name: text,
                 };
-                vec![self.act(
-                    action,
-                    Some(Retry {
-                        prompt,
-                        path_prompt: None,
-                    }),
-                )]
+                vec![self.act(action, Some(Retry { prompt }))]
             }
         }
     }
@@ -477,15 +632,7 @@ impl App {
         }
         self.set_flash(error.to_string(), now, true);
         if let (Some(retry), None) = (retry, &self.modal) {
-            let path_problem = matches!(
-                error,
-                ActionError::NotADirectory(_) | ActionError::NotAbsolute(_)
-            );
-            let prompt = match retry.path_prompt {
-                Some(path) if path_problem => path,
-                _ => retry.prompt,
-            };
-            self.modal = Some(Modal::Prompt(prompt));
+            self.modal = Some(Modal::Prompt(retry.prompt));
         }
     }
 
@@ -520,6 +667,36 @@ impl App {
         };
         self.modal = None;
         self.set_flash(text, now, false);
+    }
+}
+
+/// Draws the confirmation or the one-line input `shown` (see [`App::shown_dialog`]). A
+/// confirmation: the title, the question in `muted`, then `Cancel` and the action. A one-line
+/// input: the title, the field, the client's live message under it (a refusal in `error`, any
+/// other in `warning`), then its button.
+pub(crate) fn draw_dialog(buf: &mut Buffer, app: &App, shown: &Shown) {
+    let kit = app.dialog_kit();
+    let frame = &shown.frame;
+    kit.frame(buf, frame);
+    let labels = shown.labels.as_slice();
+    match &app.modal {
+        Some(Modal::Confirm(c)) => {
+            kit.header(buf, frame, c.title());
+            kit.lines(buf, frame, frame.body_y(), &shown.lines, kit.muted());
+            kit.buttons(buf, frame, shown.buttons_y, labels, c.active());
+        }
+        Some(Modal::Prompt(p)) => {
+            kit.header(buf, frame, p.title());
+            kit.field(buf, frame, frame.body_y(), &p.editor);
+            let refusal = crate::draw::color(if app.flash_error() {
+                app.theme.error
+            } else {
+                app.theme.warning
+            });
+            kit.lines(buf, frame, frame.body_y() + 1, &shown.lines, refusal);
+            kit.buttons(buf, frame, shown.buttons_y, labels, 0);
+        }
+        _ => {}
     }
 }
 

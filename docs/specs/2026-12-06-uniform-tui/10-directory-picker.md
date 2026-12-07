@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 10 — The directory picker: browsing and creating
@@ -150,23 +150,23 @@ of `reference/compare.html`, beside yazi.
 
 ## Acceptance criteria
 
-- [ ] `prefix P`, `P` in sidebar focus and the `New space` chip open the picker on the directory
+- [x] `prefix P`, `P` in sidebar focus and the `New space` chip open the picker on the directory
       deck was started in, highlighted in its parent; no `Directory` or `Space name` prompt
       remains.
-- [ ] Three columns show the parent's, the current folder's and the highlighted folder's
+- [x] Three columns show the parent's, the current folder's and the highlighted folder's
       folders, folders only, with closed and open folder icons and a smaller git mark at the
       right of a repository's row, in all three icon tiers.
-- [ ] `Right` and `Left` go in and up, `Enter` creates the space in the highlighted folder with
+- [x] `Right` and `Left` go in and up, `Enter` creates the space in the highlighted folder with
       the folder's name, and a second space from a folder of the same name gets ` 2`.
-- [ ] `.` shows and hides the folders whose names start with `.`.
-- [ ] A slow or unreadable folder never blocks a key: its column shows `loading…` or
+- [x] `.` shows and hides the folders whose names start with `.`.
+- [x] A slow or unreadable folder never blocks a key: its column shows `loading…` or
       `cannot read`.
-- [ ] The mouse works as requirement 12 says.
-- [ ] The bordered look draws the same rows with a border and the reversed band.
-- [ ] `docs/features/sidebar.md` (a new space), `docs/features/keys.md`,
+- [x] The mouse works as requirement 12 says.
+- [x] The bordered look draws the same rows with a border and the reversed band.
+- [x] `docs/features/sidebar.md` (a new space), `docs/features/keys.md`,
       `docs/features/config.md` (the icons), `docs/architecture.md` (Client: the picker and its
       reads) and the icons README describe the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -190,3 +190,52 @@ of `reference/compare.html`, beside yazi.
 - Until part 11, a space in `/` itself cannot be picked from the dialog; `deck new-space` still
   takes any directory.
 - The daemon still validates the directory (`check_dir`); the client only lists.
+
+## Decisions taken while building
+
+- **Size.** The spec's `min(100, window width − 4)` wide and top a third of the free height
+  down, as the lead confirmed the user approved; `mock.py`'s `scr_navigator` has
+  `min(width − 16, 100)` and `max(2, …)`, which only differ under 116 columns or in a short
+  window. The list rows are `clamp(rows − 13, 3, 14)`; the picker is not drawn under 24 columns
+  or 12 rows (its nine rows around three list rows), where its keys still work.
+- **The name's room.** A name is cut at the column's width less seven, with or without a git
+  mark, as `mock.py` cuts it (`name[: ew - 7]`), so names line up in a column.
+- **Hidden folders.** A column's marked folder always shows, even when its name starts with `.`
+  and `.` is off: deck started in `~/.config/x` opens with `.config` highlighted, and the parent
+  column still marks the folder you are in. Hiding the `.`-folders while one is highlighted
+  moves the highlight to the next folder that stays (else the one before).
+- **The cap** applies to what shows: with `.` off the first 2,000 folders that do not start
+  with `.`, with it on the first 2,000 of all; the reader keeps both sets and the marked one,
+  and checks `.git` only for those. The `…` line is not a row: the highlight and the mouse skip
+  it.
+- **Movement** stops at the ends (yazi does; the list kit wraps). `g` then anything but `g`
+  does nothing. A held `Enter`'s repeats create nothing, as in the other dialogs.
+- **Reads.** A folder is read in two answers on one thread: first its real folders from the
+  entries alone (no link followed, no git mark; the marked folder in even when it is a link),
+  then the last answer with the links to folders and the git marks, which replaces the first
+  (the highlight and the scroll stay, except that a highlight the picker gave, the first
+  folder after going in, goes to the new first folder). A folder that holds only links has
+  no first answer, so it never says `no folders` meanwhile. A read whose thread ends without
+  its last answer (a panic) sends `cannot read` as its last one. A link or a child folder on a mount that hangs holds
+  back only the second: the column is listed and its keys work. A folder whose `read_dir`
+  hangs, or whose second step does, still keeps one of the four places until it answers, and
+  is not asked again meanwhile, so its column stays on `loading…` (or its first answer). A
+  read that cannot start (no thread) is not asked again until the picker closes, and arms no
+  timer. Answers that came stay for the picker's life (going up shows the folder you left at
+  once); a first answer whose last one came after its folder left the screen is forgotten, so
+  it is read again. The 100 ms rest starts when the event that moved the highlight is over
+  (`App::settle_dirs`, like a confirmation's `Enter` delay), also when the picker opens, and
+  when an answer moves the highlight (deck started in `/`, going into a folder not read yet, a
+  highlighted folder that was removed). While the inside column waits it shows `loading…`. An
+  answer scrolls only the columns that show its folder, so a column scrolled with the wheel
+  stays.
+- **Names.** A folder name of 63 or 64 characters whose space name is taken is cut so ` 2`
+  (or ` 10`) fits in the daemon's 64 characters, with no blank left before the number.
+- **Counter.** `<position>/<count>` shows only while the current column has folders.
+- **Mouse.** Motion redraws (the band's action under the pointer lights up) and selects no row.
+  A click on a row of the inside column whose listing has not come does nothing.
+- **Icons.** The Nerd Font glyphs are U+F07B `nf-fa-folder`, U+F07C `nf-fa-folder_open` and
+  U+E725 `nf-dev-git_branch`, checked against `glyphnames.json` 3.5.1 by the lead. The masks were made with the README's `mask.py` and
+  `rsvg-convert`, which reproduces the committed `git.mask` byte for byte.
+- **End-to-end tests** start deck in a folder of their own temp home (`Builder::start_in`), so
+  the picker lists only the test's tree, never `/tmp` or the user's folders.

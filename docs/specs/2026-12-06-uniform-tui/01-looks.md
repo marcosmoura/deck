@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: draft
+status: done
 ---
 
 # 01 — The looks, the shades and the shared styles
@@ -30,8 +30,11 @@ turns a colour into RGB from the default text colour, the palette, the cube and 
    - `panel`, `element`, `selected`: a colour (a name, an index or `#rrggbb`), unset by default,
      which means mixed. They are not roles: they take no role name, and no role may name them.
 2. `Theme` records whether `muted` was set in the config, so an unset `muted` can differ by look
-   (requirement 6). A role that names `muted` keeps resolving as today, to the configured or
-   default colour.
+   (requirement 6). A `muted` written as its default (`"bright-black"` or `8`) counts as unset:
+   the default config deck printed before this spec has that line, and a config copied from it
+   must still get the computed grey. To force bright black in the filled look, write it as a
+   colour (`"#rrggbb"`). A role that names `muted` keeps resolving as today, to the configured
+   or default colour.
 3. These fields change `Theme`'s wire form, so `PROTOCOL_VERSION` becomes 34. It is the branch's
    one bump: parts 05 and 11 change the protocol under the same number.
 
@@ -52,8 +55,10 @@ turns a colour into RGB from the default text colour, the palette, the cube and 
      (`L ≤ 127.5`), `g = 180` when `L < 10`, else `min(floor(160 + 0.3 L), 200)`; for a light
      one, `g = 75` when `L > 245`, else `max(floor(100 − 0.2 (255 − L)), 60)`. In the bordered
      look, the theme's `muted` (bright black by default).
-   - `on_accent`: the terminal's background or text colour, whichever has the higher WCAG
-     contrast ratio against `accent` (resolved through the palette when `accent` is an index).
+   - `accent_fill` (first named `on_accent`; part 04 made it a pair): the accent as an RGB,
+     resolved through the palette deck knows, and the text for it: the terminal's background or
+     text colour, whichever has the higher WCAG contrast ratio against that RGB. A fill with
+     text on it is always written as this RGB, never as a palette index.
    - `rgb(color)`: any protocol colour as RGB (default colours from the probe, indexes 0 to 15
      from the palette, 16 to 255 by xterm's formula), for the mixing and for part 04's backdrop.
      `graphics::Images::resolve` does this for icon tints today: move it here or call it, so
@@ -72,19 +77,19 @@ turns a colour into RGB from the default text colour, the palette, the cube and 
 
 ## Acceptance criteria
 
-- [ ] The three shades for `#1e1e2e` and `#cdd6f4` are `#252536`, `#2d2e3f` and `#363749`, and
+- [x] The three shades for `#1e1e2e` and `#cdd6f4` are `#252536`, `#2d2e3f` and `#363749`, and
       the muted grey on `#1e1e2e` is `#a9a9a9`.
-- [ ] `filled()` is false without truecolor, without the terminal's colours and with
+- [x] `filled()` is false without truecolor, without the terminal's colours and with
       `look = "bordered"`, and becomes true when the colours arrive late.
-- [ ] `[theme] panel`, `element` and `selected` replace the mixed shades; a bad `look`, and a
+- [x] `[theme] panel`, `element` and `selected` replace the mixed shades; a bad `look`, and a
       role name given to `panel`, are errors of `deck config check` naming the key.
-- [ ] `PROTOCOL_VERSION` is 34, and a client and a daemon of different versions refuse each
+- [x] `PROTOCOL_VERSION` is 34, and a client and a daemon of different versions refuse each
       other as they do today.
-- [ ] Nothing on screen differs from before this part, in either look.
-- [ ] `docs/features/config.md` (the four keys, which roles apply in which look) and
+- [x] Nothing on screen differs from before this part, in either look.
+- [x] `docs/features/config.md` (the four keys, which roles apply in which look) and
       `docs/architecture.md` (Client: `surface.rs` and the looks; Protocol: version 34) describe
       the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -93,7 +98,7 @@ turns a colour into RGB from the default text colour, the palette, the cube and 
   trip of a `Theme` with and without the new values.
 - `deck-tui`, `surface`: `mix` for the dark example, for a black background and for a light
   terminal (`#ffffff` background, `#000000` text); the muted grey at `L` = 0, 5, 32, 200 and
-  250; `on_accent` for a dark and a light theme; `filled()` for each case above; `rgb` of a
+  250; `accent_fill` for a dark and a light theme; `filled()` for each case above; `rgb` of a
   default, an indexed and a 256-colour value; the cells of `selected_row`, `hover_row`, `hint`
   and `action` in both looks.
 

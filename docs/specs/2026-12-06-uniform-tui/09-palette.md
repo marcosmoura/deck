@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 09 — The command palette in place of help
@@ -37,7 +37,8 @@ help }`), `deck-tui/src/input.rs` (`Action`, `Bindings`, `help_rows`), `App::run
 5. **Fixed keys.** After the action groups, a group `Scroll mode` lists scroll mode's fixed keys
    as today's help does, as rows in `muted` that the selection skips and Enter does not run.
 6. **Filter.** Typing filters: every word of the query must be in the row's text or its key
-   text, ignoring case. While a filter is set, `Suggested` is hidden and groups with no row are
+   without the prefix (`tab`, `$`, `1-9`; never `⌥Space`, which every bound row has), ignoring
+   case. While a filter is set, `Suggested` is hidden and groups with no row are
    left out; with no row at all the list shows `No commands`.
 7. **Running.** `Enter` or a click on a row closes the palette, then runs the action through
    `App::run_action`, exactly as its key after the prefix would. `Focus panel N` is not
@@ -94,15 +95,15 @@ The exact cells: `scr_palette` in [reference/mock.py](reference/mock.py); the pa
 
 ## Acceptance criteria
 
-- [ ] `prefix ?` opens the palette: a search field, `Suggested` first, then every action in its
+- [x] `prefix ?` opens the palette: a search field, `Suggested` first, then every action in its
       group with its key right-aligned in `muted`, then scroll mode's keys in `muted`.
-- [ ] `[keys]` overrides show; an unbound action is listed with no key and still runs.
-- [ ] Typing filters by words over the text and the key; `Suggested` hides while filtering.
-- [ ] `Enter` and a click run the selected action as its key would (`prefix ?`, `ren`, `Enter`
+- [x] `[keys]` overrides show; an unbound action is listed with no key and still runs.
+- [x] Typing filters by words over the text and the key; `Suggested` hides while filtering.
+- [x] `Enter` and a click run the selected action as its key would (`prefix ?`, `ren`, `Enter`
       opens the rename dialog of the first match); the selection skips the fixed-key rows.
-- [ ] No help overlay remains; the prefix hint reads `? commands`.
-- [ ] `docs/features/sidebar.md` (Help) and `docs/features/keys.md` describe the palette.
-- [ ] `just check` passes.
+- [x] No help overlay remains; the prefix hint reads `? commands`.
+- [x] `docs/features/sidebar.md` (Help) and `docs/features/keys.md` describe the palette.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -120,4 +121,29 @@ The exact cells: `scr_palette` in [reference/mock.py](reference/mock.py); the pa
 - Part 12 changes several default keys and help texts; the palette shows whatever the table
   holds.
 - `App::run_action` is private today; the palette calls it from inside `deck-tui`, so it only
-  needs to be reachable from the palette's module.
+  needs to be reachable from the palette's module. It calls `App::run_bound`, what a key after
+  the prefix calls (`run_action`, `ensure_visible`, no drag under a dialog it opened).
+
+## Decisions taken while building
+
+- **Width and top: the kit's `medium`, a quarter down.** `scr_palette` draws 64 columns, but
+  OpenCode's command list (`reference/opencode-03-commands-moved.ansi`, 176×40) is 60 columns
+  (columns 58 to 117) with its top on row 10, a quarter down: the kit's `medium` and top.
+  OpenCode caps its list at 14 lines (half the window less 6); the palette follows the kit
+  instead, as the session picker and the restore dialog do: the list shows its lines until the
+  dialog ends two rows above the window's last one, then scrolls (`list::Layout::scrolling`).
+- **Fixed rows** are `list::Items::fixed` lines: drawn like a row, label and key in `muted`,
+  not rows, so the selection, `Enter`, the hover and a click all skip them.
+- **Scroll mode's keys** show without the `scroll` binding's keys before them (`h j k l`, not
+  `⌥Space [ h j k l`), under the `Scroll mode` heading, and their texts lose the `Scroll mode:`
+  prefix; `H M L g G` reads `Screen top, middle, bottom; history ends` so it fits a 60-column
+  dialog. They are left out while `scroll` is unbound, as in the help.
+- **Help texts reworded**: only `This help` (now `Show the commands`) and `new_menu`'s (now
+  `New panel: terminal or agent`); every other one already reads as a command.
+- **Keys**: `Up`/`Down`, `Ctrl+p`/`Ctrl+n`, `PageUp`/`PageDown`, `Home`/`End` move; every other
+  key (`j`, `k`, `q`, `?`, the prefix key) edits the filter; a paste goes into the filter.
+- **The trailing fixed group** (`Scroll mode`) comes after the last row that runs an action, so
+  the selection never reaches it: when a key lands the selection on that last row (`End`,
+  `PageDown`, `Down`, or `Up` around the top), the list scrolls to its end, which shows those
+  keys; `Cursor::fit` keeps a list at its end (or its top) while the selection is in view.
+  `Home` scrolls back to the top, `Suggested` included, in every list dialog.

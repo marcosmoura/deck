@@ -190,6 +190,26 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_look_and_a_bad_shade_are_errors_at_their_values() {
+        let r = validate("[theme]\naccent = \"red\"\nlook = \"filled\"\n");
+        let e = at(&r, Severity::Error, 3, 8);
+        assert!(e.message.contains("`theme.look`"), "{}", e.message);
+        assert!(e.message.contains("\"auto\" or \"bordered\""));
+        assert_eq!(r.findings.len(), 1, "{r:#?}");
+        // A role name given to a shade, and a value that is no colour.
+        for value in ["\"accent\"", "\"purple\"", "256"] {
+            let r = validate(&format!("[theme]\nlook = \"bordered\"\npanel = {value}\n"));
+            let e = at(&r, Severity::Error, 3, 9);
+            assert!(e.message.contains("`theme.panel`"), "{}", e.message);
+            assert_eq!(r.findings.len(), 1, "{r:#?}");
+        }
+        // The good forms have no finding.
+        let good = "[theme]\nlook = \"bordered\"\npanel = \"#252536\"\nelement = 236\n\
+                    selected = \"bright-black\"\nmuted = \"bright-black\"\n";
+        assert!(validate(good).findings.is_empty());
+    }
+
+    #[test]
     fn two_actions_on_one_key_is_an_error_at_the_second_action() {
         let r = validate("[keys]\ndetach = \"n\"\nnext_panel = \"n\"\n");
         let e = at(&r, Severity::Error, 3, 14);

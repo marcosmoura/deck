@@ -44,7 +44,8 @@ async fn scrolling_is_clamped_and_every_answer_carries_the_offset_and_history() 
     assert_eq!(f.history, live.history);
 
     scroll(&mut c, ScrollTo::Pages(1)).await;
-    c.wait(|c| last_frame(c).display_offset == 5 + 24).await;
+    // A page is the screen's 22 rows (the 24 of the window less the padding rows).
+    c.wait(|c| last_frame(c).display_offset == 5 + 22).await;
 
     scroll(&mut c, ScrollTo::Lines(i32::MAX)).await;
     c.wait(|c| last_frame(c).display_offset == live.history)

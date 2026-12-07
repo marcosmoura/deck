@@ -107,7 +107,9 @@ to 33 are the lead's, made while writing the spec, and stay open to change.
 3. **A terminal that cannot show shades gets lines.** Asked as "16-colour fallback". The layout
    is the same in both looks, cell for cell; only what fills it differs (the table below).
 4. **Muted text is OpenCode's computed grey**, not the terminal's bright black, which is too dark
-   on the shades.
+   on the shades. Changed on 7 Dec 2026: the user found that neutral grey "brownish" on the
+   tinted shades and picked `#9399b2` from their terminal; muted text is now the text colour
+   two thirds of the way from the background, which keeps the terminal's hue.
 5. **Dialogs are exactly OpenCode's**: a filled block with no border, the title (or the search
    field) top left, a muted `esc` top right, one blank row above and below, four columns of side
    padding, and the screen behind darkened (black at alpha 150 of 255, OpenCode's value).
@@ -205,6 +207,17 @@ to 33 are the lead's, made while writing the spec, and stay open to change.
     menu and the session picker still do them); `B` collapses the sidebar. Old keys are replaced,
     not kept as second keys.
 35. **The sidebar's own keys use the same letters** (`s`, `o`, `u`).
+36. **Terminals are shaded blocks with padding around them.** Asked while part 09 was built:
+    "Between each panel, even when only one, we should have a 1 char padding", terminals on
+    the `panel` shade and the padding on the terminal's background. One cell of padding on
+    every side of a grid's terminals; a single terminal has it only on its left and right.
+    Title rows stay as each block's top row; programs asking for the background get the shade;
+    the bordered look takes the same geometry with no fills. On 7 Dec 2026 the user changed
+    the spacing (part 13 requirements 16 to 20): gaps only between terminals (two columns, one
+    row) and two columns beside the sidebar, behind `gaps = true`; padding inside each block
+    (two columns, one row), behind `padding = true`; the sidebar chips one column from either
+    edge. (lead) A title row no longer
+    resizes; the gap row does. Built as part 13, after part 09.
 
 ### The two looks
 
@@ -231,18 +244,19 @@ those lines. A hit test of one look holds for the other.
 
 | Sub-spec                     | Type       | Crate                                  | Summary                                                              | Depends    | Status |
 | ---------------------------- | ---------- | -------------------------------------- | -------------------------------------------------------------------- | ---------- | ------ |
-| [01](01-looks.md)            | foundation | deck-core, deck-tui                    | The looks, the shades and the shared styles; protocol version 34     | —          | draft  |
-| [02](02-sidebar-padding.md)  | shippable  | deck-core, deck-tui, deck              | The sidebar's padding rows and the gap between spaces                | —          | draft  |
-| [03](03-sidebar-look.md)     | shippable  | deck-tui, deck                         | The sidebar in the new look                                          | 01, 02     | draft  |
-| [04](04-dialogs.md)          | shippable  | deck-tui, deck                         | The dialog kit and the backdrop; confirmations and one-line inputs   | 01         | draft  |
-| [05](05-grid.md)             | shippable  | deck-core, deck-daemon, deck-tui, deck | Title rows and gaps in place of boxes                                | 01         | draft  |
-| [06](06-bar-toasts.md)       | shippable  | deck-tui, deck                         | The floating bar's look; messages as toasts                          | 01, 04     | draft  |
-| [07](07-lists.md)            | shippable  | deck-tui, deck                         | The list kit; the session picker and the restore dialog              | 04         | draft  |
-| [08](08-menus.md)            | shippable  | deck-tui, deck                         | The new-panel dialog in place of the New menu; the right-click menus | 04, 06, 07 | draft  |
-| [09](09-palette.md)          | shippable  | deck-core, deck-tui, deck              | The command palette in place of help                                 | 06, 07     | draft  |
-| [10](10-directory-picker.md) | shippable  | deck-core, deck-tui, deck              | The directory picker: browsing and creating a space                  | 06, 07     | draft  |
-| [11](11-picker-paths.md)     | shippable  | deck-core, deck-daemon, deck-tui, deck | The picker's filter, typed paths and recent directories              | 10         | draft  |
-| [12](12-keys.md)             | shippable  | deck-core, deck-tui, deck              | Default keys that say what they do                                   | 08, 09, 11 | draft  |
+| [01](01-looks.md)            | foundation | deck-core, deck-tui                    | The looks, the shades and the shared styles; protocol version 34     | —          | done   |
+| [02](02-sidebar-padding.md)  | shippable  | deck-core, deck-tui, deck              | The sidebar's padding rows and the gap between spaces                | —          | done   |
+| [03](03-sidebar-look.md)     | shippable  | deck-tui, deck                         | The sidebar in the new look                                          | 01, 02     | done   |
+| [04](04-dialogs.md)          | shippable  | deck-tui, deck                         | The dialog kit and the backdrop; confirmations and one-line inputs   | 01         | done   |
+| [05](05-grid.md)             | shippable  | deck-core, deck-daemon, deck-tui, deck | Title rows and gaps in place of boxes                                | 01         | done   |
+| [06](06-bar-toasts.md)       | shippable  | deck-tui, deck                         | The floating bar's look; messages as toasts                          | 01, 04     | done   |
+| [07](07-lists.md)            | shippable  | deck-tui, deck                         | The list kit; the session picker and the restore dialog              | 04         | done   |
+| [08](08-menus.md)            | shippable  | deck-tui, deck                         | The new-panel dialog in place of the New menu; the right-click menus | 04, 06, 07 | done   |
+| [09](09-palette.md)          | shippable  | deck-core, deck-tui, deck              | The command palette in place of help                                 | 06, 07     | done   |
+| [10](10-directory-picker.md) | shippable  | deck-core, deck-tui, deck              | The directory picker: browsing and creating a space                  | 06, 07     | done   |
+| [11](11-picker-paths.md)     | shippable  | deck-core, deck-daemon, deck-tui, deck | The picker's filter, typed paths and recent directories              | 10         | done   |
+| [12](12-keys.md)             | shippable  | deck-core, deck-tui, deck              | Default keys that say what they do                                   | 08, 09, 11 | done   |
+| [13](13-grid-blocks.md)      | shippable  | deck-core, deck-daemon, deck-tui, deck | Terminals as shaded blocks with padding around them                  | 05         | done   |
 
 Parts 01 to 03 were one part, and parts 10 and 11 another, until the spec review found each too
 large for one session.
@@ -266,7 +280,8 @@ looks at the real thing early, in their own terminal (`cd .worktrees/uniform-tui
 - `docs/features/keys.md`: the floating bar (06), the restore dialog's keys (07), `new_menu` (08), the palette
   (09), the directory picker's keys (10, 11), the new default keys (12). The README and the
   `skills/` texts where they name a key (12).
-- `docs/features/layout.md`: title rows, gaps, resizing by the gap column and the title row (05).
+- `docs/features/layout.md`: title rows, gaps, resizing by the gap column and the title row (05);
+  blocks, padding and resizing by the gap row (13).
 - `docs/features/sessions.md`: kill, rename and new session (04), the session picker (07).
   `docs/features/agents.md`: grid titles (05), the restore dialog (07).
 - `docs/features/persistence.md`: the recent directories (11).
@@ -280,6 +295,8 @@ looks at the real thing early, in their own terminal (`cd .worktrees/uniform-tui
   names for this spec's look are checked against it and updated on `main`
   (`docs(spec): update agent-sidebar`): `layout::inner` takes the panel area and returns a rect
   (decision 26), the protocol version is this spec's 34 plus its own bump, and the bordered
-  look draws the title row and gap described here.
+  look draws the title row and gap described here. Part 13 adds padding around the blocks: the agent
+  column is carved from part 13's inner rect and, in the filled look, sits on the block's shade;
+  DECK-59's spec is updated on `main` for it when part 13 is committed.
 
-Reviewed by spec-reviewer on 6 Dec 2026.
+Reviewed by spec-reviewer on 6 Dec 2026; part 13 reviewed by spec-reviewer on 6 Dec 2026.

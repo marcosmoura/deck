@@ -24,13 +24,18 @@ use crate::sidebar::{Hover, Row, Sel, collapsed_rows, rows};
 
 const LEFT: ct::MouseButton = ct::MouseButton::Left;
 
-// The collapsed rows of `view()`, from line 2: 31 (1), 41 (2), 51 (3), a rule, 61 (4), a rule,
+/// The row of the header's chip: under the padding row.
+const HEAD: u16 = 1;
+/// The row of the `+` chip in a window 24 rows tall: the one before the padding row.
+const BAR: u16 = 22;
+// The collapsed rows of `view()`, from line 3: 31 (1), 41 (2), 51 (3), a rule, 61 (4), a rule,
 // 91 (5), 101 (6). Project 7 has no terminals; project 8 is folded.
-const T31: u16 = 2;
-const T41: u16 = 3;
-const T51: u16 = 4;
-const T61: u16 = 6;
-const T91: u16 = 8;
+const T31: u16 = 3;
+const T41: u16 = 4;
+const T51: u16 = 5;
+const RULE: u16 = 6;
+const T61: u16 = 7;
+const T91: u16 = 9;
 
 /// `mockup()` with an agent working in 41, an exited terminal 51 and an unseen panel 6.
 fn view() -> SessionView {
@@ -203,7 +208,7 @@ fn view_without_terminals() -> SessionView {
 }
 
 #[test]
-fn the_expanded_header_has_the_chip_and_the_name_from_column_four() {
+fn the_expanded_header_has_the_chip_and_the_name_from_column_five() {
     let long = "terminal-multiplexer-long-name-that-keeps-going-past-the-widest-sidebar-here";
     let header = |width: u16| {
         let config = Config {
@@ -212,45 +217,51 @@ fn the_expanded_header_has_the_chip_and_the_name_from_column_four() {
         };
         let mut v = mockup();
         v.name = long.into();
-        line(&buffer(&app_at(&config, (100, 24), v)), 0, width)
+        line(&buffer(&app_at(&config, (100, 24), v)), HEAD, width)
     };
-    // The name gets columns 4 to 13 of a 20-column sidebar, which shows only the chip's icon.
-    assert_eq!(header(20), " «  terminal-…  +   ");
-    assert_eq!(header(28), " «  termina…  +  New space  ");
+    // The name gets columns 5 to 14 of a 20-column sidebar, which shows only the chip's icon.
+    assert_eq!(header(20), "  «  terminal-…  +  ");
+    assert_eq!(header(28), "  «  termina…  +  New space ");
     // At every width the name is cut before the chip, with a column between.
     for width in 20..=60 {
         let text = header(width);
-        assert!(text.starts_with(" «  ter"), "{width}: {text}");
+        assert!(text.starts_with("  «  ter"), "{width}: {text}");
         let end = text.chars().position(|c| c == '…').unwrap();
         let plus = text.chars().position(|c| c == '+').unwrap();
         assert!(end + 2 < plus, "{width}: {text}");
     }
-    // A name that fits is whole, from column 4.
+    // A name that fits is whole, from column 5.
     let a = app_at(&Config::default(), (100, 24), mockup());
-    assert!(line(&buffer(&a), 0, 28).starts_with(" «  main "));
+    assert!(line(&buffer(&a), HEAD, 28).starts_with("  «  main "));
 }
 
 #[test]
 fn the_collapsed_sidebar_draws_the_header_chip_entries_and_the_bottom_bar() {
     let a = app();
-    assert_eq!(a.viewport(), (91, 24));
+    assert_eq!(a.viewport(), (90, 24));
     let buf = buffer(&a);
-    let rows: Vec<String> = (0..24).map(|y| line(&buf, y, 9)).collect();
-    assert_eq!(rows[0], "   »    │");
-    assert_eq!(rows[1], "        │");
-    assert!(rows[T31 as usize].starts_with(" ❯  1   │"), "{}", rows[2]);
-    assert!(rows[T41 as usize].starts_with(" !  2   │"), "{}", rows[3]);
+    let rows: Vec<String> = (0..24).map(|y| line(&buf, y, 10)).collect();
+    // The padding row, the chip on row 1, a blank row, the entries from row 3.
+    assert_eq!(rows[0], "         │");
+    assert_eq!(rows[1], "    »    │");
+    assert_eq!(rows[2], "         │");
+    assert!(rows[T31 as usize].starts_with("   ❯  1  │"), "{}", rows[3]);
+    assert!(rows[T41 as usize].starts_with("   !  2  │"), "{}", rows[4]);
     // 51 exited: the program icon, muted.
-    assert!(rows[T51 as usize].starts_with(" ❯  3   │"));
-    assert_eq!(rows[5], " ────── │");
-    assert!(rows[T61 as usize].starts_with(" ❯  4   │"));
-    assert_eq!(rows[7], " ────── │");
-    assert!(rows[T91 as usize].starts_with(" ❯  5   │"));
-    assert!(rows[9].starts_with(" ❯  6   │"));
-    assert_eq!(rows[23], "   +    │");
-    assert_eq!(rows[22], "        │");
+    assert!(rows[T51 as usize].starts_with("   ❯  3  │"));
+    assert_eq!(rows[RULE as usize], " ────────│");
+    assert!(rows[T61 as usize].starts_with("   ❯  4  │"));
+    assert_eq!(rows[8], " ────────│");
+    assert!(rows[T91 as usize].starts_with("   ❯  5  │"));
+    assert!(rows[10].starts_with("   ❯  6  │"));
+    for row in &rows[11..22] {
+        assert_eq!(row, "         │");
+    }
+    // The `+` chip on the row before last, the padding row under it.
+    assert_eq!(rows[22], "    +    │");
+    assert_eq!(rows[23], "         │");
     // The panel area took the columns.
-    assert_eq!(buf[(8, 5)].symbol(), "│");
+    assert_eq!(buf[(9, 5)].symbol(), "│");
 }
 
 #[test]
@@ -259,16 +270,16 @@ fn an_entry_has_the_band_when_focused_and_marks_follow_state() {
     let buf = buffer(&a);
     // The focused terminal of the active panel has the band, across the sidebar.
     let reversed = |x, y| buf[(x, y)].modifier.contains(Modifier::REVERSED);
-    assert!((0..8).all(|x| reversed(x, T31)));
+    assert!((0..9).all(|x| reversed(x, T31)));
     assert!(!reversed(0, T41));
     // The waiting agent's mark is in the warning colour; the exited terminal is muted.
     let theme = &a.theme;
-    assert_eq!(buf[(1, T41)].fg, crate::draw::color(theme.warning));
-    assert_eq!(buf[(1, T51)].fg, crate::draw::color(theme.muted));
-    assert_eq!(buf[(4, T51)].fg, crate::draw::color(theme.muted));
+    assert_eq!(buf[(3, T41)].fg, crate::draw::color(theme.warning));
+    assert_eq!(buf[(3, T51)].fg, crate::draw::color(theme.muted));
+    assert_eq!(buf[(6, T51)].fg, crate::draw::color(theme.muted));
     // The unseen panel's entry is bold.
-    assert!(buf[(4, T61)].modifier.contains(Modifier::BOLD));
-    assert!(!buf[(4, T41)].modifier.contains(Modifier::BOLD));
+    assert!(buf[(6, T61)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(6, T41)].modifier.contains(Modifier::BOLD));
 }
 
 #[test]
@@ -287,7 +298,7 @@ fn three_digit_numbers_fit_before_the_margin() {
     v.active_panel = Some(PanelId(1));
     let a = app_at(&collapsed_config(), (100, 130), v);
     let buf = buffer(&a);
-    assert_eq!(line(&buf, 2 + 122, 9), " ❯  123 │");
+    assert_eq!(line(&buf, T31 + 122, 10), "  ❯  123 │");
 }
 
 #[test]
@@ -295,12 +306,20 @@ fn the_number_follows_the_scroll() {
     let mut v = view();
     v.projects[0].panels = (3..=40).map(|id| panel(id, "p", 1)).collect();
     let mut a = app_at(&collapsed_config(), (100, 14), v);
-    // 14 rows: 12 under the header, 10 with the bar; the focused terminal is the first.
+    // 14 rows: 8 between the header and the bar, rows 3 to 10; the focused terminal is the
+    // first.
     assert_eq!(a.sidebar_offset, 0);
     mouse(&mut a, ct::MouseEventKind::ScrollDown, 3, 5);
     assert_eq!(a.sidebar_offset, 3);
     let buf = buffer(&a);
-    assert_eq!(line(&buf, 2, 9), " ❯  4   │");
+    assert_eq!(line(&buf, 0, 10), "         │");
+    assert_eq!(line(&buf, 1, 10), "    »    │");
+    assert_eq!(line(&buf, 2, 10), "         │");
+    assert_eq!(line(&buf, 3, 10), "  ❯  4   │");
+    assert_eq!(line(&buf, 10, 10), "  ❯  11  │");
+    assert_eq!(line(&buf, 11, 10), "         │");
+    assert_eq!(line(&buf, 12, 10), "    +    │");
+    assert_eq!(line(&buf, 13, 10), "         │");
     mouse(&mut a, ct::MouseEventKind::ScrollUp, 3, 5);
     assert_eq!(a.sidebar_offset, 0);
 }
@@ -315,35 +334,97 @@ fn the_list_scrolls_to_keep_the_focused_terminal_in_view() {
     a.on_server(ServerMsg::SessionView(v));
     assert!(a.sidebar_offset > 0);
     let buf = buffer(&a);
-    assert!(
-        (2..12).any(|y| line(&buf, y, 9).contains(" 38 ")),
-        "{}",
-        a.sidebar_offset
-    );
+    // The list is rows 3 to 10, and the entry is on its last row.
+    assert!(line(&buf, 10, 10).contains(" 38 "), "{}", a.sidebar_offset);
+    assert!(!(11..14).any(|y| line(&buf, y, 10).contains('❯')));
+}
+
+#[test]
+fn a_strip_under_ten_rows_has_no_bar_and_no_padding() {
+    let blank = "         │";
+    // 9 rows: the chip on row 0, a blank row, the entries from row 2 to the last row.
+    let mut a = app_at(&collapsed_config(), (100, 9), view());
+    let buf = buffer(&a);
+    let rows: Vec<String> = (0..9).map(|y| line(&buf, y, 10)).collect();
+    assert_eq!(rows[0], "    »    │");
+    assert_eq!(rows[1], blank);
+    assert!(rows[2].starts_with("   ❯  1  │"), "{rows:#?}");
+    assert!(rows[3].starts_with("   !  2  │"), "{rows:#?}");
+    assert!(rows[4].starts_with("   ❯  3  │"), "{rows:#?}");
+    assert_eq!(rows[5], " ────────│");
+    assert!(rows[6].starts_with("   ❯  4  │"), "{rows:#?}");
+    assert_eq!(rows[7], " ────────│");
+    assert!(rows[8].starts_with("   ❯  5  │"), "{rows:#?}");
+    assert!(!rows.iter().any(|r| r.contains('+')), "{rows:#?}");
+    assert_eq!(a.hover_at(3, 0), Some(Hover::ExpandSidebar));
+    assert_eq!(a.hover_at(3, 1), None);
+    assert_eq!(a.hover_at(2, 2), Some(Hover::Row(term(1, 3, 31))));
+    assert_eq!(a.hover_at(2, 8), Some(Hover::Row(term(8, 9, 91))));
+    // The last row is an entry, not a chip.
+    assert_eq!(click_at(&mut a, 2, 8), focus_pair(9, 91));
+    assert!(a.menu.is_none());
+
+    // 10 rows: the padding rows, the chip on row 1, the entries on rows 3 to 6 and the `+`
+    // chip on row 8.
+    let mut a = app_at(&collapsed_config(), (100, 10), view());
+    let buf = buffer(&a);
+    let rows: Vec<String> = (0..10).map(|y| line(&buf, y, 10)).collect();
+    assert_eq!(rows[0], blank);
+    assert_eq!(rows[1], "    »    │");
+    assert_eq!(rows[2], blank);
+    assert!(rows[3].starts_with("   ❯  1  │"), "{rows:#?}");
+    assert!(rows[4].starts_with("   !  2  │"), "{rows:#?}");
+    assert!(rows[5].starts_with("   ❯  3  │"), "{rows:#?}");
+    assert_eq!(rows[6], " ────────│");
+    assert_eq!(rows[7], blank);
+    assert_eq!(rows[8], "    +    │");
+    assert_eq!(rows[9], blank);
+    assert_eq!(a.hover_at(3, 0), None);
+    assert_eq!(a.hover_at(3, 1), Some(Hover::ExpandSidebar));
+    assert_eq!(a.hover_at(3, 2), None);
+    assert_eq!(a.hover_at(2, 3), Some(Hover::Row(term(1, 3, 31))));
+    assert_eq!(a.hover_at(2, 7), None);
+    assert_eq!(a.hover_at(3, 8), Some(Hover::New));
+    assert_eq!(a.hover_at(3, 9), None);
+    // A click on the bottom padding row opens nothing; one on the chip opens the menu.
+    assert!(click_at(&mut a, 3, 9).is_empty());
+    assert!(a.menu.is_none());
+    click_at(&mut a, 3, 8);
+    assert!(a.menu.is_some());
 }
 
 #[test]
 fn the_collapse_chip_collapses_and_the_expand_chip_expands() {
     let mut a = expanded();
     assert_eq!(a.viewport(), (71, 24));
-    assert_eq!(a.hover_at(1, 0), Some(Hover::CollapseSidebar));
-    assert_eq!(a.hover_at(3, 0), Some(Hover::CollapseSidebar));
-    assert_eq!(a.hover_at(4, 0), None);
+    // Columns 1 to 4, a column from the sidebar's left edge.
+    assert_eq!(a.hover_at(0, HEAD), None);
+    assert_eq!(a.hover_at(1, HEAD), Some(Hover::CollapseSidebar));
+    assert_eq!(a.hover_at(4, HEAD), Some(Hover::CollapseSidebar));
+    assert_eq!(a.hover_at(5, HEAD), None);
+    assert_eq!(a.hover_at(1, HEAD - 1), None, "the padding row");
+    assert!(click_at(&mut a, 1, HEAD - 1).is_empty());
+    assert!(!a.sidebar_collapsed);
     // Press and release on the chip; neither opens the New space prompt.
-    assert_eq!(click_at(&mut a, 1, 0), [viewport(91, 24)]);
+    assert_eq!(click_at(&mut a, 1, HEAD), [viewport(90, 24)]);
     assert!(a.sidebar_collapsed);
     assert!(a.modal.is_none());
     assert_eq!(a.sidebar_width, 28, "the full width is kept");
-    // Centred in the 8-column strip: columns 2 to 5.
-    assert_eq!(a.hover_at(1, 0), None);
-    assert_eq!(a.hover_at(2, 0), Some(Hover::ExpandSidebar));
-    assert_eq!(a.hover_at(5, 0), Some(Hover::ExpandSidebar));
-    assert_eq!(a.hover_at(6, 0), None);
-    assert_eq!(click_at(&mut a, 3, 0), [viewport(71, 24)]);
+    // Columns 3 to 6 of the strip, its icon in the middle of its ten columns.
+    assert_eq!(a.hover_at(2, HEAD), None);
+    assert_eq!(a.hover_at(3, HEAD), Some(Hover::ExpandSidebar));
+    assert_eq!(a.hover_at(6, HEAD), Some(Hover::ExpandSidebar));
+    assert_eq!(a.hover_at(7, HEAD), None);
+    for y in [HEAD - 1, HEAD + 1] {
+        assert_eq!(a.hover_at(3, y), None, "row {y}");
+        assert!(click_at(&mut a, 3, y).is_empty(), "row {y}");
+    }
+    assert!(a.sidebar_collapsed);
+    assert_eq!(click_at(&mut a, 3, HEAD), [viewport(71, 24)]);
     assert!(!a.sidebar_collapsed);
     assert!(a.modal.is_none());
     // A press on one chip released on another does nothing.
-    mouse(&mut a, ct::MouseEventKind::Down(LEFT), 1, 0);
+    mouse(&mut a, ct::MouseEventKind::Down(LEFT), 1, HEAD);
     assert!(mouse(&mut a, ct::MouseEventKind::Up(LEFT), 10, 5).is_empty());
     assert!(!a.sidebar_collapsed);
 }
@@ -351,12 +432,12 @@ fn the_collapse_chip_collapses_and_the_expand_chip_expands() {
 #[test]
 fn the_chips_are_ignored_under_an_overlay() {
     let mut a = expanded();
-    a.modal = Some(Modal::Help);
-    assert!(click_at(&mut a, 1, 0).is_empty());
+    a.open_palette();
+    assert!(click_at(&mut a, 1, HEAD).is_empty());
     assert!(!a.sidebar_collapsed);
     let mut a = app();
-    a.modal = Some(Modal::Help);
-    assert!(click_at(&mut a, 1, 0).is_empty());
+    a.open_palette();
+    assert!(click_at(&mut a, 1, HEAD).is_empty());
     assert!(a.sidebar_collapsed);
 }
 
@@ -364,7 +445,7 @@ fn the_chips_are_ignored_under_an_overlay() {
 fn the_action_flips_the_state_and_shows_a_hidden_sidebar() {
     let mut a = app_at(&bound("collapse_sidebar", "B"), (100, 24), view());
     assert!(!a.sidebar_collapsed);
-    assert_eq!(prefix(&mut a, 'B'), [viewport(91, 24)]);
+    assert_eq!(prefix(&mut a, 'B'), [viewport(90, 24)]);
     assert!(a.sidebar_collapsed);
     // Hide it, then the action shows it (still collapsed would be flipped: it expands).
     prefix(&mut a, 'b');
@@ -375,12 +456,12 @@ fn the_action_flips_the_state_and_shows_a_hidden_sidebar() {
 }
 
 #[test]
-fn a_window_under_29_columns_hides_the_collapsed_sidebar_and_it_returns() {
+fn a_window_under_30_columns_hides_the_collapsed_sidebar_and_it_returns() {
     let mut a = app();
-    let outs = a.on_event(ct::Event::Resize(28, 24), Instant::now());
-    assert_eq!(outs, [viewport(28, 24)]);
-    assert!(!a.sidebar_visible());
     let outs = a.on_event(ct::Event::Resize(29, 24), Instant::now());
+    assert_eq!(outs, [viewport(29, 24)]);
+    assert!(!a.sidebar_visible());
+    let outs = a.on_event(ct::Event::Resize(30, 24), Instant::now());
     assert_eq!(outs, [viewport(20, 24)]);
     assert!(a.sidebar_visible());
 }
@@ -392,18 +473,18 @@ fn expanding_in_a_narrow_window_is_refused() {
         ..bound("collapse_sidebar", "B")
     };
     let mut a = app_at(&config, (35, 24), view());
-    assert_eq!(a.sidebar_cols(), 9);
-    assert_eq!(click_at(&mut a, 3, 0), Vec::<Out>::new());
+    assert_eq!(a.sidebar_cols(), 10);
+    assert_eq!(click_at(&mut a, 3, HEAD), Vec::<Out>::new());
     assert!(a.sidebar_collapsed);
-    assert_eq!(a.flash.as_ref().unwrap().0, "window too narrow to expand");
+    assert_eq!(a.flash().unwrap().text, "window too narrow to expand");
     // The key is refused the same way.
-    a.flash = None;
+    a.toasts.clear();
     assert!(prefix(&mut a, 'B').is_empty());
     assert!(a.sidebar_collapsed);
-    assert_eq!(a.flash.as_ref().unwrap().0, "window too narrow to expand");
+    assert_eq!(a.flash().unwrap().text, "window too narrow to expand");
     // Collapsing the full sidebar in a window that fits it works.
     let mut a = app_at(&bound("collapse_sidebar", "B"), (45, 24), view());
-    assert_eq!(prefix(&mut a, 'B'), [viewport(36, 24)]);
+    assert_eq!(prefix(&mut a, 'B'), [viewport(35, 24)]);
 }
 
 #[test]
@@ -411,7 +492,7 @@ fn the_action_in_a_tiny_window_flashes_that_the_sidebar_stays_hidden() {
     let mut a = app_at(&bound("collapse_sidebar", "B"), (28, 24), view());
     prefix(&mut a, 'B');
     assert_eq!(
-        a.flash.as_ref().unwrap().0,
+        a.flash().unwrap().text,
         "sidebar hidden (window too narrow)"
     );
 }
@@ -420,16 +501,25 @@ fn the_action_in_a_tiny_window_flashes_that_the_sidebar_stays_hidden() {
 fn a_click_on_an_entry_focuses_that_terminal() {
     let mut a = app();
     assert_eq!(a.hover_at(2, T41), Some(Hover::Row(term(1, 4, 41))));
-    assert_eq!(a.hover_at(2, 5), None, "a rule");
-    assert_eq!(a.hover_at(2, 22), None);
-    assert_eq!(a.hover_at(2, 23), Some(Hover::New));
-    assert_eq!(a.hover_at(5, 23), Some(Hover::New));
-    assert_eq!(a.hover_at(1, 23), None);
-    assert_eq!(a.hover_at(6, 23), None);
-    assert_eq!(a.hover_at(8, T41), None, "the separator");
+    assert_eq!(a.hover_at(2, RULE), None, "a rule");
+    assert_eq!(a.hover_at(2, BAR - 1), None);
+    assert_eq!(a.hover_at(2, BAR + 1), None, "the padding row");
+    assert_eq!(a.hover_at(2, 0), None, "the padding row");
+    assert_eq!(a.hover_at(2, 2), None, "the blank row under the chip");
+    assert_eq!(a.hover_at(2, T31), Some(Hover::Row(term(1, 3, 31))));
+    assert_eq!(a.hover_at(3, BAR), Some(Hover::New));
+    assert_eq!(a.hover_at(6, BAR), Some(Hover::New));
+    assert_eq!(a.hover_at(2, BAR), None);
+    assert_eq!(a.hover_at(7, BAR), None);
+    assert_eq!(a.hover_at(9, T41), None, "the separator");
     assert_eq!(click_at(&mut a, 2, T41), focus_pair(4, 41));
-    // A click on a rule does nothing.
-    assert!(click_at(&mut a, 2, 5).is_empty());
+    // A click on a rule or on a padding row does nothing, and neither does a right click.
+    for y in [RULE, 0, 2, BAR - 1, BAR + 1] {
+        assert!(click_at(&mut a, 2, y).is_empty(), "row {y}");
+        let right = ct::MouseEventKind::Down(ct::MouseButton::Right);
+        assert!(mouse(&mut a, right, 2, y).is_empty(), "row {y}");
+        assert!(a.context.is_none() && a.menu.is_none(), "row {y}");
+    }
 }
 
 #[test]
@@ -469,14 +559,22 @@ fn a_press_on_the_separator_does_nothing_while_collapsed() {
 }
 
 #[test]
-fn the_plus_chip_opens_the_new_menu_and_there_is_no_resume_chip() {
+fn the_plus_chip_opens_the_new_panel_dialog_and_there_is_no_resume_chip() {
     let mut a = app();
-    click_at(&mut a, 3, 23);
-    assert!(a.menu.is_some());
+    click_at(&mut a, 3, BAR);
+    // The centred dialog, for the active space as the `New` chip does.
+    let active = a.mirror.active_project().map(|p| p.id);
+    assert_eq!(a.menu.as_ref().map(|m| m.project), active);
+    let rect = a.menu_layout().unwrap().frame.rect;
+    assert_eq!(rect.x, (a.size.0 - rect.width) / 2, "{rect:?}");
     let mut a = app();
-    assert_eq!(a.hover_at(20, 23), None);
-    assert!(click_at(&mut a, 7, 23).is_empty());
+    assert_eq!(a.hover_at(20, BAR), None);
+    assert!(click_at(&mut a, 7, BAR).is_empty());
     assert!(a.restore.is_none());
+    // The padding row under the chip is not the chip.
+    assert_eq!(a.hover_at(3, BAR + 1), None);
+    click_at(&mut a, 3, BAR + 1);
+    assert!(a.menu.is_none());
 }
 
 #[test]
@@ -498,10 +596,10 @@ fn sidebar_focus_moves_over_entries_and_keys_act_on_them() {
     // The band is on the selection, the focused terminal is accent and bold.
     let buf = buffer(&a);
     let reversed = |x, y| buf[(x, y)].modifier.contains(Modifier::REVERSED);
-    assert!((0..8).all(|x| reversed(x, T51)));
+    assert!((0..9).all(|x| reversed(x, T51)));
     assert!(!reversed(0, T41) && !reversed(0, T31));
-    assert_eq!(buf[(4, T31)].fg, crate::draw::color(a.theme.accent));
-    assert!(buf[(4, T31)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(6, T31)].fg, crate::draw::color(a.theme.accent));
+    assert!(buf[(6, T31)].modifier.contains(Modifier::BOLD));
     // Enter focuses; x asks to close.
     // The exited terminal closes at once.
     assert_eq!(
@@ -568,7 +666,7 @@ fn a_toggle_in_sidebar_focus_keeps_the_focus() {
     focus_sidebar(&mut a);
     ch(&mut a, 'j');
     // A sidebar focus swallows keys, so use the chip.
-    click_at(&mut a, 1, 0);
+    click_at(&mut a, 1, HEAD);
     assert!(a.sidebar_collapsed);
     assert!(a.sidebar_focus);
     assert_eq!(a.selection, Some(term(1, 4, 41)));
@@ -608,7 +706,7 @@ fn the_config_starts_collapsed_and_a_reload_applies_only_a_change() {
     let mut a = app_at(&Config::default(), (100, 24), view());
     assert!(!a.sidebar_collapsed);
     // The user collapses; a reload that does not change the key keeps the state.
-    click_at(&mut a, 1, 0);
+    click_at(&mut a, 1, HEAD);
     assert!(a.sidebar_collapsed);
     let outs = a.on_server(ServerMsg::Config(Box::new(
         Config::parse("sidebar_width = 30").unwrap().config,
@@ -649,7 +747,7 @@ fn the_config_starts_collapsed_and_a_reload_applies_only_a_change() {
     assert_eq!(
         outs,
         [Out::Send(ClientMsg::ReloadViewport {
-            cols: 91,
+            cols: 90,
             rows: 24,
             cell: None
         })]
@@ -668,7 +766,7 @@ fn a_client_attached_collapsed_sends_no_corrective_viewport() {
         "{outs:?}"
     );
     // A client with the sidebar expanded in a config that says collapsed would differ.
-    assert_eq!(a.viewport(), (91, 24));
+    assert_eq!(a.viewport(), (90, 24));
 }
 
 #[test]
@@ -686,6 +784,36 @@ fn the_sidebar_hints_leave_out_fold_while_collapsed() {
     focus_sidebar(&mut a);
     assert!(bar(&a).contains("move"), "{}", bar(&a));
     assert!(!bar(&a).contains("fold"), "{}", bar(&a));
+    // The sidebar's own keys, with the letters of the bindings.
+    assert!(
+        bar(&a).contains(
+            "  SIDEBAR  ↑↓ move  ⏎ open  s session  c panel  o space  r rename  x close  esc back  "
+        ),
+        "{}",
+        bar(&a)
+    );
+}
+
+#[test]
+fn s_o_and_u_open_the_dialogs_from_the_collapsed_sidebar_and_n_p_r_do_nothing() {
+    let mut a = app();
+    focus_sidebar(&mut a);
+    for old in ['n', 'P', 'R'] {
+        assert!(ch(&mut a, old).is_empty(), "{old}");
+        assert!(
+            a.menu.is_none() && a.dirs.is_none() && a.restore.is_none() && a.modal.is_none(),
+            "{old}"
+        );
+    }
+    ch(&mut a, 's');
+    assert_eq!(a.menu.as_ref().map(|m| m.project), Some(ProjectId(1)));
+    key(&mut a, ct::KeyCode::Esc);
+    ch(&mut a, 'o');
+    assert!(a.dirs.is_some());
+    key(&mut a, ct::KeyCode::Esc);
+    assert!(a.dirs.is_none());
+    assert_eq!(ch(&mut a, 'u').len(), 3, "one listing per agent");
+    assert!(a.restore.is_some());
 }
 
 #[test]
@@ -696,8 +824,8 @@ fn a_reload_cannot_expand_where_only_the_strip_fits() {
     let outs = a.on_server(ServerMsg::Config(Box::new(off.clone())));
     assert!(a.sidebar_collapsed);
     assert!(outs.is_empty(), "{outs:?}");
-    assert_eq!(a.flash.as_ref().unwrap().0, "window too narrow to expand");
-    assert_eq!(a.sidebar_cols(), 9);
+    assert_eq!(a.flash().unwrap().text, "window too narrow to expand");
+    assert_eq!(a.sidebar_cols(), 10);
     // In a window that fits the full sidebar the reload expands it.
     let mut a = app_at(&on, (100, 24), view());
     a.on_server(ServerMsg::Config(Box::new(off)));

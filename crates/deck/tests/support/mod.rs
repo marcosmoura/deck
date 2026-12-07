@@ -30,14 +30,25 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 pub use alacritty_terminal::vte::ansi::Color;
-use alacritty_terminal::vte::ansi::{Processor, Rgb};
+use alacritty_terminal::vte::ansi::{NamedColor, Processor, Rgb};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 
-/// The default theme's `accent`: the focused border.
+/// The default theme's `accent`: the bar of the focused title row and of a selected row.
 pub const ACCENT: Color = Color::Indexed(4);
 
 /// Marks a config key to be left out.
 const UNSET: &str = "\0unset";
+
+/// The two gap columns between the sidebar and a panel's terminals (`layout::inset`): a
+/// panel's only terminal starts in the panel area's third column, reaches its right edge,
+/// and is two columns narrower than the panel area.
+pub const PAD: &str = "  ";
+
+/// A row of the panel area of a single terminal, from the gap beside the sidebar: the row of
+/// the terminal's screen, without the gap. `None` when the gap is not blank.
+pub fn screen_row(row: &str) -> Option<&str> {
+    row.strip_prefix(PAD)
+}
 
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(10);
@@ -64,6 +75,8 @@ pub struct Home {
     env: Vec<(OsString, OsString)>,
     /// False for an [`Home::alias`], which leaves the daemon running when it is dropped.
     owner: bool,
+    /// The directory programs start in, when not the home itself ([`Builder::start_in`]).
+    start: Option<PathBuf>,
 }
 
 impl Home {
@@ -84,6 +97,11 @@ impl Home {
             // The sidebar is off unless a test turns it on (`config_unset("sidebar")` brings
             // back the product default), so the panel area keeps the whole window.
             ("sidebar".into(), "false".into()),
+            // No padding inside a terminal's block unless a test turns it on
+            // (`config_unset("padding")` brings back the product default): a terminal's screen
+            // starts right after the gap beside the sidebar ([`PAD`]) and under its title row.
+            // The tests of the grid's look and sizes run on the default.
+            ("padding".into(), "false".into()),
             // Tests never show a real desktop notification: the terminal's OSC 9 unless a test
             // asks for deck's own, with a fake notifier on its `PATH`.
             ("notify".into(), "\"terminal\"".into()),
@@ -145,7 +163,15 @@ impl Home {
             dir: Arc::new(dir),
             env: vars,
             owner: true,
+            start: None,
         }
+    }
+
+    /// The directory programs start in: the home, or the one [`Builder::start_in`] made.
+    pub fn start_dir(&self) -> PathBuf {
+        self.start
+            .clone()
+            .unwrap_or_else(|| self.dir.path().to_path_buf())
     }
 
     /// The same directory and environment, as a second handle: dropping it stops nothing
@@ -155,6 +181,7 @@ impl Home {
             dir: Arc::clone(&self.dir),
             env: self.env.clone(),
             owner: false,
+            start: self.start.clone(),
         }
     }
 
@@ -250,6 +277,165 @@ pub fn wait_until(what: &str, limit: Duration, mut done: impl FnMut() -> bool) {
 pub enum TtyMode {
     Cooked,
     Raw,
+}
+
+/// One terminal of a grid of several, as the screen shows it: its title row and the cells of
+/// its screen under it (its inner rect). See [`Harness::tiles`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tile {
+    /// The terminal's place in its panel, from 1: the number in its title row.
+    pub number: usize,
+    /// The title row: its row, its first column and its width, which is the width of the
+    /// terminal's block (the gap columns after it are not part of it).
+    pub row: usize,
+    pub col: usize,
+    pub width: usize,
+    /// The rows of the block under the title row.
+    pub height: usize,
+    /// The padding inside the block, `(columns on either side, rows above and below)`:
+    /// `(2, 1)` on the default `padding = true`, `(0, 0)` with `padding = false` (the
+    /// harness's default, see [`Home::with`]).
+    pub pad: (usize, usize),
+    /// Whether it is the focused terminal: its name is bold.
+    pub focused: bool,
+    /// The title row's text from its number on, without the blanks or the rule at its end.
+    pub title: String,
+}
+
+impl Tile {
+    /// The title row's cells: `(row, first column, width)`.
+    pub fn title_row(&self) -> (usize, usize, usize) {
+        (self.row, self.col, self.width)
+    }
+
+    /// The inner rect, the cells of the terminal's screen: `(first row, first column,
+    /// columns, rows)`, the block under its title row without the padding. The PTY has this
+    /// many columns and rows.
+    pub fn inner(&self) -> (usize, usize, usize, usize) {
+        let (x, y) = self.pad;
+        (
+            self.row + 1 + y,
+            self.col + x,
+            self.width.saturating_sub(2 * x),
+            self.height.saturating_sub(2 * y),
+        )
+    }
+
+    /// The window cell `(row, col)` of the cell at `row`, `col` of the terminal's screen.
+    pub fn at(&self, row: usize, col: usize) -> (usize, usize) {
+        let (top, left, _, _) = self.inner();
+        (top + row, left + col)
+    }
+
+    /// The first of the two gap columns after the terminal, the one the bordered look draws
+    /// its line in, when it has a neighbour on its right in a window `columns` wide (the
+    /// right-most terminal ends at the window's right edge).
+    pub fn gap(&self, columns: usize) -> Option<usize> {
+        (self.col + self.width < columns).then_some(self.col + self.width)
+    }
+}
+
+/// The level of a toast, told by the colour of its bars: `warning` (yellow) and `error`
+/// (red) as the default theme has them, and `info` for any other colour, since its bars are
+/// in `accent`. A test that makes the accent red or yellow reads the bar's cell instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// A toast on the mirrored screen (see [`Harness::toasts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Toast {
+    /// The row of its top and the column of its left bar.
+    pub row: usize,
+    pub col: usize,
+    /// Its columns, the two bars included, and its rows, the two blank ones included.
+    pub width: usize,
+    pub height: usize,
+    pub level: ToastLevel,
+    /// The rows of its text, as they are drawn.
+    pub lines: Vec<String>,
+}
+
+impl Toast {
+    /// Its text: its rows joined with a blank, as it was before it was wrapped.
+    pub fn text(&self) -> String {
+        self.lines.join(" ")
+    }
+}
+
+/// A row of a list dialog on the mirrored screen (see [`Harness::list`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListRow {
+    /// Its row on the screen and the column of its label's first cell.
+    pub row: usize,
+    pub col: usize,
+    pub label: String,
+    /// What is at its right; empty for none.
+    pub detail: String,
+    /// It is the selected row: it has the accent bar in the filled look, and is reversed in
+    /// the bordered one.
+    pub selected: bool,
+    /// It has the mark before its label (the session picker's `●`).
+    pub marked: bool,
+}
+
+/// A list dialog on the mirrored screen (see [`Harness::list`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListView {
+    /// The header's left side: the search field's placeholder or query, or the title.
+    pub header: String,
+    /// The header's row, the list's first row and the row of the band's actions.
+    pub header_row: usize,
+    pub first_row: usize,
+    pub band_row: usize,
+    /// The dialog's first column and the first column of its text.
+    pub col: usize,
+    pub text_col: usize,
+    /// The group headings shown, each as its text (`Claude Code 2`).
+    pub headings: Vec<(usize, String)>,
+    pub rows: Vec<ListRow>,
+    /// The lines that are neither: `loading…`, `no sessions`, an error.
+    pub notes: Vec<String>,
+    /// The band's actions row, as text.
+    pub band: String,
+}
+
+impl ListView {
+    /// The row whose label holds `label`.
+    pub fn row(&self, label: &str) -> Option<&ListRow> {
+        self.rows.iter().find(|r| r.label.contains(label))
+    }
+
+    /// The selected row.
+    pub fn selected(&self) -> Option<&ListRow> {
+        self.rows.iter().find(|r| r.selected)
+    }
+
+    /// The labels of the rows, top to bottom.
+    pub fn labels(&self) -> Vec<&str> {
+        self.rows.iter().map(|r| r.label.as_str()).collect()
+    }
+
+    /// The heading that holds `text`, and its row on the screen.
+    pub fn heading(&self, text: &str) -> Option<(usize, &str)> {
+        self.headings
+            .iter()
+            .find(|(_, h)| h.contains(text))
+            .map(|(row, h)| (*row, h.as_str()))
+    }
+
+    /// The column of the first cell of the band's action `label` (`rename`).
+    pub fn action(&self, label: &str) -> Option<usize> {
+        let cells: Vec<char> = self.band.chars().collect();
+        let wanted: Vec<char> = format!("{label} ").chars().collect();
+        cells
+            .windows(wanted.len())
+            .position(|w| w == wanted)
+            .map(|at| self.text_col + at)
+    }
 }
 
 /// One cell of the mirrored screen.
@@ -432,9 +618,17 @@ pub struct Builder {
     cell_px: (u16, u16),
     xtversion: Option<String>,
     kitty_keyboard: bool,
+    start_in: Option<String>,
 }
 
 impl Builder {
+    /// Starts the program in `rel`, a directory made under the temp home, instead of the
+    /// home itself: the directory picker of a new space then lists the test's own tree.
+    pub fn start_in(mut self, rel: &str) -> Self {
+        self.start_in = Some(rel.into());
+        self
+    }
+
     /// Sets a top-level config key; the value is a TOML literal, e.g. `"\"zsh\""`.
     pub fn config(mut self, key: &str, value: &str) -> Self {
         self.config.push((key.into(), value.into()));
@@ -537,10 +731,16 @@ impl Builder {
             .iter()
             .map(|(k, v)| (k.as_str(), v.as_deref()))
             .collect();
+        let mut home = Home::with(&config, &env);
+        if let Some(rel) = &self.start_in {
+            let dir = home.path().join(rel);
+            fs::create_dir_all(&dir).expect("the start directory");
+            home.start = Some(dir);
+        }
         Harness::start(
             self.size,
             argv,
-            Home::with(&config, &env),
+            home,
             self.colors,
             self.cell_px,
             self.xtversion,
@@ -569,6 +769,9 @@ pub struct Harness {
     written: Arc<AtomicUsize>,
     size: (u16, u16),
     cell_px: (u16, u16),
+    /// The background the harness tells deck, when it tells one: deck paints the gaps of
+    /// the filled look in it, written as a colour.
+    outer_bg: Option<(u8, u8, u8)>,
     // Last: the home stops the daemon after the child is gone.
     home: Home,
 }
@@ -592,6 +795,7 @@ impl Harness {
             cell_px: (0, 0),
             xtversion: None,
             kitty_keyboard: false,
+            start_in: None,
         }
     }
 
@@ -614,6 +818,11 @@ impl Harness {
         xtversion: Option<String>,
         kitty_keyboard: bool,
     ) -> Self {
+        let outer_bg = match &answers {
+            ColorAnswers::Default => Some((0, 0, 0)),
+            ColorAnswers::Fixed(_, bg) => Some(*bg),
+            ColorAnswers::Silent | ColorAnswers::Mute => None,
+        };
         // The system has a limited number of PTYs; a heavily parallel run can find them all
         // taken for a moment.
         let mut attempts = 0;
@@ -633,7 +842,7 @@ impl Harness {
         for (k, v) in home.env() {
             cmd.env(k, v);
         }
-        cmd.cwd(home.path());
+        cmd.cwd(home.start_dir());
         let spawned = Instant::now();
         let child = pty.slave.spawn_command(cmd).expect("spawn the program");
         drop(pty.slave);
@@ -735,7 +944,14 @@ impl Harness {
                                     ColorAnswers::Default => ((0xcc, 0xcc, 0xcc), (0, 0, 0)),
                                     ColorAnswers::Fixed(fg, bg) => (fg, bg),
                                 };
-                                let (r, g, b) = if index == 256 { fg } else { bg };
+                                // The text colour (OSC 10) and the background (OSC 11). The
+                                // 16 base colours (OSC 4) get no answer, like a terminal that
+                                // does not tell them: the client falls back to xterm's.
+                                let (r, g, b) = match index {
+                                    256 => fg,
+                                    257 => bg,
+                                    _ => return None,
+                                };
                                 Some(format(Rgb { r, g, b }))
                             }
                             _ => None,
@@ -781,6 +997,7 @@ impl Harness {
             marks,
             written,
             size,
+            outer_bg,
             cell_px,
             home,
         }
@@ -867,10 +1084,12 @@ impl Harness {
     /// Waits until a row of the screen starts with `prefix`; unlike `wait_for_text`, this
     /// skips a command line that echoes the text. A prompt before the text is allowed: a
     /// line typed before the shell printed its prompt has its output on the prompt's row,
-    /// which starts wherever the last command left the cursor.
+    /// which starts wherever the last command left the cursor. In deck, a panel's only
+    /// terminal starts after the gap beside the sidebar ([`PAD`]): the row may start with it.
     pub fn wait_for_row_start(&self, prefix: &str, limit: Duration) {
         let deadline = Instant::now() + limit;
         let starts = |r: &str| {
+            let r = r.strip_prefix(PAD).unwrap_or(r);
             let after_prompt = r.trim_start().strip_prefix("$ ");
             r.starts_with(prefix) || after_prompt.is_some_and(|rest| rest.starts_with(prefix))
         };
@@ -967,22 +1186,148 @@ impl Harness {
         lines.join("\n")
     }
 
-    /// Whether the sidebar row `row` has the selection band (reversed with the default
-    /// colours): the active panel's row outside sidebar focus.
-    pub fn is_active_row(&self, row: usize) -> bool {
-        self.cell(row, 0).inverse()
+    /// Whether `color` is the terminal's background: its default, or (in the filled look,
+    /// which paints the gaps with it) the background the harness told deck, as RGB.
+    pub fn is_background(&self, color: Color) -> bool {
+        color == Color::Named(NamedColor::Background)
+            || self
+                .outer_bg
+                .is_some_and(|(r, g, b)| color == Color::Spec(Rgb { r, g, b }))
     }
 
-    /// Waits for the band on a row that starts with `prefix`.
+    /// Whether a shell's prompt (`$`) is in the first column of the terminal's screen, on any
+    /// row: after the sidebar's separator column and the two gap columns (see
+    /// [`Harness::panel_row_starts`]).
+    pub fn shell_ready(&self) -> bool {
+        self.panel_row_starts("$")
+    }
+
+    /// Whether `text` is at the start of the terminal's screen on some row of the panel
+    /// area: after the sidebar's separator column (`│`, or in the filled look a blank cell
+    /// with the sidebar's shade) and the two gap columns beside the sidebar (blanks on the
+    /// terminal's background, [`Harness::is_background`]). What the bordered look's tests wrote as `│text`
+    /// before the gaps.
+    pub fn panel_row_starts(&self, text: &str) -> bool {
+        let want: Vec<char> = text.chars().collect();
+        let mirror = lock(&self.mirror);
+        let grid = mirror.term.grid();
+        let columns = mirror.term.columns();
+        (0..mirror.term.screen_lines()).any(|row| {
+            let line = &grid[Line(i32::try_from(row).unwrap_or(i32::MAX))];
+            (3..columns.saturating_sub(want.len()) + 1).any(|col| {
+                let edge = &line[Column(col - 3)];
+                let gap = [&line[Column(col - 2)], &line[Column(col - 1)]];
+                let after_edge = (edge.c == '│' || (edge.c == ' ' && !self.is_background(edge.bg)))
+                    && gap.iter().all(|c| c.c == ' ' && self.is_background(c.bg));
+                after_edge
+                    && want
+                        .iter()
+                        .enumerate()
+                        .all(|(i, ch)| line[Column(col + i)].c == *ch)
+            })
+        })
+    }
+
+    /// Waits for [`Harness::panel_row_starts`].
+    pub fn wait_for_panel_row(&self, text: &str, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.panel_row_starts(text) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {text:?} at the start of the panel area; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Waits for [`Harness::shell_ready`].
+    pub fn wait_for_shell(&self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.shell_ready() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a shell prompt after the sidebar; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The column of the sidebar's separator on `row`, read from the row's first cell on the
+    /// terminal's background ([`Harness::is_background`]) (a program that colours the first cell of the panel
+    /// area hides it):
+    ///
+    /// - the filled look: the separator is the last cell of the sidebar's shade, blank or
+    ///   with its line, so it is the column before that cell;
+    /// - the bordered look with a `sidebar_bg`, or on a hovered or coloured-band row: the
+    ///   separator's line (`│`, or `┃` while dragged) is that cell itself. A line there is
+    ///   the separator's only when the top row has one in the same column: the box of a
+    ///   grid's terminal starts with a corner;
+    /// - the bordered look on the default background, where that cell is column 0: the
+    ///   first line of the row.
+    pub fn separator_column(&self, row: usize) -> Option<usize> {
+        let is_line = |ch: char| ch == '│' || ch == '┃';
+        let mirror = lock(&self.mirror);
+        let grid = mirror.term.grid();
+        let line = &grid[Line(i32::try_from(row).unwrap_or(i32::MAX))];
+        let columns = mirror.term.columns();
+        let first = (0..columns).find(|col| self.is_background(line[Column(*col)].bg))?;
+        if first == 0 {
+            return (0..columns).find(|col| is_line(line[Column(*col)].c));
+        }
+        let top = &grid[Line(0)];
+        if is_line(line[Column(first)].c) && is_line(top[Column(first)].c) {
+            Some(first)
+        } else {
+            Some(first - 1)
+        }
+    }
+
+    /// Whether the sidebar row `row` is the selected one: the active panel's row outside
+    /// sidebar focus. In the filled look (the harness's default) it has the accent bar in
+    /// its first cell; in the bordered look ([`Builder::silent_colors`]) it is the band,
+    /// reversed with the default colours.
+    pub fn is_active_row(&self, row: usize) -> bool {
+        let first = self.cell(row, 0);
+        first.ch == '┃' || first.inverse()
+    }
+
+    /// Every row of the screen as text, trailing spaces removed, with the texts the two
+    /// looks share: the filled look's bar in the first cell of a selected sidebar row (a
+    /// `┃` on a shaded background) is given back as the blank it covers, so a prefix such
+    /// as `" ❯  sh"` holds in both looks. The bar itself is asserted through
+    /// [`Harness::is_active_row`] and [`Harness::cell`]. Unlike `screen_text().lines()`, a
+    /// blank last row is not dropped.
+    pub fn rows(&self) -> Vec<String> {
+        let default_bg = Color::Named(NamedColor::Background);
+        self.screen_text()
+            .split('\n')
+            .enumerate()
+            .map(|(y, r)| match r.strip_prefix('┃') {
+                Some(rest) if self.cell(y, 0).bg != default_bg => format!(" {rest}"),
+                _ => r.to_string(),
+            })
+            .collect()
+    }
+
+    /// The sidebar rows that are selected ([`Harness::is_active_row`]), as
+    /// [`Harness::rows`] gives them.
+    pub fn active_rows(&self) -> Vec<String> {
+        self.rows()
+            .into_iter()
+            .enumerate()
+            .filter(|(y, _)| self.is_active_row(*y))
+            .map(|(_, r)| r)
+            .collect()
+    }
+
+    /// Waits for a selected row that starts with `prefix` (see [`Harness::active_rows`]).
     pub fn wait_for_active_row(&self, prefix: &str, limit: Duration) {
         let deadline = Instant::now() + limit;
         loop {
             let screen = self.screen_text();
-            if screen
-                .lines()
-                .enumerate()
-                .any(|(y, r)| r.starts_with(prefix) && self.is_active_row(y))
-            {
+            if self.active_rows().iter().any(|r| r.starts_with(prefix)) {
                 return;
             }
             assert!(
@@ -1004,6 +1349,498 @@ impl Harness {
             flags: cell.flags,
             underline_color: cell.underline_color(),
         }
+    }
+
+    /// Every row of the screen as its cells' characters, so an index is a column (the
+    /// second cell of a wide character is there, as a blank).
+    fn cell_rows(&self) -> Vec<Vec<char>> {
+        let mirror = lock(&self.mirror);
+        let grid = mirror.term.grid();
+        (0..mirror.term.screen_lines())
+            .map(|row| {
+                let line = &grid[Line(i32::try_from(row).unwrap_or(i32::MAX))];
+                (0..mirror.term.columns())
+                    .map(|col| line[Column(col)].c)
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The row and column of the title of a dialog titled `title`, when one is open: the
+    /// header row of a dialog has its title at the left and `esc` at the right, with blanks
+    /// between them, in both looks.
+    pub fn dialog(&self, title: &str) -> Option<(usize, usize)> {
+        let title: Vec<char> = title.chars().collect();
+        self.cell_rows().iter().enumerate().find_map(|(y, row)| {
+            let x = row.windows(title.len()).position(|w| w == title)?;
+            let rest: String = row.get(x + title.len()..)?.iter().collect();
+            let header = rest.starts_with(' ') && rest.trim_start().starts_with("esc");
+            (x > 0 && row.get(x - 1) == Some(&' ') && header).then_some((y, x))
+        })
+    }
+
+    /// Waits for a dialog titled `title` ([`Harness::dialog`]) and gives its title's row and
+    /// column; panics with the screen after `limit`.
+    pub fn wait_for_dialog(&self, title: &str, limit: Duration) -> (usize, usize) {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(at) = self.dialog(title) {
+                return at;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the dialog {title:?}; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Waits until no dialog titled `title` is open.
+    pub fn wait_for_no_dialog(&self, title: &str, limit: Duration) {
+        wait_until(&format!("the dialog {title:?} to close"), limit, || {
+            self.dialog(title).is_none()
+        });
+    }
+
+    /// The row and column of the first letter of a dialog's button `label`: the lowest place
+    /// on the screen where the label has a blank before it and two blanks (its padding and
+    /// what follows a button) after it.
+    pub fn dialog_button(&self, label: &str) -> Option<(usize, usize)> {
+        let wanted: Vec<char> = format!(" {label}  ").chars().collect();
+        let rows = self.cell_rows();
+        rows.iter().enumerate().rev().find_map(|(y, row)| {
+            let x = row.windows(wanted.len()).rposition(|w| w == wanted)?;
+            Some((y, x + 1))
+        })
+    }
+
+    /// Whether a dialog's button `label` is the active one: it is filled in the filled look
+    /// (its background is not the dialog's, which the cell before its padding has) and
+    /// reversed in the bordered look.
+    pub fn button_is_active(&self, label: &str) -> bool {
+        self.dialog_button(label).is_some_and(|(row, col)| {
+            let cell = self.cell(row, col);
+            cell.inverse() || (col >= 2 && cell.bg != self.cell(row, col - 2).bg)
+        })
+    }
+
+    /// Whether a one-line input shows `value` in its field with its cursor right after it:
+    /// the text, not reversed, after a blank, and then the reversed cell of the cursor.
+    pub fn field_shows(&self, value: &str) -> bool {
+        let wanted: Vec<char> = format!(" {value}").chars().collect();
+        assert!(!value.is_empty(), "an empty field has no text to find");
+        self.cell_rows().iter().enumerate().any(|(y, row)| {
+            row.windows(wanted.len())
+                .enumerate()
+                .filter(|(_, w)| *w == wanted)
+                .any(|(x, _)| {
+                    let end = x + wanted.len();
+                    end < row.len()
+                        && self.cell(y, end).inverse()
+                        && (x + 1..end).all(|col| !self.cell(y, col).inverse())
+                })
+        })
+    }
+
+    /// Waits until a one-line input shows `value` ([`Harness::field_shows`]).
+    pub fn wait_for_field(&self, value: &str, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while !self.field_shows(value) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a field with {value:?}; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The terminals of the grid on screen, by number: empty for a panel with one terminal,
+    /// which has no title row. A title row is found by its cells, the same in both looks:
+    /// the bar, a blank or the rule, a blank, the number, a blank, the icon's two cells, a
+    /// blank and the name, on a shaded background (the filled look) or starting with the
+    /// rule (the bordered look).
+    pub fn tiles(&self) -> Vec<Tile> {
+        let pad = self.padding();
+        let mirror = lock(&self.mirror);
+        let grid = mirror.term.grid();
+        let (lines, columns) = (mirror.term.screen_lines(), mirror.term.columns());
+        let cell = |row: usize, col: usize| {
+            &grid[Line(i32::try_from(row).unwrap_or(i32::MAX))][Column(col)]
+        };
+        let mut tiles = Vec::new();
+        for row in 0..lines {
+            for col in 0..columns {
+                let first = cell(row, col);
+                let (shaded, ruled) = (!self.is_background(first.bg), first.c == '─');
+                let starts = matches!(first.c, '┃' | ' ' | '─') && (shaded || ruled);
+                if !starts || col + 2 >= columns || cell(row, col + 1).c != ' ' {
+                    continue;
+                }
+                let digits: String = (col + 2..columns)
+                    .map(|x| cell(row, x).c)
+                    .take_while(char::is_ascii_digit)
+                    .collect();
+                // The blank after the number, the icon's two cells, a blank, the name.
+                let icon = col + 2 + digits.len() + 1;
+                let name = icon + 3;
+                let Ok(number) = digits.parse::<usize>() else {
+                    continue;
+                };
+                if name >= columns
+                    || cell(row, icon - 1).c != ' '
+                    || cell(row, icon).c == ' '
+                    || cell(row, name - 1).c != ' '
+                    || cell(row, name).c == ' '
+                {
+                    continue;
+                }
+                // The row ends at the gap columns or the window's edge: the end of its shade,
+                // or of its rule (a line, or the blank gap after its last `─`).
+                let run = (col..columns)
+                    .take_while(|&x| {
+                        let c = cell(row, x);
+                        if ruled {
+                            !matches!(c.c, '│' | '┃')
+                        } else {
+                            c.bg == first.bg
+                        }
+                    })
+                    .count();
+                let width = if ruled {
+                    (col..col + run)
+                        .rposition(|x| cell(row, x).c == '─')
+                        .map_or(run, |last| last + 1)
+                } else {
+                    run
+                };
+                let title: String = (col + 2..col + width).map(|x| cell(row, x).c).collect();
+                tiles.push(Tile {
+                    number,
+                    row,
+                    col,
+                    width,
+                    height: 0,
+                    focused: cell(row, name).flags.contains(Flags::BOLD),
+                    title: title.trim_end_matches([' ', '─']).to_string(),
+                    pad,
+                });
+            }
+        }
+        // A terminal's screen goes down to the gap row above the next title row in its
+        // column, else to the window's last row.
+        let starts: Vec<(usize, usize)> = tiles.iter().map(|t| (t.row, t.col)).collect();
+        for tile in &mut tiles {
+            let below = starts
+                .iter()
+                .filter(|(row, col)| *col == tile.col && *row > tile.row)
+                .map(|(row, _)| *row)
+                .min()
+                // The next title row less the gap row, or the row past the window's last.
+                .unwrap_or(lines + 1);
+            tile.height = below.saturating_sub(tile.row + 2);
+        }
+        tiles.sort_by_key(|t| t.number);
+        tiles
+    }
+
+    /// The padding inside a terminal's block, `(columns on either side, rows above and
+    /// below)`, from the config file: none with `padding = false`, else the default's.
+    pub fn padding(&self) -> (usize, usize) {
+        let config = fs::read_to_string(self.home().path().join("config.toml")).unwrap_or_default();
+        let off = config
+            .lines()
+            .any(|l| l.split_whitespace().collect::<String>() == "padding=false");
+        if off { (0, 0) } else { (2, 1) }
+    }
+
+    /// The terminal numbered `number` in the grid on screen (see [`Harness::tiles`]).
+    pub fn tile(&self, number: usize) -> Option<Tile> {
+        self.tiles().into_iter().find(|t| t.number == number)
+    }
+
+    /// Waits for the grid to show exactly `count` terminals, numbered 1 to `count`, and
+    /// gives them back in order.
+    pub fn wait_for_tiles(&self, count: usize, limit: Duration) -> Vec<Tile> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let tiles = self.tiles();
+            if tiles.iter().map(|t| t.number).eq(1..=count) {
+                return tiles;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a grid of {count} terminals; found {tiles:?}; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The number of the focused terminal of the grid on screen: the one whose name is
+    /// bold. `None` without a grid.
+    pub fn focused_tile(&self) -> Option<usize> {
+        let tiles = self.tiles();
+        let mut focused = tiles.iter().filter(|t| t.focused);
+        match (focused.next(), focused.next()) {
+            (Some(tile), None) => Some(tile.number),
+            _ => None,
+        }
+    }
+
+    /// Waits until terminal `number` is the focused one of the grid on screen.
+    pub fn wait_for_focused_tile(&self, number: usize, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        while self.focused_tile() != Some(number) {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for terminal {number} to be focused; the grid is {:?}; the screen is:\n{}",
+                self.tiles(),
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The text of `width` cells of `row` from `col`, one character per cell.
+    pub fn text_at(&self, row: usize, col: usize, width: usize) -> String {
+        self.cell_rows()
+            .get(row)
+            .map(|cells| cells.iter().skip(col).take(width).collect())
+            .unwrap_or_default()
+    }
+
+    /// The toasts on screen, top first. A toast is found by its cells, the same in both
+    /// looks: from row 1 down, a `┃` in the third column from the window's right edge and
+    /// one at its left in a level's colour, with a blank row, the rows of its text and a
+    /// blank row between them.
+    pub fn toasts(&self) -> Vec<Toast> {
+        let rows = self.cell_rows();
+        let mut out = Vec::new();
+        let mut y = 1;
+        while let Some(toast) = self.toast_from(&rows, y) {
+            y += toast.height;
+            out.push(toast);
+        }
+        out
+    }
+
+    /// The toast whose top is on row `y`, if one is.
+    fn toast_from(&self, rows: &[Vec<char>], y: usize) -> Option<Toast> {
+        const BAR: char = '┃';
+        let top = rows.get(y)?;
+        let right = top.len().checked_sub(3)?;
+        if top.get(right) != Some(&BAR) {
+            return None;
+        }
+        let left = top.get(..right)?.iter().rposition(|c| *c == BAR)?;
+        // An info toast's bars are in `accent`, which a test may set to any colour.
+        let level = match self.cell(y, right).fg {
+            Color::Indexed(3) | Color::Named(NamedColor::Yellow) => ToastLevel::Warning,
+            Color::Indexed(1) | Color::Named(NamedColor::Red) => ToastLevel::Error,
+            _ => ToastLevel::Info,
+        };
+        // What is between the bars of a row, when the row has both.
+        let inner = |row: usize| -> Option<String> {
+            let cells = rows.get(row)?;
+            let bars = cells.get(left) == Some(&BAR) && cells.get(right) == Some(&BAR);
+            let text: String = cells.get(left + 1..right)?.iter().collect();
+            bars.then(|| text.trim().to_string())
+        };
+        if !inner(y)?.is_empty() {
+            return None;
+        }
+        let mut lines = Vec::new();
+        let mut end = y + 1;
+        loop {
+            let text = inner(end)?;
+            end += 1;
+            if text.is_empty() {
+                break;
+            }
+            lines.push(text);
+        }
+        (!lines.is_empty()).then_some(Toast {
+            row: y,
+            col: left,
+            width: right - left + 1,
+            height: end - y,
+            level,
+            lines,
+        })
+    }
+
+    /// The toast on screen whose text holds `text` (see [`Toast::text`]).
+    pub fn toast(&self, text: &str) -> Option<Toast> {
+        self.toasts().into_iter().find(|t| t.text().contains(text))
+    }
+
+    /// Waits for a toast whose text holds `text` ([`Harness::toast`]) and gives it; panics
+    /// with the screen after `limit`.
+    pub fn wait_for_toast(&self, text: &str, limit: Duration) -> Toast {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(toast) = self.toast(text) {
+                return toast;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a toast with {text:?}; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Waits until no toast holds `text`.
+    pub fn wait_for_no_toast(&self, text: &str, limit: Duration) {
+        wait_until(&format!("the toast {text:?} to go"), limit, || {
+            self.toast(text).is_none()
+        });
+    }
+
+    /// The list dialog on screen (the session picker, the restore dialog, the command
+    /// palette), when one is open. It is found by its cells, the same in both looks: a
+    /// `large` dialog (88 columns, or the window less 2) or a `medium` one (60) is centred,
+    /// so its `esc` is at a known column; under the header and a blank row come the list's
+    /// lines, up to the blank row before the band or the dialog's end (two blank rows in the
+    /// filled look, a blank row and a rule or the bottom line in the bordered one). A heading
+    /// is bold; a row's
+    /// label is in the terminal's text colour; any other line is a note (the palette's fixed
+    /// keys among them). A row's detail is what follows the last two blanks of its text, so
+    /// a label with two blanks in a row is not told from one with a detail.
+    ///
+    /// Do not read it while a confirmation or a one-line input is open over it: that
+    /// dialog covers part of the list.
+    pub fn list(&self) -> Option<ListView> {
+        [88, 60].into_iter().find_map(|width| self.list_of(width))
+    }
+
+    /// [`Harness::list`] for a dialog `width` columns wide before the window narrows it.
+    fn list_of(&self, width: usize) -> Option<ListView> {
+        let rows = self.cell_rows();
+        let cols = rows.first()?.len();
+        let width = cols.checked_sub(2)?.min(width);
+        let col = (cols - width) / 2;
+        let (text_col, right) = (col + 4, col + width - 4);
+        let text = |y: usize, from: usize, to: usize| -> String {
+            rows.get(y)
+                .and_then(|r| r.get(from..to))
+                .map(|cells| cells.iter().collect())
+                .unwrap_or_default()
+        };
+        let header_row = (0..rows.len()).find(|y| {
+            text(*y, right - 4, right) == " esc" && text(*y, right, right + 3).trim().is_empty()
+        })?;
+        let first_row = header_row + 2;
+        let blank = |y: usize| text(y, text_col, right).trim().is_empty();
+        // The rule of the band, in any `border_style`.
+        let rule = |y: usize| ["─", "━", "═"].contains(&text(y, text_col, text_col + 1).as_str());
+        // A dialog without a band ends, in the bordered look, in its bottom line right
+        // under the list.
+        let end = (first_row..rows.len())
+            .find(|y| rule(*y) || (blank(*y) && (blank(y + 1) || rule(y + 1))))?;
+        let default_fg = Color::Named(NamedColor::Foreground);
+        let mut view = ListView {
+            header: text(header_row, text_col, right - 4).trim().to_string(),
+            header_row,
+            first_row,
+            band_row: end + 2,
+            col,
+            text_col,
+            headings: Vec::new(),
+            rows: Vec::new(),
+            notes: Vec::new(),
+            band: text(end + 2, text_col, right),
+        };
+        for y in first_row..end {
+            let line = text(y, text_col, right);
+            let Some(indent) = line.chars().position(|c| c != ' ') else {
+                continue;
+            };
+            // A heading with an icon starts with the icon: its name, three cells on, is bold.
+            let named = line
+                .chars()
+                .skip(indent + 3)
+                .position(|c| c != ' ')
+                .map_or(indent, |at| indent + 3 + at);
+            let first = self.cell(y, text_col + indent);
+            if self.cell(y, text_col + named).bold() || first.bold() {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                view.headings.push((y, words.join(" ")));
+            } else if first.fg == default_fg {
+                let trimmed = line.trim();
+                // The label ends at the first run of blanks; the detail can hold runs of its
+                // own (the restore dialog's directory and age columns).
+                let (label, detail) = trimmed.split_once("  ").unwrap_or((trimmed, ""));
+                view.rows.push(ListRow {
+                    row: y,
+                    col: text_col + indent,
+                    label: label.trim().to_string(),
+                    detail: detail.trim().to_string(),
+                    selected: self.cell(y, col).ch == '┃' || first.inverse(),
+                    marked: self.cell(y, text_col - 2).ch == '●',
+                });
+            } else {
+                view.notes.push(line.trim().to_string());
+            }
+        }
+        Some(view)
+    }
+
+    /// Waits for a list dialog ([`Harness::list`]) for which `done` holds, and gives it;
+    /// panics with the screen after `limit`.
+    pub fn wait_for_list(
+        &self,
+        what: &str,
+        limit: Duration,
+        done: impl Fn(&ListView) -> bool,
+    ) -> ListView {
+        let deadline = Instant::now() + limit;
+        loop {
+            if let Some(view) = self.list().filter(|view| done(view)) {
+                return view;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for a list dialog with {what}; the screen is:\n{}",
+                self.screen_text()
+            );
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// Waits for a row of a list dialog whose label holds `label`, and gives it.
+    pub fn wait_for_list_row(&self, label: &str, limit: Duration) -> ListRow {
+        let view = self.wait_for_list(&format!("the row {label:?}"), limit, |view| {
+            view.row(label).is_some()
+        });
+        view.row(label).cloned().expect("the row was found")
+    }
+
+    /// Waits until the selected row of a list dialog is one whose label holds `label`.
+    pub fn wait_for_selected_row(&self, label: &str, limit: Duration) -> ListRow {
+        let view = self.wait_for_list(&format!("{label:?} selected"), limit, |view| {
+            view.selected().is_some_and(|r| r.label.contains(label))
+        });
+        view.selected().cloned().expect("the row was found")
+    }
+
+    /// Waits until no list dialog is open.
+    pub fn wait_for_no_list(&self, limit: Duration) {
+        wait_until("the list dialog to close", limit, || self.list().is_none());
+    }
+
+    /// Moves the pointer, with no button held, to the cell at `row`, `col`.
+    pub fn hover(&mut self, row: usize, col: usize) {
+        self.send_keys(&format!("\x1b[<35;{};{}M", col + 1, row + 1));
+    }
+
+    /// A left click on the cell at `row`, `col`: the press and its release.
+    pub fn click(&mut self, row: usize, col: usize) {
+        self.send_keys(&format!("\x1b[<0;{};{}M", col + 1, row + 1));
+        self.send_keys(&format!("\x1b[<0;{};{}m", col + 1, row + 1));
     }
 
     /// Arms a watch that fires on the first bytes after which `when` holds for the screen.

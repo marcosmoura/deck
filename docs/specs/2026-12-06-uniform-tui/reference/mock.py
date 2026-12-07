@@ -75,8 +75,8 @@ class Screen:
     def dim(s):
         for row in s.c:
             for cell in row:
-                cell[1] = tuple(int(v * DIM) for v in (cell[1] or TFG))
-                cell[2] = tuple(int(v * DIM) for v in (cell[2] or TBG))
+                cell[1] = tuple(round(v * DIM) for v in (cell[1] or TFG))
+                cell[2] = tuple(round(v * DIM) for v in (cell[2] or TBG))
 
     def ansi(s):
         out = ["\x1b[H"]
@@ -318,7 +318,7 @@ def scr_confirm(s):
     base(s)
     s.dim()
     w = 56
-    x, y = dialog(s, w, 8, s.h // 3)
+    x, y = dialog(s, w, 7)
     s.put(x + 4, y + 1, "Close terminal", None, bold=True)
     s.right(x + w - 4, y + 1, "esc", MUTED)
     s.put(x + 4, y + 3, "Close terminal 1, claude · Redesign the TUI?", MUTED)
@@ -465,7 +465,7 @@ def scr_rename(s):
     base(s)
     s.dim()
     w = 56
-    x, y = dialog(s, w, 8, s.h // 3)
+    x, y = dialog(s, w, 7)
     s.put(x + 4, y + 1, "Rename panel", None, bold=True)
     s.right(x + w - 4, y + 1, "esc", MUTED)
     s.bgrow(x + 4, y + 3, w - 8, ELEMENT)

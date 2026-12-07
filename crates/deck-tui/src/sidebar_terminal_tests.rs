@@ -25,17 +25,18 @@ use crate::sidebar::{Hover, Reorder, Row, Sel, rows, rows_with};
 const LEFT: ct::MouseButton = ct::MouseButton::Left;
 const RIGHT: ct::MouseButton = ct::MouseButton::Right;
 
-// The rows with `grid()` (no gap): 2 terminal-multiplexer, 3 editor (active, terminals 31 to
-// 33), 4 zsh, 5 Write tests, 6 its activity line, 7 main.rs, 8 claude, 9 tests, 10 budget,
-// 11 api.
-const EDITOR: u16 = 3;
-const T31: u16 = 4;
-const T32: u16 = 5;
+// The rows with `grid()` (the default gap of one row between spaces), under the padding row,
+// the header and its blank row: 3 terminal-multiplexer, 4 editor (active, terminals 31 to 33),
+// 5 zsh, 6 Write tests, 7 its activity line, 8 main.rs, 9 claude, 10 tests, 11 a gap,
+// 12 budget, 13 api.
+const EDITOR: u16 = 4;
+const T31: u16 = 5;
+const T32: u16 = 6;
 /// The activity line under the waiting agent's terminal row.
-const A32: u16 = 6;
-const T33: u16 = 7;
-const CLAUDE: u16 = 8;
-const BUDGET: u16 = 10;
+const A32: u16 = 7;
+const T33: u16 = 8;
+const CLAUDE: u16 = 9;
+const BUDGET: u16 = 12;
 
 /// `mockup()` with three terminals in panel 3 (the active one): a shell, an agent waiting
 /// for the user (focused) and an editor.
@@ -206,11 +207,12 @@ fn a_panel_reorder_moves_the_terminal_rows_along() {
 #[test]
 fn adding_and_closing_terminals_changes_the_rows_at_once() {
     let mut a = app();
-    assert_eq!(a.sidebar_rows().len(), 13);
+    // 13 rows of spaces, panels and terminals, and a gap row after each space but the last.
+    assert_eq!(a.sidebar_rows().len(), 13 + 3);
     let mut view = grid();
     view.projects[0].panels[0].terminals.pop();
     a.on_server(ServerMsg::SessionView(view));
-    assert_eq!(a.sidebar_rows().len(), 12);
+    assert_eq!(a.sidebar_rows().len(), 12 + 3);
     let mut view = grid();
     view.projects[0].panels[0].terminals.truncate(1);
     a.on_server(ServerMsg::SessionView(view));
@@ -222,30 +224,30 @@ fn terminal_rows_are_drawn_under_their_panel() {
     let a = app();
     let buf = buffer(&a);
     // The panel row has no count; its status is the most urgent of its terminals.
-    assert_eq!(line(&buf, EDITOR, 29), " ✻  editor               !  │");
-    assert_eq!(line(&buf, T31, 29), "  ├ ❯  zsh                  │");
+    assert_eq!(line(&buf, EDITOR, 29), "  ◰  editor              !  │");
+    assert_eq!(line(&buf, T31, 29), "   ├ ❯  zsh                 │");
     // The title without its status glyph, and the agent's own status.
-    assert_eq!(line(&buf, T32, 29), "  ├ ✻  Write tests       !  │");
+    assert_eq!(line(&buf, T32, 29), "   ├ ✻  Write tests      !  │");
     // The agent's line sits under its terminal's label; the tree continues to the last row.
-    assert_eq!(line(&buf, A32, 29), "  │    needs you            │");
-    assert_eq!(line(&buf, T33, 29), "  └ ✎  main.rs              │");
+    assert_eq!(line(&buf, A32, 29), "   │    needs you           │");
+    assert_eq!(line(&buf, T33, 29), "   └ ✎  main.rs             │");
     // A single-terminal panel is one row, unchanged.
-    assert_eq!(line(&buf, CLAUDE, 29), " ❯  claude                  │");
+    assert_eq!(line(&buf, CLAUDE, 29), "  ❯  claude                 │");
 }
 
 #[test]
 fn the_focused_terminal_is_accent_and_bold_and_the_band_stays_on_the_panel() {
     let a = app();
     let buf = buffer(&a);
-    let focused = &buf[(7, T32)];
+    let focused = &buf[(8, T32)];
     assert_eq!(focused.fg, color(a.theme.accent));
     assert!(focused.modifier.contains(Modifier::BOLD));
     assert!(!focused.modifier.contains(Modifier::REVERSED));
-    let other = &buf[(7, T31)];
+    let other = &buf[(8, T31)];
     assert_ne!(other.fg, color(a.theme.accent));
     assert!(!other.modifier.contains(Modifier::BOLD));
     // The glyph is muted, the band is on the panel's row.
-    assert_eq!(buf[(2, T31)].fg, color(a.theme.muted));
+    assert_eq!(buf[(3, T31)].fg, color(a.theme.muted));
     assert!(buf[(5, EDITOR)].modifier.contains(Modifier::REVERSED));
 }
 
@@ -256,7 +258,7 @@ fn the_band_goes_to_the_selected_terminal_row() {
     key(&mut a, ct::KeyCode::Down);
     assert_eq!(a.selection, Some(sel_terminal(31)));
     let buf = buffer(&a);
-    assert!(buf[(7, T31)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(8, T31)].modifier.contains(Modifier::REVERSED));
     assert!(!buf[(5, EDITOR)].modifier.contains(Modifier::REVERSED));
     // The active panel's row is accent and bold without a band.
     assert_eq!(buf[(5, EDITOR)].fg, color(a.theme.accent));
@@ -270,10 +272,10 @@ fn a_narrow_sidebar_cuts_the_label_first_and_then_the_note() {
     panel.terminals[0].exit_status = Some(1);
     panel.terminals[0].keep = true;
     panel.terminals[1].title = Some("Review the work".into());
-    let a = app_with(view, 20);
+    let a = app_with(view, 21);
     let buf = buffer(&a);
-    assert_eq!(line(&buf, T31, 21), "  ├ ❯  … · exited 1 │");
-    assert_eq!(line(&buf, T32, 21), "  ├ ✻  Review t… !  │");
+    assert_eq!(line(&buf, T31, 22), "   ├ ❯  … · exited 1 │");
+    assert_eq!(line(&buf, T32, 22), "   ├ ✻  Review t… !  │");
 }
 
 #[test]
@@ -283,8 +285,8 @@ fn the_label_falls_back_to_the_program() {
     view.projects[0].panels[0].terminals[2].title = None;
     let a = app_with(view, 28);
     let buf = buffer(&a);
-    assert_eq!(line(&buf, T32, 29), "  ├ ✻  node              !  │");
-    assert_eq!(line(&buf, T33, 29), "  └ ✎  nvim                 │");
+    assert_eq!(line(&buf, T32, 29), "   ├ ✻  node             !  │");
+    assert_eq!(line(&buf, T33, 29), "   └ ✎  nvim                │");
 }
 
 #[test]
@@ -485,8 +487,9 @@ fn a_selection_on_a_terminal_row_below_the_list_scrolls_it_into_view() {
         sidebar_width: 28,
         ..Config::default()
     };
-    // 8 rows: the header, the bar and its spacer leave 4 for the list.
-    let mut a = App::new(&config, (100, 8), &[]);
+    // 10 rows: the padding rows, the header, the bar and their blank rows leave 4 for the
+    // list, rows 3 to 6.
+    let mut a = App::new(&config, (100, 10), &[]);
     a.on_server(ServerMsg::SessionView(grid()));
     a.enter_sidebar();
     for _ in 0..3 {
@@ -494,6 +497,9 @@ fn a_selection_on_a_terminal_row_below_the_list_scrolls_it_into_view() {
     }
     assert_eq!(a.selection, Some(sel_terminal(33)));
     assert_eq!(a.sidebar_offset, 2);
-    // The last terminal row is the list's last line, row 5 of the sidebar.
-    assert_eq!(a.hover_at(8, 5), Some(Hover::Row(sel_terminal(33))));
+    // The last terminal row is the list's last line, row 6 of the sidebar; the blank row
+    // above the bar is under it.
+    assert_eq!(a.hover_at(8, 6), Some(Hover::Row(sel_terminal(33))));
+    assert_eq!(a.hover_at(8, 7), None);
+    assert_eq!(a.hover_at(3, 8), Some(Hover::New));
 }

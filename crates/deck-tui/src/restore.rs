@@ -1,6 +1,8 @@
-//! The Restore dialog: three columns of recent agent sessions (Claude Code, OpenCode,
-//! Antigravity), a filter across all of them, and the resume of the chosen one in a new panel.
-//! It opens from the sidebar's `Resume` chip, `prefix R` and `R` in sidebar focus.
+//! The Restore dialog: the recent sessions of the agents (Claude Code, OpenCode,
+//! Antigravity) in one list grouped by agent, a search field that filters all of them, and the
+//! resume of the chosen one in a new panel. It is a list dialog of the list kit
+//! ([`crate::list`]) and opens from the sidebar's `Resume` chip, `prefix u` and `u` in sidebar
+//! focus.
 
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -9,46 +11,43 @@ use deck_core::action::{Action as Act, PanelLaunch};
 use deck_core::agent_sessions::{AgentSession, age, matches, project_for, short_dir};
 use deck_core::agents::AgentKind;
 use deck_core::icons::{Icon, IconKind};
-use deck_core::keys::{KeyCode, KeyEvent};
+use deck_core::keys::{KeyCode, KeyEvent, Modifiers};
 use deck_core::model::ProjectId;
 use deck_core::protocol::{ClientMsg, Request};
-use deck_core::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event as ct;
-use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Block, Clear, Widget};
 
 use crate::app::{App, Out};
-use crate::draw::{border_type, color, selection, truncate, width};
+use crate::dialog::{Frame, Width, wrap};
+use crate::draw::{truncate, width};
+use crate::list::{self, Cursor, Gesture, Header, Heading, Items, Layout, Lead, Row, Tone, View};
 use crate::modal::Editor;
-use crate::sidebar::{ICON_CELLS, icon_slot};
 
-/// The columns, left to right.
-pub const COLUMNS: [AgentKind; N] = [
+/// The groups, top to bottom.
+pub const AGENTS: [AgentKind; N] = [
     AgentKind::Claude,
     AgentKind::OpenCode,
     AgentKind::Antigravity,
 ];
-/// How many columns there are.
+/// How many groups there are.
 const N: usize = 3;
 /// Sessions asked for per agent.
-const LIMIT: u16 = 50;
-/// Under this many window columns the dialog shows one column at a time: below 77 the
-/// three wide columns are too narrow for an icon, the longest agent name and a two-digit count.
-const NARROW: u16 = 77;
-/// The dialog is at least this wide, window permitting.
-const MIN_WIDTH: u16 = 60;
-/// The dialog is at least this high, window permitting.
-const MIN_HEIGHT: u16 = 10;
-/// Sessions the wheel scrolls per notch.
-const WHEEL_SESSIONS: usize = 2;
-const HINTS: &str = "⏎ resume  ←→ column  ↑↓ row  type to filter  esc close";
-const HINTS_NARROW: &str = "⏎ resume  tab column  esc close";
+const LIMIT: u16 = 500;
+/// The sessions a group shows at most; the filter searches all of them.
+const SHOWN: usize = 10;
+/// What the search field shows while the filter is empty.
+const PLACEHOLDER: &str = "Search agent sessions";
+/// The band's actions and their keys.
+pub(crate) const ACTIONS: [(&str, &str); 2] = [("resume", "enter"), ("next agent", "tab")];
+/// The lines of a group whose answer has not come, and of one with no session to show.
+const LOADING: &str = "loading…";
+const NO_SESSIONS: &str = "no sessions";
+/// The most lines an agent's error takes.
+const ERROR_LINES: usize = 3;
 /// The flash when there is no project to open the session in.
 const NO_PROJECT: &str = "no space to restore into";
 
-/// What a column shows.
+/// What a group shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Load {
     Loading,
@@ -56,36 +55,17 @@ pub enum Load {
     Ready(Vec<AgentSession>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Column {
-    pub load: Load,
-    /// Index into the filtered list.
-    pub selected: usize,
-    /// The first session shown, in the filtered list.
-    pub offset: usize,
-}
-
-impl Column {
-    fn new() -> Self {
-        Self {
-            load: Load::Loading,
-            selected: 0,
-            offset: 0,
-        }
-    }
-}
-
 /// The open dialog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restore {
     pub filter: Editor,
-    pub cols: [Column; N],
-    /// The column that has the selection.
-    pub active: usize,
-    /// The user moved the selection: it no longer follows the first non-empty column.
+    /// What each agent's group shows, in the order of [`AGENTS`].
+    pub loads: [Load; N],
+    /// The selected session, among those of every group the filter lets through, and the
+    /// list's scroll.
+    pub cursor: Cursor,
+    /// The user moved the selection: it no longer follows the first group that has a session.
     moved: bool,
-    /// The hovered row: a column and an index into its filtered list.
-    pub hover: Option<(usize, usize)>,
     /// The time ages are counted from, epoch seconds.
     pub now: u64,
 }
@@ -97,278 +77,184 @@ impl Restore {
             .map_or(0, |d| d.as_secs());
         Self {
             filter: Editor::default(),
-            cols: std::array::from_fn(|_| Column::new()),
-            active: 0,
+            loads: std::array::from_fn(|_| Load::Loading),
+            cursor: Cursor::default(),
             moved: false,
-            hover: None,
             now,
         }
     }
 
-    /// The sessions of a column the filter lets through.
-    pub fn visible(&self, col: usize) -> Vec<&AgentSession> {
-        let query = self.filter.text();
-        match self.cols.get(col).map(|c| &c.load) {
-            Some(Load::Ready(list)) => list.iter().filter(|s| matches(s, &query)).collect(),
+    /// The sessions of a group `query` lets through, all of them.
+    fn matching_for(&self, group: usize, query: &str) -> Vec<&AgentSession> {
+        match self.loads.get(group) {
+            Some(Load::Ready(list)) => list.iter().filter(|s| matches(s, query)).collect(),
             _ => Vec::new(),
         }
     }
 
-    fn len(&self, col: usize) -> usize {
-        self.visible(col).len()
+    /// The sessions of a group the list shows for `query`: the first [`SHOWN`] it lets
+    /// through.
+    fn visible_for(&self, group: usize, query: &str) -> Vec<&AgentSession> {
+        let mut out = self.matching_for(group, query);
+        out.truncate(SHOWN);
+        out
+    }
+
+    /// The sessions of a group the list shows: the first [`SHOWN`] the filter lets through.
+    pub fn visible(&self, group: usize) -> Vec<&AgentSession> {
+        self.visible_for(group, &self.filter.text())
+    }
+
+    fn lens(&self) -> [usize; N] {
+        std::array::from_fn(|i| self.visible(i).len())
+    }
+
+    /// The group of the selected session, and its place among that group's sessions.
+    pub fn place(&self) -> Option<(usize, usize)> {
+        let mut at = self.cursor.selected;
+        for (group, len) in self.lens().into_iter().enumerate() {
+            if at < len {
+                return Some((group, at));
+            }
+            at -= len;
+        }
+        None
     }
 
     pub fn selected_session(&self) -> Option<&AgentSession> {
-        let col = self.cols.get(self.active)?;
-        self.visible(self.active).get(col.selected).copied()
+        let (group, index) = self.place()?;
+        self.visible(group).get(index).copied()
+    }
+
+    /// Puts the selection on a session after the lists changed (an answer came, or the
+    /// filter changed); `place` is where it was before. Until the user moves it, it is the
+    /// first session of the first group that has one. After that it stays in its group, on
+    /// the same place or the group's last session, and when its group has none left it goes
+    /// to the first session of the nearest group that has one.
+    fn reselect(&mut self, place: Option<(usize, usize)>) {
+        let lens = self.lens();
+        let len = |group: usize| lens.get(group).copied().unwrap_or(0);
+        let row = |group: usize, index: usize| lens.iter().take(group).sum::<usize>() + index;
+        self.cursor.selected = match place.filter(|_| self.moved) {
+            None => 0,
+            Some((group, index)) => {
+                let near = (0..N)
+                    .filter(|g| len(*g) > 0)
+                    .min_by_key(|g| (g.abs_diff(group), *g));
+                match near {
+                    Some(g) if g == group => row(g, index.min(len(g) - 1)),
+                    Some(g) => row(g, 0),
+                    None => 0,
+                }
+            }
+        };
+    }
+
+    /// Selects row `row` of the list, as the user's own choice.
+    fn select(&mut self, row: usize) {
+        self.moved = true;
+        self.cursor.selected = row;
+    }
+
+    /// Applies an editing key to the filter.
+    fn edit(&mut self, key: &KeyEvent) {
+        let (before, place) = (self.filter.text(), self.place());
+        self.filter.on_key(key);
+        if self.filter.text() != before {
+            self.reselect(place);
+        }
+    }
+
+    /// Empties the filter.
+    fn clear(&mut self) {
+        let place = self.place();
+        self.filter = Editor::default();
+        self.reselect(place);
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
+        let place = self.place();
         self.filter.insert_str(text);
+        self.reselect(place);
     }
 
-    /// Puts the selection on a row that exists: the first non-empty column's first row until
-    /// the user moves it, the nearest column with rows after that.
-    fn lens(&self) -> [usize; N] {
-        std::array::from_fn(|i| self.len(i))
+    /// The list, for a dialog whose text is `cols` columns wide. Each agent is a group: a
+    /// heading with its icon, its name and, once its answer came, the number of its sessions
+    /// the filter lets through; under it the first [`SHOWN`] of those sessions and a muted
+    /// `<n> more` line for the rest, or `loading…`, its error or `no sessions`. A session is
+    /// its title under the heading's name and, at the right, its directory in a column as
+    /// wide as the longest shown (left-aligned) and its age (right-aligned).
+    fn items(&self, home: Option<&Path>, cols: u16) -> Items {
+        self.items_for(&self.filter.text(), home, cols)
     }
 
-    fn settle(&mut self) {
-        let lens = self.lens();
-        if !self.moved {
-            if let Some(i) = lens.iter().position(|&l| l > 0) {
-                self.active = i;
-            }
-            if let Some(col) = self.cols.get_mut(self.active) {
-                col.selected = 0;
-            }
-        }
-        for (col, len) in self.cols.iter_mut().zip(lens) {
-            col.selected = col.selected.min(len.saturating_sub(1));
-            col.offset = col.offset.min(len.saturating_sub(1));
-        }
-    }
-
-    /// After the filter changed: leaves an active column that lost its rows for the nearest
-    /// one that has some. Moving to an empty column on purpose (`Tab`) is not undone.
-    fn relocate(&mut self) {
-        let lens = self.lens();
-        if self.moved && lens.get(self.active).copied().unwrap_or(0) == 0 {
-            let near = (0..N)
-                .filter(|&i| lens.get(i).copied().unwrap_or(0) > 0)
-                .min_by_key(|&i| (i.abs_diff(self.active), i));
-            if let Some(i) = near {
-                self.active = i;
-            }
-        }
-        self.settle();
-    }
-
-    /// Moves to the next column in `delta`'s direction; with `skip_empty`, columns without
-    /// rows are skipped while any column has rows. `wrap` goes around the ends.
-    fn step(&mut self, delta: isize, wrap: bool, skip_empty: bool) {
-        self.moved = true;
-        let lens = self.lens();
-        let any = lens.iter().any(|&l| l > 0);
-        let mut at = self.active;
-        for _ in 0..N {
-            let next = at.checked_add_signed(delta).filter(|&n| n < N);
-            at = match (next, wrap) {
-                (Some(n), _) => n,
-                (None, true) if delta < 0 => N - 1,
-                (None, true) => 0,
-                (None, false) => return,
-            };
-            if !any || !skip_empty || lens.get(at).copied().unwrap_or(0) > 0 {
-                self.active = at;
-                self.settle();
-                return;
+    /// [`Self::items`] for the filter `query`; with `""` the list the dialog is placed for.
+    fn items_for(&self, query: &str, home: Option<&Path>, cols: u16) -> Items {
+        let home = home.unwrap_or(Path::new(""));
+        let dirs = Dirs::of(self, query, home, cols);
+        let mut items = Items::default();
+        for (group, kind) in AGENTS.into_iter().enumerate() {
+            let load = self.loads.get(group);
+            let visible = self.visible_for(group, query);
+            let all = self.matching_for(group, query).len();
+            items.heading(Heading {
+                icon: Some(Icon::Kind(agent_icon_kind(kind))),
+                name: label(kind).to_string(),
+                count: matches!(load, Some(Load::Ready(_))).then_some(all),
+            });
+            match load {
+                None | Some(Load::Loading) => items.note(LOADING, Tone::Muted, true),
+                Some(Load::Error(text)) => {
+                    for line in error_lines(text, cols.saturating_sub(Lead::Indent.cols())) {
+                        items.note(&line, Tone::Warning, true);
+                    }
+                }
+                Some(Load::Ready(_)) if visible.is_empty() => {
+                    items.note(NO_SESSIONS, Tone::Muted, true);
+                }
+                Some(Load::Ready(_)) => {
+                    for session in &visible {
+                        items.row(Row {
+                            lead: Lead::Indent,
+                            mark: None,
+                            label: session.title.clone(),
+                            detail: dirs.detail(session, home, self.now),
+                        });
+                    }
+                    if all > visible.len() {
+                        let more = format!("{} more, type to search", all - visible.len());
+                        items.note(&more, Tone::Muted, true);
+                    }
+                }
             }
         }
+        items
     }
-
-    fn select(&mut self, col: usize, index: usize) {
-        self.moved = true;
-        self.active = col;
-        let len = self.len(col);
-        if let Some(c) = self.cols.get_mut(col) {
-            c.selected = index.min(len.saturating_sub(1));
-        }
-    }
-
-    /// Moves the selection in the active column by `delta` rows.
-    fn move_row(&mut self, delta: isize) {
-        self.moved = true;
-        let len = self.len(self.active);
-        if let Some(c) = self.cols.get_mut(self.active) {
-            c.selected = c
-                .selected
-                .saturating_add_signed(delta)
-                .min(len.saturating_sub(1));
-        }
-    }
-
-    fn row_to(&mut self, last: bool) {
-        self.moved = true;
-        let len = self.len(self.active);
-        if let Some(c) = self.cols.get_mut(self.active) {
-            c.selected = if last { len.saturating_sub(1) } else { 0 };
-        }
-    }
-
-    /// Scrolls the active column the least that shows its selection, `per_page` sessions high.
-    fn fit(&mut self, col: usize, per_page: usize) {
-        let len = self.len(col);
-        let per_page = per_page.max(1);
-        if let Some(c) = self.cols.get_mut(col) {
-            if c.selected < c.offset {
-                c.offset = c.selected;
-            } else if c.selected >= c.offset + per_page {
-                c.offset = c.selected + 1 - per_page;
-            }
-            c.offset = c.offset.min(len.saturating_sub(per_page));
-        }
-    }
-}
-
-/// Where the dialog's parts are, in window cells.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Geometry {
-    pub(crate) rect: Rect,
-    pub(crate) narrow: bool,
-    /// The filter row, the header row and the first list row.
-    pub(crate) filter_y: u16,
-    pub(crate) header_y: u16,
-    pub(crate) list_y: u16,
-    pub(crate) list_rows: u16,
-    pub(crate) hint_y: u16,
-    /// Left edge and width of what the columns share.
-    pub(crate) x: u16,
-    pub(crate) w: u16,
-}
-
-impl Geometry {
-    /// Sessions the list shows at once.
-    fn per_page(&self) -> usize {
-        usize::from(self.list_rows / 2).max(1)
-    }
-
-    /// The cells of column `i`, with its separator before it: `(x, width)`.
-    pub(crate) fn column(&self, i: usize) -> (u16, u16) {
-        if self.narrow {
-            return (self.x, self.w);
-        }
-        // `N` is a small constant: these conversions cannot fail.
-        let n = u16::try_from(N).unwrap_or(1);
-        let last = n - 1;
-        let each = self.w.saturating_sub(last) / n;
-        let i16 = u16::try_from(i).unwrap_or(last).min(last);
-        let x = self.x + i16 * (each + 1);
-        let w = if i16 == last {
-            self.w.saturating_sub(last * (each + 1))
-        } else {
-            each
-        };
-        (x, w)
-    }
-
-    /// Where the text of column `i` goes: inside its padding.
-    fn content(&self, i: usize) -> (u16, u16) {
-        let (x, w) = self.column(i);
-        if self.narrow {
-            return (x, w);
-        }
-        let lead = u16::from(i > 0);
-        let trail = u16::from(i + 1 < N);
-        (x + lead, w.saturating_sub(lead + trail))
-    }
-
-    /// The columns on screen: all of them, or the active one alone.
-    pub(crate) fn shown(&self, active: usize) -> Vec<usize> {
-        if self.narrow {
-            vec![active]
-        } else {
-            (0..N).collect()
-        }
-    }
-}
-
-/// What a cell of the window is over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Hit {
-    Outside,
-    Inside,
-    Header(usize),
-    Row(usize, usize),
-    /// A column's list area, without a row under the cell.
-    List(usize),
 }
 
 impl App {
-    /// The dialog's geometry for the window, when it is open.
-    pub(crate) fn restore_geometry(&self) -> Option<Geometry> {
-        self.restore.as_ref()?;
-        let (cols, rows) = self.size;
-        let narrow = cols < NARROW;
-        // Below `MIN_WIDTH` the dialog takes 90% of the window; from there it keeps at least
-        // `MIN_WIDTH` until the wide layout adds its columns on top.
-        let w = if cols < MIN_WIDTH {
-            cols * 9 / 10
-        } else {
-            (cols * 9 / 10).max(MIN_WIDTH)
-        }
-        .max(cols.min(6));
-        let h = (rows * 8 / 10).max(MIN_HEIGHT).min(rows);
-        let rect = Rect::new((cols - w) / 2, (rows - h) / 2, w, h);
-        let inner_h = h.saturating_sub(2);
-        let chrome = if narrow { 3 } else { 6 };
-        let filter_y = rect.y + 1;
-        let header_y = filter_y + if narrow { 1 } else { 2 };
-        let list_y = header_y + if narrow { 1 } else { 2 };
-        Some(Geometry {
-            rect,
-            narrow,
-            filter_y,
-            header_y,
-            list_y,
-            list_rows: inner_h.saturating_sub(chrome),
-            hint_y: rect.y + h.saturating_sub(2),
-            x: rect.x + 2,
-            w: w.saturating_sub(4),
-        })
+    /// The dialog's list for the window, when the dialog is open.
+    fn restore_items(&self) -> Option<Items> {
+        let restore = self.restore.as_ref()?;
+        let cols = Frame::text_cols(self.size, Width::Large);
+        Some(restore.items(self.home.as_deref(), cols))
     }
 
-    pub(crate) fn restore_hit(&self, column: u16, row: u16) -> Hit {
-        let (Some(g), Some(restore)) = (self.restore_geometry(), self.restore.as_ref()) else {
-            return Hit::Outside;
-        };
-        let r = g.rect;
-        if !((r.x..r.x + r.width).contains(&column) && (r.y..r.y + r.height).contains(&row)) {
-            return Hit::Outside;
-        }
-        for i in g.shown(restore.active) {
-            let (x, w) = g.column(i);
-            if !(x..x + w).contains(&column) {
-                continue;
-            }
-            if row == g.header_y {
-                return Hit::Header(i);
-            }
-            if row >= g.list_y && row < g.list_y + g.list_rows {
-                let line = usize::from(row - g.list_y) / 2;
-                if line >= g.per_page() {
-                    return Hit::List(i);
-                }
-                let offset = restore.cols.get(i).map_or(0, |c| c.offset);
-                let index = offset + line;
-                return if index < restore.len(i) {
-                    Hit::Row(i, index)
-                } else {
-                    Hit::List(i)
-                };
-            }
-        }
-        Hit::Inside
+    /// The dialog's layout for a list of `lines` lines in `size`, placed for the list
+    /// without its filter.
+    fn restore_layout(&self, size: (u16, u16), lines: usize) -> Option<Layout> {
+        let restore = self.restore.as_ref()?;
+        let cols = Frame::text_cols(size, Width::Large);
+        let natural = restore.items_for("", self.home.as_deref(), cols).len();
+        Layout::new(size, lines, natural)
+    }
+
+    /// The dialog as it is on screen and its list, for the draw and the mouse; `None` when
+    /// it is closed, and in a window too small for its frame, where nothing of it is drawn
+    /// and only its keys work.
+    pub(crate) fn restore_shown(&self) -> Option<(Layout, Items)> {
+        let items = self.restore_items()?;
+        Some((self.restore_layout(self.size, items.len())?, items))
     }
 
     /// Opens the dialog and asks each agent for its sessions; the answers are routed by kind.
@@ -380,7 +266,7 @@ impl App {
         }
         self.restore = Some(Restore::new());
         self.dirty = true;
-        COLUMNS
+        AGENTS
             .into_iter()
             .map(|kind| {
                 Out::Send(ClientMsg::Request(Request::ListAgentSessions {
@@ -398,106 +284,95 @@ impl App {
         }
     }
 
-    /// Scrolls the columns so every selection is in sight, after a change of rows or size.
-    pub(crate) fn restore_fit(&mut self) {
-        self.restore_fit_cols(&std::array::from_fn::<usize, N, _>(|i| i));
-    }
-
-    /// Scrolls only `cols` to their selections; the others keep where the wheel left them.
-    fn restore_fit_cols(&mut self, cols: &[usize]) {
-        let Some(per_page) = self.restore_geometry().map(|g| g.per_page()) else {
+    /// Brings the list's scroll up to date after its lines, its selection or the window
+    /// changed: to the selection when `follow`, else only as far as the list still goes.
+    fn restore_scroll(&mut self, follow: bool) {
+        let Some(items) = self.restore_items() else {
             return;
         };
+        let shown = Layout::new(self.size, items.len(), items.len()).map_or(1, |l| l.shown());
         if let Some(restore) = &mut self.restore {
-            for &col in cols {
-                restore.fit(col, per_page);
+            if follow {
+                restore.cursor.fit(&items, shown);
+            } else {
+                restore.cursor.scroll(&items, shown, 0);
             }
-        }
-    }
-
-    /// Settles the selection after the lists changed or a key moved it, fitting the active
-    /// column and `also`. A change of the filter (`filtered`) fits every column.
-    pub(crate) fn restore_settle(&mut self, filtered: bool, also: Option<usize>) {
-        if let Some(restore) = &mut self.restore {
-            restore.settle();
-            if filtered {
-                restore.relocate();
-            }
-        }
-        if filtered {
-            self.restore_fit();
-        } else {
-            let active = self.restore.as_ref().map_or(0, |r| r.active);
-            let mut cols = vec![active];
-            cols.extend(also);
-            self.restore_fit_cols(&cols);
         }
         self.dirty = true;
     }
 
-    /// An agent's list arrived; one that arrives after the dialog closed is dropped.
+    /// Scrolls the list so the selection is in sight.
+    pub(crate) fn restore_fit(&mut self) {
+        self.restore_scroll(true);
+    }
+
+    /// An agent's list arrived; one that arrives after the dialog closed is dropped. The
+    /// selection stays on its session, and stays in sight if it was: a list the wheel
+    /// scrolled away from it is not pulled back.
     pub(crate) fn restore_response(
         &mut self,
         kind: AgentKind,
         sessions: Vec<AgentSession>,
         error: Option<String>,
     ) {
+        let Some(group) = AGENTS.iter().position(|k| *k == kind) else {
+            return;
+        };
+        let before = self.restore_items();
+        let size = self.size;
         let Some(restore) = &mut self.restore else {
             return;
         };
-        let Some(i) = COLUMNS.iter().position(|k| *k == kind) else {
-            return;
-        };
-        if let Some(col) = restore.cols.get_mut(i) {
-            col.load = match error {
+        let follow = before.is_none_or(|items| {
+            let shown = Layout::new(size, items.len(), items.len()).map_or(1, |l| l.shown());
+            restore.cursor.in_view(&items, shown)
+        });
+        let place = restore.place();
+        if let Some(load) = restore.loads.get_mut(group) {
+            *load = match error {
                 Some(text) if sessions.is_empty() => Load::Error(text),
                 _ => Load::Ready(sessions),
             };
         }
-        self.restore_settle(false, Some(i));
+        restore.reselect(place);
+        self.restore_scroll(follow);
     }
 
     /// A key while the dialog is open; it never goes anywhere else.
     pub(crate) fn restore_key(&mut self, key: KeyEvent, now: Instant) -> Vec<Out> {
-        let Some(per_page) = self.restore_geometry().map(|g| g.per_page()) else {
+        let Some(items) = self.restore_items() else {
             return Vec::new();
         };
+        let page = Layout::new(self.size, items.len(), items.len()).map_or(1, |l| l.shown());
         let Some(restore) = self.restore.as_mut() else {
             return Vec::new();
         };
-        let (ctrl, alt, shift) = (key.mods.ctrl, key.mods.alt, key.mods.shift);
-        if alt {
+        if key.mods.alt {
             return Vec::new();
         }
-        let page = isize::try_from(per_page).unwrap_or(1);
-        let mut filtered = false;
         match key.code {
-            KeyCode::Esc if !ctrl => {
+            KeyCode::Esc if !key.mods.ctrl => {
                 if restore.filter.text().is_empty() {
                     self.close_restore();
                     return Vec::new();
                 }
-                restore.filter = Editor::default();
-                filtered = true;
+                restore.clear();
             }
             KeyCode::Enter => return self.restore_resume(now),
-            KeyCode::Left => restore.step(-1, false, true),
-            KeyCode::Right => restore.step(1, false, true),
-            KeyCode::Tab => restore.step(if shift { -1 } else { 1 }, true, false),
-            KeyCode::Up => restore.move_row(-1),
-            KeyCode::Down => restore.move_row(1),
-            KeyCode::Char('p') if ctrl => restore.move_row(-1),
-            KeyCode::Char('n') if ctrl => restore.move_row(1),
-            KeyCode::PageUp => restore.move_row(-page),
-            KeyCode::PageDown => restore.move_row(page),
-            KeyCode::Home => restore.row_to(false),
-            KeyCode::End => restore.row_to(true),
+            KeyCode::Tab => {
+                restore.moved = true;
+                restore.cursor.group(&items, key.mods.shift);
+            }
+            // The keys of the list move the selection; every other key edits the filter.
             _ => {
-                restore.filter.on_key(&key);
-                filtered = true;
+                if restore.cursor.key(items.rows(), &key, page) {
+                    restore.moved = true;
+                } else {
+                    restore.edit(&key);
+                }
             }
         }
-        self.restore_settle(filtered, None);
+        self.restore_fit();
         Vec::new()
     }
 
@@ -551,93 +426,52 @@ impl App {
         outs
     }
 
-    /// A mouse event while the dialog is open: it has the mouse before everything else.
+    /// The mouse while the dialog is open; nothing reaches what is under it. The pointer on
+    /// a session selects it and a click resumes it; a click on a heading selects its group's
+    /// first session; a click on an action of the band does what its key does; the wheel
+    /// scrolls the list; a click on `esc` and a press outside close the dialog.
     pub(crate) fn restore_mouse(&mut self, event: ct::MouseEvent) -> Vec<Out> {
-        let hit = self.restore_hit(event.column, event.row);
-        let Some(per_page) = self.restore_geometry().map(|g| g.per_page()) else {
+        let Some((layout, items)) = self.restore_shown() else {
             return Vec::new();
         };
+        let Some(restore) = self.restore.as_mut() else {
+            return Vec::new();
+        };
+        let gesture = layout.gesture(&items, restore.cursor.offset, &ACTIONS, &event);
+        if matches!(event.kind, ct::MouseEventKind::Down(_)) {
+            // The rest of the click (its release) goes to nobody.
+            self.swallow_release = true;
+        }
+        if gesture != Gesture::None {
+            self.dirty = true;
+        }
         let now = Instant::now();
-        match event.kind {
-            ct::MouseEventKind::Moved => {
-                let hover = match hit {
-                    Hit::Row(c, i) => Some((c, i)),
-                    _ => None,
-                };
-                if let Some(restore) = &mut self.restore
-                    && restore.hover != hover
-                {
-                    restore.hover = hover;
-                    self.dirty = true;
-                }
+        match gesture {
+            Gesture::None => {}
+            Gesture::Close => {
+                self.close_restore();
+                self.hover = None;
             }
-            ct::MouseEventKind::Down(button) => {
-                // The rest of the click (its release) goes to nobody.
-                self.swallow_release = true;
-                if button != ct::MouseButton::Left {
-                    if hit == Hit::Outside {
-                        self.close_restore();
-                    }
-                    return Vec::new();
-                }
-                match hit {
-                    Hit::Outside => {
-                        self.close_restore();
-                        self.hover = None;
-                    }
-                    Hit::Header(c) => {
-                        if let Some(restore) = &mut self.restore {
-                            restore.moved = true;
-                            restore.active = c;
-                            restore.settle();
-                        }
-                        self.restore_fit_cols(&[c]);
-                        self.dirty = true;
-                    }
-                    Hit::Row(c, i) => {
-                        let on_selected = self.restore.as_ref().is_some_and(|r| {
-                            r.active == c && r.cols.get(c).is_some_and(|col| col.selected == i)
-                        });
-                        if on_selected {
-                            return self.restore_resume(now);
-                        }
-                        if let Some(restore) = &mut self.restore {
-                            restore.select(c, i);
-                        }
-                        self.restore_fit_cols(&[c]);
-                        self.dirty = true;
-                    }
-                    Hit::Inside | Hit::List(_) => {}
-                }
+            Gesture::Hover(row) => restore.select(row),
+            Gesture::Group(row) => {
+                restore.select(row);
+                self.restore_fit();
             }
-            ct::MouseEventKind::ScrollUp | ct::MouseEventKind::ScrollDown => {
-                let col = match hit {
-                    Hit::Row(c, _) | Hit::List(c) | Hit::Header(c) => Some(c),
-                    _ => None,
-                };
-                let up = event.kind == ct::MouseEventKind::ScrollUp;
-                if let (Some(c), Some(restore)) = (col, self.restore.as_mut()) {
-                    let len = restore.len(c);
-                    if let Some(column) = restore.cols.get_mut(c) {
-                        let max = len.saturating_sub(per_page);
-                        column.offset = if up {
-                            column.offset.saturating_sub(WHEEL_SESSIONS)
-                        } else {
-                            (column.offset + WHEEL_SESSIONS).min(max)
-                        };
-                    }
-                    // The row under the pointer changed.
-                    restore.hover = None;
-                    self.dirty = true;
-                }
+            Gesture::Press(row) => {
+                restore.select(row);
+                return self.restore_resume(now);
             }
-            _ => {}
+            Gesture::Action(0) => return self.restore_resume(now),
+            Gesture::Action(_) => {
+                return self.restore_key(KeyEvent::new(KeyCode::Tab, Modifiers::NONE), now);
+            }
+            Gesture::Scroll(delta) => restore.cursor.scroll(&items, layout.shown(), delta),
         }
         Vec::new()
     }
 }
 
-/// The agent's name in the column header.
+/// The agent's name in its heading.
 fn label(kind: AgentKind) -> &'static str {
     match kind {
         AgentKind::Claude => "Claude Code",
@@ -665,31 +499,63 @@ fn truncate_left(text: &str, max: u16) -> String {
     format!("…{}", tail.into_iter().collect::<String>())
 }
 
-/// The second line of a session: `<directory> · <age> ago`, the directory cut from the left.
-fn detail(session: &AgentSession, home: Option<&Path>, now: u64, room: u16) -> String {
-    let age = age(now, session.updated);
-    let suffix = if age == "now" {
-        " · now".to_string()
-    } else {
-        format!(" · {age} ago")
-    };
-    let dir = short_dir(&session.cwd, home.unwrap_or(Path::new("")));
-    let dir = truncate_left(&dir, room.saturating_sub(width(&suffix) + 2));
-    format!("  {dir}{suffix}")
+/// The columns at the right of every session row: the directory column's width, the same
+/// for every group, so the directories start in one column and the ages end in one.
+struct Dirs {
+    width: u16,
 }
 
-/// The style of a column heading: the accent for the active column and in the narrow layout.
-pub(crate) fn heading_style(theme: &Theme, accent: bool) -> Style {
-    let base = Style::new().bg(color(theme.overlay_bg));
-    if accent {
-        base.fg(color(theme.accent))
-    } else {
-        base
+/// The age column: `now`, `59m`, `23h`, `99d` and `11mo` are at most four columns.
+const AGE_COLS: u16 = 4;
+
+impl Dirs {
+    /// As wide as the longest directory a group shows, the home directory as `~`, and at most
+    /// half of the `cols` columns of the dialog's text with the age, so the title keeps the
+    /// other half.
+    fn of(restore: &Restore, query: &str, home: &Path, cols: u16) -> Self {
+        let longest = (0..N)
+            .flat_map(|g| restore.visible_for(g, query))
+            .map(|s| width(&short_dir(&s.cwd, home)))
+            .max()
+            .unwrap_or(0);
+        Self {
+            width: longest.min((cols / 2).saturating_sub(AGE_COLS + 2)),
+        }
+    }
+
+    /// What is at the right of a session's row: its directory, cut from the left to the
+    /// column and padded to it, two spaces, and its age right-aligned.
+    fn detail(&self, session: &AgentSession, home: &Path, now: u64) -> String {
+        let dir = truncate_left(&short_dir(&session.cwd, home), self.width);
+        let pad = " ".repeat(usize::from(self.width.saturating_sub(width(&dir))));
+        let age = age(now, session.updated);
+        let age_pad = " ".repeat(usize::from(AGE_COLS.saturating_sub(width(&age))));
+        format!("{dir}{pad}  {age_pad}{age}")
     }
 }
 
+/// An agent's error in lines of at most `cols` columns: at most three, the last ending in
+/// `…` when text is cut, and one at least.
+fn error_lines(text: &str, cols: u16) -> Vec<String> {
+    let clean: String = text
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    let mut lines = wrap(&clean, cols);
+    if lines.len() > ERROR_LINES {
+        lines.truncate(ERROR_LINES);
+        if let Some(last) = lines.last_mut() {
+            *last = truncate(&format!("{last}…"), cols);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// The icon kind of an agent.
-pub(crate) fn agent_icon_kind(kind: AgentKind) -> IconKind {
+fn agent_icon_kind(kind: AgentKind) -> IconKind {
     match kind {
         AgentKind::Claude => IconKind::Claude,
         AgentKind::OpenCode => IconKind::OpenCode,
@@ -697,157 +563,21 @@ pub(crate) fn agent_icon_kind(kind: AgentKind) -> IconKind {
     }
 }
 
-/// Draws the dialog over everything else but a dialog and the floating bar.
-pub fn draw(buf: &mut Buffer, app: &App, theme: &Theme) {
-    let (Some(restore), Some(g)) = (&app.restore, app.restore_geometry()) else {
+/// Draws the dialog `layout` with its list `items` (see [`App::restore_shown`]) over what is
+/// on screen; `top` when no dialog is over it.
+pub(crate) fn draw(buf: &mut Buffer, app: &App, layout: &Layout, items: &Items, top: bool) {
+    let Some(restore) = &app.restore else {
         return;
     };
-    let rect = g.rect;
-    Clear.render(rect, buf);
-    let base = Style::new().bg(color(theme.overlay_bg));
-    buf.set_style(rect, base);
-    Block::bordered()
-        .border_type(border_type(theme.border_style))
-        .border_style(base.fg(color(theme.accent)))
-        .title("─ Restore agent session ")
-        .render(rect, buf);
-    let muted = base.fg(color(theme.muted));
-    // Everything is clipped to the inside of the border, so a short window never draws over it.
-    let (top, bottom) = (rect.y + 1, rect.y + rect.height.saturating_sub(1));
-    let right = rect.x + rect.width.saturating_sub(1);
-    let put = |buf: &mut Buffer, x: u16, y: u16, text: &str, max: u16, style: Style| {
-        if y < top || y >= bottom || x >= right {
-            return;
-        }
-        buf.set_stringn(x, y, text, usize::from(max.min(right - x)), style);
+    let view = View {
+        header: Header::Search {
+            placeholder: PLACEHOLDER,
+            query: &restore.filter,
+        },
+        items,
+        cursor: restore.cursor,
+        actions: &ACTIONS,
+        top,
     };
-
-    let (before, after) = restore.filter.split();
-    put(
-        buf,
-        g.x,
-        g.filter_y,
-        &format!("> {before}█{after}"),
-        g.w,
-        base,
-    );
-
-    let hint = if g.narrow { HINTS_NARROW } else { HINTS };
-    if g.hint_y >= g.list_y {
-        put(buf, g.x, g.hint_y, hint, g.w, muted);
-    }
-    let border = base.fg(color(theme.border));
-    let home = app.home.as_deref();
-    for i in g.shown(restore.active) {
-        let Some(col) = restore.cols.get(i) else {
-            continue;
-        };
-        let (x, _) = g.column(i);
-        let (cx, cw) = g.content(i);
-        let visible = restore.visible(i);
-        // The header: the name and, once loaded, the count.
-        let name = label(COLUMNS.get(i).copied().unwrap_or(AgentKind::Claude));
-        let active = i == restore.active;
-        let count = match col.load {
-            Load::Ready(_) => format!(" ({})", visible.len()),
-            _ => String::new(),
-        };
-        let style = heading_style(theme, active || g.narrow);
-        let bold = style.add_modifier(Modifier::BOLD);
-        // `‹ ` in the narrow layout, then the agent's icon (two cells) and a space, the name
-        // and the count, then ` ›`.
-        let mut at = cx;
-        if g.narrow {
-            put(buf, at, g.header_y, "‹ ", cw, bold);
-            at += 2;
-        }
-        let kind = agent_icon_kind(COLUMNS.get(i).copied().unwrap_or(AgentKind::Claude));
-        let (icon, icon_style) = icon_slot(app, Icon::Kind(kind), style);
-        put(
-            buf,
-            at,
-            g.header_y,
-            &icon,
-            cw.saturating_sub(at - cx),
-            icon_style,
-        );
-        at += ICON_CELLS + 1;
-        let tail = if g.narrow {
-            format!("{name}{count} ›")
-        } else {
-            format!("{name}{count}")
-        };
-        put(buf, at, g.header_y, &tail, cw.saturating_sub(at - cx), bold);
-        if !g.narrow {
-            put(
-                buf,
-                cx,
-                g.header_y + 1,
-                &"─".repeat(usize::from(cw)),
-                cw,
-                muted,
-            );
-            if i > 0 {
-                for y in g.header_y..g.list_y + g.list_rows {
-                    put(buf, x.saturating_sub(1), y, "│", 1, border);
-                }
-            }
-        }
-        let list_end = g.list_y + g.list_rows;
-        match &col.load {
-            _ if g.list_rows == 0 => {}
-            Load::Loading => put(buf, cx, g.list_y, "loading…", cw, muted),
-            Load::Error(text) => {
-                // The text wraps over the list rows.
-                let mut line = String::new();
-                let mut y = g.list_y;
-                for c in text.chars().filter(|c| !c.is_control()) {
-                    if width(&format!("{line}{c}")) > cw && !line.is_empty() {
-                        if y < list_end {
-                            put(buf, cx, y, &line, cw, base.fg(color(theme.warning)));
-                        }
-                        y += 1;
-                        line.clear();
-                    }
-                    line.push(c);
-                }
-                if !line.is_empty() && y < list_end {
-                    put(buf, cx, y, &line, cw, base.fg(color(theme.warning)));
-                }
-            }
-            Load::Ready(_) if visible.is_empty() => {
-                put(buf, cx, g.list_y, "no sessions", cw, muted);
-            }
-            Load::Ready(_) => {
-                for (line, session) in visible
-                    .iter()
-                    .enumerate()
-                    .skip(col.offset)
-                    .take(g.per_page())
-                {
-                    let y = g.list_y + u16::try_from((line - col.offset) * 2).unwrap_or(0);
-                    if y >= list_end {
-                        break;
-                    }
-                    let selected = active && line == col.selected;
-                    let hovered = restore.hover == Some((i, line));
-                    let (title_style, detail_style) = if selected {
-                        (selection(theme, base), selection(theme, base))
-                    } else if hovered {
-                        let s = muted.add_modifier(Modifier::REVERSED);
-                        (s, s)
-                    } else {
-                        (base, muted)
-                    };
-                    let rows = if y + 1 < list_end { 2 } else { 1 };
-                    buf.set_style(Rect::new(cx, y, cw, rows), title_style);
-                    put(buf, cx, y, &truncate(&session.title, cw), cw, title_style);
-                    if rows == 2 {
-                        let text = detail(session, home, restore.now, cw);
-                        put(buf, cx, y + 1, &text, cw, detail_style);
-                    }
-                }
-            }
-        }
-    }
+    list::draw(buf, app, layout, &view);
 }

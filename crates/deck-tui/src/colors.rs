@@ -38,6 +38,8 @@ pub struct Probe {
     pub colors: Option<OuterColors>,
     /// The foreground alone, for the logos' colour.
     pub fg: Option<Rgb>,
+    /// The background alone, for the look: a foreground that comes late completes the pair.
+    pub bg: Option<Rgb>,
     /// The base colours it answered.
     pub palette: Palette,
     /// The XTVERSION reply: the terminal's name and version, as it wrote them.
@@ -89,6 +91,7 @@ pub fn probe(read: ReadInput<'_>, timeout: Duration) -> Probe {
     Probe {
         late,
         fg: parsed.fg,
+        bg: parsed.bg,
         palette: parsed.palette,
         xtversion: parsed.xtversion,
         graphics: parsed.graphics,

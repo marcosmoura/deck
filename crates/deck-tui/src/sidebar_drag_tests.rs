@@ -12,7 +12,6 @@ use ratatui::crossterm::event as ct;
 use crate::app::{App, Out};
 use crate::draw::{color, draw};
 use crate::mirror::tests::{frame, mockup};
-use crate::modal::Modal;
 use crate::resize::DRAG_EVERY;
 
 fn app_sized(size: (u16, u16)) -> App {
@@ -171,7 +170,7 @@ fn a_lost_release_a_focus_loss_an_overlay_and_a_resize_end_the_drag() {
     assert!(a.sidebar_drag.is_none());
 
     let mut a = started();
-    a.modal = Some(Modal::Help);
+    a.open_palette();
     assert_eq!(drag(&mut a, 40, t0), []);
     assert!(a.sidebar_drag.is_none());
     assert_eq!(a.sidebar_width, 28);
@@ -184,7 +183,7 @@ fn a_lost_release_a_focus_loss_an_overlay_and_a_resize_end_the_drag() {
 #[test]
 fn an_overlay_cannot_be_dragged_under() {
     let mut a = app();
-    a.modal = Some(Modal::Help);
+    a.open_palette();
     let t0 = Instant::now();
     press(&mut a, 28, t0);
     assert!(a.sidebar_drag.is_none());

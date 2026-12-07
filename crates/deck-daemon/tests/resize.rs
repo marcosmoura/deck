@@ -83,9 +83,11 @@ async fn stty(c: &mut Client, terminal: TerminalId, tag: &str) -> (u16, u16) {
 fn expected(c: &Client, viewport: (u16, u16)) -> Vec<(u16, u16)> {
     let p = panel(c);
     let n = p.terminals.len();
-    layout::panel_rects(Rect::new(0, 0, viewport.0, viewport.1), n, &p.ratios)
+    let area = Rect::new(0, 0, viewport.0, viewport.1);
+    layout::panel_rects(area, n, &p.ratios, deck_core::layout::Gaps::new(true, true))
         .into_iter()
-        .map(|r| layout::inner(r, n))
+        .map(|r| layout::inner(r, n, area, deck_core::layout::Gaps::new(true, true)))
+        .map(|r| (r.width, r.height))
         .collect()
 }
 
@@ -123,9 +125,12 @@ async fn set_ratios_stores_them_and_resizes_the_ptys() {
     let want = ratios(Some(700), &[1000], &[400, 600]);
     set(&mut c, want.clone()).await.unwrap();
     c.wait(|c| panel(c).ratios == want).await;
-    // 100 columns: 70 for the main terminal, 30 for the others, 2 of each for the border.
-    assert_eq!(expected(&c, (100, 24))[0].0, 68);
-    c.wait(|c| c.screens[&ids(c)[0]].len() == 22).await;
+    // The 98×24 grid right of the gap beside the sidebar: 69 columns for the main terminal,
+    // two of them its gaps, and 29 for the others, which end at the grid's right edge and have none.
+    // 24 rows: 9 and 15 for the others, one of each the title row and the top one's last its
+    // gap row.
+    assert_eq!(expected(&c, (100, 24)), [(63, 21), (25, 5), (25, 12)]);
+    c.wait(|c| c.screens[&ids(c)[0]].len() == 21).await;
     assert_sizes(&mut c, (100, 24), "A").await;
     daemon.stop().await.unwrap();
 }
@@ -192,7 +197,7 @@ async fn custom_ratios_survive_count_changes() {
 
     grow(&mut c, 3).await;
     assert_eq!(panel(&c).ratios.main, Some(600), "the big one keeps 60%");
-    assert_eq!(expected(&c, (100, 24))[0].0, 58);
+    assert_eq!(expected(&c, (100, 24))[0].0, 53);
 
     let last = *ids(&c).last().unwrap();
     c.action(Action::CloseTerminal { terminal: last })
@@ -211,7 +216,11 @@ async fn untouched_defaults_follow_the_shape_rule() {
     assert_eq!(panel(&c).ratios, Ratios::default_for(4));
     grow(&mut c, 5).await;
     assert_eq!(panel(&c).ratios, Ratios::default_for(5));
-    assert_eq!(expected(&c, (100, 24))[0].0, 48, "exactly half the width");
+    assert_eq!(
+        expected(&c, (100, 24))[0].0,
+        43,
+        "half the width right of the gap beside the sidebar, less the two gap columns and the padding"
+    );
     daemon.stop().await.unwrap();
 }
 
@@ -225,7 +234,11 @@ async fn a_narrow_window_gets_a_clamped_copy_and_the_exact_sizes_return() {
     c.wait(|c| panel(c).ratios == lopsided).await;
     assert_sizes(&mut c, (200, 24), "B").await;
     let wide = expected(&c, (200, 24));
-    assert_eq!(wide[1].0, 18, "10% of 200 columns, less the border");
+    assert_eq!(
+        (wide[0].0, wide[1].0),
+        (172, 16),
+        "90% of the 198 columns right of the gap beside the sidebar less the two gap columns and the padding, and 10% with no gap at the right edge"
+    );
 
     c.send(&ClientMsg::Viewport {
         cols: 40,

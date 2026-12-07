@@ -24,12 +24,12 @@ fn rows(h: &Harness) -> Vec<String> {
     h.screen_text().split('\n').map(str::to_string).collect()
 }
 
-/// `(offset, history)` of the `[offset/history]` in the floating bar.
+/// `(offset, history)` of the `offset/history` after `SCROLL` in the floating bar.
 fn indicator(h: &Harness) -> Option<(u32, u32)> {
     let bar = rows(h).pop()?;
-    let inner = &bar[bar.find('[')? + 1..];
-    let (offset, rest) = inner.split_once('/')?;
-    let (history, _) = rest.split_once(']')?;
+    let rest = bar[bar.find("SCROLL")? + 6..].trim_start();
+    let (position, _) = rest.split_once(' ')?;
+    let (offset, history) = position.split_once('/')?;
     Some((offset.parse().ok()?, history.parse().ok()?))
 }
 
@@ -58,7 +58,7 @@ fn with_history() -> Harness {
 #[test]
 fn scroll_mode_pages_back_returns_to_the_bottom_and_leaves() {
     let mut h = with_history();
-    prefixed(&mut h, "[");
+    prefixed(&mut h, "v");
     h.wait_for_text("SCROLL", TIMEOUT);
     h.send_keys(PAGE_UP);
     wait_until("the indicator", TIMEOUT, || indicator(&h).is_some());
@@ -81,7 +81,7 @@ fn scroll_mode_pages_back_returns_to_the_bottom_and_leaves() {
         status(&h)
     );
     assert!(
-        status(&h).contains(&format!("[{offset}/{history}]")),
+        status(&h).contains(&format!("  SCROLL  {offset}/{history}  q exit")),
         "{}",
         status(&h)
     );
@@ -114,7 +114,7 @@ fn scroll_mode_pages_back_returns_to_the_bottom_and_leaves() {
 #[test]
 fn the_prefix_still_detaches_inside_scroll_mode() {
     let mut h = with_history();
-    prefixed(&mut h, "[");
+    prefixed(&mut h, "v");
     h.wait_for_text("SCROLL", TIMEOUT);
     prefixed(&mut h, "d");
     let status = h.wait_for_exit(TIMEOUT);
@@ -153,7 +153,7 @@ fn the_wheel_does_nothing_in_a_fresh_shell() {
 fn background_output_grows_the_history_while_scrolled_back() {
     let mut h = with_history();
     h.send_keys("(sleep 1; seq 1 50) &\r");
-    prefixed(&mut h, "[");
+    prefixed(&mut h, "v");
     h.wait_for_text("SCROLL", TIMEOUT);
     h.send_keys(PAGE_UP);
     wait_until("the indicator", TIMEOUT, || indicator(&h).is_some());
@@ -225,8 +225,12 @@ fn the_wheel_on_the_alternate_screen_sends_cursor_keys_until_1007_is_off() {
 fn a_program_with_sgr_mouse_mode_receives_a_click_in_terminal_coordinates() {
     let mut h = attached();
     start_reader(&mut h, "printf '\\033[?1000h\\033[?1006h'", 9);
-    // The cell (6, 4), 1-based, is the terminal's own column 6, row 4: no border to take off.
-    h.send_keys("\x1b[<0;6;4M");
+    // A press, a release and the wheel on the gap columns beside the sidebar reach nothing:
+    // the first bytes the program reads are the click below.
+    h.send_keys("\x1b[<0;1;4M\x1b[<0;1;4m\x1b[<64;1;4M\x1b[<65;2;4M\x1b[<2;2;6M");
+    // The cell (8, 4), 1-based, is the terminal's own column 6, row 4: the two gap columns
+    // before it are taken off.
+    h.send_keys("\x1b[<0;8;4M");
     h.wait_for_text("GOT:1b5b3c303b363b344d", TIMEOUT);
     h.capture("mouse");
     // The hex is `ESC[<0;6;4M`.

@@ -78,9 +78,11 @@ async fn stty(c: &mut Client, terminal: TerminalId, tag: &str) -> (u16, u16) {
 fn expected(c: &Client, viewport: (u16, u16)) -> Vec<(u16, u16)> {
     let p = panel(c);
     let n = p.terminals.len();
-    layout::panel_rects(Rect::new(0, 0, viewport.0, viewport.1), n, &p.ratios)
+    let area = Rect::new(0, 0, viewport.0, viewport.1);
+    layout::panel_rects(area, n, &p.ratios, deck_core::layout::Gaps::new(true, true))
         .into_iter()
-        .map(|r| layout::inner(r, n))
+        .map(|r| layout::inner(r, n, area, deck_core::layout::Gaps::new(true, true)))
+        .map(|r| (r.width, r.height))
         .collect()
 }
 
@@ -174,7 +176,10 @@ async fn adding_terminals_sizes_every_pty_from_its_rect() {
     assert_eq!(p.focused_terminal, Some(p.terminals[2].id), "the new one");
     assert_eq!(p.ratios, Ratios::default_for(3));
     let want = expected(&c, (100, 24));
-    assert_eq!(want, [(48, 22), (48, 10), (48, 10)]);
+    // In the 98×24 grid right of the gap beside the sidebar: the main terminal loses its title
+    // row and its two gap columns, the top right one its title row and its gap row, the bottom right
+    // one its title row.
+    assert_eq!(want, [(43, 21), (45, 8), (45, 9)]);
     assert_sizes(&mut c, (100, 24), "B").await;
     // The frames follow the sizes.
     for (id, (_, rows)) in ids(&c).into_iter().zip(&want) {
@@ -185,7 +190,84 @@ async fn adding_terminals_sizes_every_pty_from_its_rect() {
     assert_sizes(&mut c, (100, 24), "C").await;
     grow(&mut c, 5).await;
     assert_sizes(&mut c, (100, 24), "D").await;
-    assert_eq!(expected(&c, (100, 24))[0], (48, 22), "main + 2x2");
+    assert_eq!(expected(&c, (100, 24))[0], (43, 21), "main + 2x2");
+    daemon.stop().await.unwrap();
+}
+
+/// DECK-58 part 13: the grid is laid out right of two gap columns beside the sidebar, over
+/// every row and up to the right edge; a terminal of several loses its top row to the title,
+/// its last two columns to the gap columns unless it ends at the grid's right edge, and its
+/// last row to the gap row unless it ends at the grid's bottom edge. The numbers are what
+/// `stty size` says in each PTY.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ptys_are_the_blocks_without_their_title_row() {
+    let daemon = TestDaemon::start().await;
+    let mut a = attach(&daemon, 100, 24).await;
+    assert_eq!(expected(&a, (100, 24)), [(94, 22)]);
+    assert_sizes(&mut a, (100, 24), "K").await;
+
+    // A second terminal: the 98×24 inset area in tracks of 49, the left one without its two
+    // gap columns, both without their title row.
+    grow(&mut a, 2).await;
+    assert_eq!(expected(&a, (100, 24)), [(43, 21), (45, 21)]);
+    assert_sizes(&mut a, (100, 24), "L").await;
+
+    // A third: the two on the right share the 24 rows, the top one without its gap row.
+    grow(&mut a, 3).await;
+    assert_eq!(expected(&a, (100, 24)), [(43, 21), (45, 8), (45, 9)]);
+    assert_sizes(&mut a, (100, 24), "M").await;
+
+    // Closing one gives the two their rows back.
+    let last = *ids(&a).last().unwrap();
+    a.action(Action::CloseTerminal { terminal: last })
+        .await
+        .unwrap();
+    a.wait(|c| ids(c).len() == 2).await;
+    assert_eq!(expected(&a, (100, 24)), [(43, 21), (45, 21)]);
+    assert_sizes(&mut a, (100, 24), "N").await;
+
+    // An odd width: the right-most terminal takes the odd column.
+    a.send(&ClientMsg::Viewport {
+        cols: 91,
+        rows: 20,
+        cell: None,
+    })
+    .await;
+    a.wait(|c| c.view.as_ref().unwrap().layout_viewport == Some((91, 20)))
+        .await;
+    assert_eq!(expected(&a, (91, 20)), [(38, 17), (41, 17)]);
+    assert_sizes(&mut a, (91, 20), "O").await;
+
+    // A second, smaller client: the PTYs follow the client that typed last, each time with
+    // that client's own panel area.
+    let mut b = Client::attach(
+        &daemon.paths.socket,
+        Attach {
+            session: None,
+            create: false,
+            cols: 60,
+            rows: 14,
+            ..Attach::default()
+        },
+    )
+    .await;
+    b.wait(|c| c.view.as_ref().unwrap().layout_viewport == Some((60, 14)))
+        .await;
+    assert_eq!(expected(&b, (60, 14)), [(23, 11), (25, 11)]);
+    assert_sizes(&mut b, (60, 14), "P").await;
+    a.type_line("echo back").await;
+    a.wait(|c| c.view.as_ref().unwrap().layout_viewport == Some((91, 20)))
+        .await;
+    assert_sizes(&mut a, (91, 20), "Q").await;
+
+    // Back to one terminal: the area without the gap beside the sidebar again.
+    let last = *ids(&a).last().unwrap();
+    a.action(Action::CloseTerminal { terminal: last })
+        .await
+        .unwrap();
+    a.wait(|c| ids(c).len() == 1).await;
+    assert_eq!(expected(&a, (91, 20)), [(85, 18)]);
+    assert_sizes(&mut a, (91, 20), "R").await;
     daemon.stop().await.unwrap();
 }
 
@@ -294,7 +376,7 @@ async fn closing_a_terminal_reflows_the_rest_and_moves_focus() {
     assert_eq!(ids(&c), [t[0], t[2]]);
     assert_eq!(panel(&c).focused_terminal, Some(t[2]), "took its position");
     assert_eq!(panel(&c).ratios, Ratios::default_for(2));
-    c.wait(|c| c.screens[&t[0]].len() == 22).await;
+    c.wait(|c| c.screens[&t[0]].len() == 21).await;
     assert_sizes(&mut c, (100, 24), "E").await;
 
     // The last of two, focused: focus goes to the previous one.
@@ -303,11 +385,11 @@ async fn closing_a_terminal_reflows_the_rest_and_moves_focus() {
         .unwrap();
     c.wait(|c| ids(c).len() == 1).await;
     assert_eq!(panel(&c).focused_terminal, Some(t[0]));
-    c.wait(|c| c.screens[&t[0]].len() == 24).await;
+    c.wait(|c| c.screens[&t[0]].len() == 22).await;
     assert_eq!(
         stty(&mut c, t[0], "F").await,
-        (100, 24),
-        "a single terminal fills the panel"
+        (94, 22),
+        "a single terminal fills the panel but for the gap beside the sidebar and its padding"
     );
     assert_eq!(
         c.action(Action::CloseTerminal { terminal: t[2] }).await,
@@ -330,9 +412,9 @@ async fn exit_in_one_of_three_reflows_to_two_side_by_side() {
     c.wait(|c| ids(c).len() == 2).await;
     assert_eq!(ids(&c), [t[0], t[1]]);
     assert_eq!(panel(&c).focused_terminal, Some(t[1]), "the previous one");
-    c.wait(|c| c.screens[&t[0]].len() == 22 && c.screens[&t[0]].len() == c.screens[&t[1]].len())
+    c.wait(|c| c.screens[&t[0]].len() == 21 && c.screens[&t[0]].len() == c.screens[&t[1]].len())
         .await;
-    assert_eq!(expected(&c, (100, 24)), [(48, 22), (48, 22)]);
+    assert_eq!(expected(&c, (100, 24)), [(43, 21), (45, 21)]);
     assert_sizes(&mut c, (100, 24), "G").await;
     daemon.stop().await.unwrap();
 }
@@ -340,8 +422,10 @@ async fn exit_in_one_of_three_reflows_to_two_side_by_side() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_window_too_small_for_another_terminal_refuses_it() {
     let daemon = TestDaemon::start().await;
-    // A 40x12 window: the panel area is 40x11.
-    let mut c = attach(&daemon, 40, 12).await;
+    // A 40x15 window: the panel area is 40x14, room for two rows and two columns of
+    // terminals (tracks of at least 7 rows and 16 columns with the padding and the gaps),
+    // not for the three columns of five.
+    let mut c = attach(&daemon, 40, 15).await;
     grow(&mut c, 4).await;
     let err = new_terminal(&mut c).await.unwrap_err();
     assert_eq!(err, ActionError::NoRoom);
@@ -359,15 +443,15 @@ async fn the_clamped_copy_follows_the_window_and_the_stored_ratios_stay() {
     assert_eq!(stored, Ratios::default_for(5));
 
     c.send(&ClientMsg::Viewport {
-        cols: 30,
+        cols: 40,
         rows: 24,
         cell: None,
     })
     .await;
-    c.wait(|c| c.view.as_ref().unwrap().layout_viewport == Some((30, 24)))
+    c.wait(|c| c.view.as_ref().unwrap().layout_viewport == Some((40, 24)))
         .await;
     assert_eq!(panel(&c).ratios, stored, "never overwritten");
-    let small = expected(&c, (30, 24));
+    let small = expected(&c, (40, 24));
     // Too narrow to read `stty` output: the last frame of each terminal has its size.
     let want = small.clone();
     c.wait(|c| {
@@ -396,10 +480,17 @@ async fn the_clamped_copy_follows_the_window_and_the_stored_ratios_stay() {
 }
 
 fn expected_default(cols: u16) -> Vec<(u16, u16)> {
-    layout::layout(Rect::new(0, 0, cols, 24), 5, &Ratios::default_for(5))
-        .into_iter()
-        .map(|r| layout::inner(r, 5))
-        .collect()
+    let area = Rect::new(0, 0, cols, 24);
+    layout::panel_rects(
+        area,
+        5,
+        &Ratios::default_for(5),
+        deck_core::layout::Gaps::new(true, true),
+    )
+    .into_iter()
+    .map(|r| layout::inner(r, 5, area, deck_core::layout::Gaps::new(true, true)))
+    .map(|r| (r.width, r.height))
+    .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]

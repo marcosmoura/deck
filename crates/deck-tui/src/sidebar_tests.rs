@@ -74,6 +74,12 @@ fn pfx(a: &mut App, c: char) -> Vec<Out> {
     run(a, &[prefix(), ch(c)])
 }
 
+/// Applies a config that sets `close_space = "Q"`, the key it had before it lost its default.
+fn bind_close_space_to_q(a: &mut App) {
+    let config = Config::parse("[keys]\nclose_space = \"Q\"").unwrap().config;
+    a.on_server(ServerMsg::Config(Box::new(config)));
+}
+
 fn action(a: Act) -> Out {
     Out::Send(ClientMsg::Action(a))
 }
@@ -126,59 +132,78 @@ fn the_sidebar_shows_the_session_projects_and_panels() {
     let a = app();
     let (t, rows) = screen(&a);
     let side: Vec<String> = rows.iter().map(|r| r.chars().take(29).collect()).collect();
+    let blank = format!("{}│", pad("", 28));
+    // The padding row, the header and the blank row under it; one blank row between two
+    // spaces (the default `sidebar_space_gap`).
+    assert_eq!(side[0], blank);
     assert_eq!(
-        side[0],
-        format!("{}│", pad(" «  main      +  New space  ", 28))
+        side[1],
+        format!("{}│", pad("  «  main      +  New space ", 28))
     );
-    assert_eq!(side[1], format!("{}│", pad("", 28)));
+    assert_eq!(side[2], blank);
     assert_eq!(
-        side[2],
-        format!("{}│", pad(" terminal-multiplexer    ▾", 28))
+        side[3],
+        format!("{}│", pad("  terminal-multiplexer   ▾", 28))
     );
-    assert_eq!(side[3], format!("{}│", pad(" ❯  editor", 28)));
-    assert_eq!(side[4], format!("{}│", pad(" ❯  claude", 28)));
-    assert_eq!(side[5], format!("{}│", pad(" ❯  tests", 28)));
-    assert_eq!(
-        side[6],
-        format!("{}│", pad(" budget                  ▾", 28))
-    );
-    assert_eq!(side[7], format!("{}│", pad(" ❯  api", 28)));
+    assert_eq!(side[4], format!("{}│", pad("  ❯  editor", 28)));
+    assert_eq!(side[5], format!("{}│", pad("  ❯  claude", 28)));
+    assert_eq!(side[6], format!("{}│", pad("  ❯  tests", 28)));
+    assert_eq!(side[7], blank);
     assert_eq!(
         side[8],
-        format!("{}│", pad(" empty                   ▾", 28))
+        format!("{}│", pad("  budget                 ▾", 28))
     );
-    assert_eq!(side[9], format!("{}│", pad("   no panels", 28)));
+    assert_eq!(side[9], format!("{}│", pad("  ❯  api", 28)));
+    assert_eq!(side[10], blank);
     assert_eq!(
-        side[10],
-        format!("{}│", pad(" dotfiles              2 ▸", 28))
+        side[11],
+        format!("{}│", pad("  empty                  ▾", 28))
     );
-    assert_eq!(side[11], format!("{}│", pad("", 28)));
+    assert_eq!(side[12], format!("{}│", pad("    no panels", 28)));
+    assert_eq!(side[13], blank);
+    assert_eq!(
+        side[14],
+        format!("{}│", pad("  dotfiles             2 ▸", 28))
+    );
+    for (y, row) in side.iter().enumerate().take(22).skip(15) {
+        assert_eq!(*row, blank, "row {y}");
+    }
     // The panel area is the rest: the terminal from column 29 on, with no border.
     assert_eq!(rows[0].chars().count(), 100);
     assert!(!rows.iter().any(|r| r.contains('╭') || r.contains('╰')));
-    // The last row is the sidebar's bottom bar and the terminal's.
-    assert!(rows[23].starts_with("  +  New "), "{}", rows[23]);
+    // The row before last is the sidebar's bottom bar, and the last one its padding.
+    assert!(rows[22].starts_with("  +  New "), "{}", rows[22]);
+    assert_eq!(side[23], blank);
+    assert!(!rows[22].contains("detach"), "{}", rows[22]);
     assert!(!rows[23].contains("detach"), "{}", rows[23]);
     let buf = t.backend().buffer();
     // Styles: header and the active project bold, the active panel a bold band of the
     // selection colours (reversed here), `no panels` and the count muted.
-    assert!(buf[(4, 0)].modifier.contains(Modifier::BOLD));
-    assert_eq!(buf[(4, 0)].fg, Color::Blue);
-    assert!(buf[(2, 2)].modifier.contains(Modifier::BOLD));
-    assert!(!buf[(2, 6)].modifier.contains(Modifier::BOLD));
+    assert!(buf[(5, 1)].modifier.contains(Modifier::BOLD));
+    assert_eq!(buf[(5, 1)].fg, Color::Blue);
+    assert!(buf[(2, 3)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(2, 8)].modifier.contains(Modifier::BOLD));
     for x in [0, 3, 27] {
-        assert!(buf[(x, 3)].modifier.contains(Modifier::REVERSED), "{x}");
+        assert!(buf[(x, 4)].modifier.contains(Modifier::REVERSED), "{x}");
     }
-    assert!(buf[(4, 3)].modifier.contains(Modifier::BOLD));
-    assert!(!buf[(28, 3)].modifier.contains(Modifier::REVERSED));
-    assert!(!buf[(3, 4)].modifier.contains(Modifier::REVERSED));
-    assert_eq!(buf[(3, 4)].fg, Color::Reset);
-    assert_eq!(buf[(3, 9)].fg, Color::DarkGray);
-    assert_eq!(buf[(23, 10)].fg, Color::DarkGray);
-    assert_eq!(buf[(25, 10)].fg, Color::DarkGray);
-    assert_eq!(buf[(28, 5)].symbol(), "│");
+    assert!(buf[(5, 4)].modifier.contains(Modifier::BOLD));
+    assert!(!buf[(28, 4)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(3, 5)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(buf[(3, 5)].fg, Color::Reset);
+    assert_eq!(buf[(4, 12)].fg, Color::DarkGray);
+    assert_eq!(buf[(23, 14)].fg, Color::DarkGray);
+    assert_eq!(buf[(25, 14)].fg, Color::DarkGray);
+    assert_eq!(buf[(28, 6)].symbol(), "│");
     // Nothing is reversed outside the sidebar focus.
-    assert!(!buf[(3, 4)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(3, 5)].modifier.contains(Modifier::REVERSED));
+    // The padding rows have the sidebar's background and nothing else.
+    for y in [0, 23] {
+        for x in 0..28 {
+            assert_eq!(buf[(x, y)].symbol(), " ", "({x}, {y})");
+            assert_eq!(buf[(x, y)].bg, buf[(x, 2)].bg, "({x}, {y})");
+            assert!(buf[(x, y)].modifier.is_empty(), "({x}, {y})");
+        }
+    }
 }
 
 #[test]
@@ -192,13 +217,13 @@ fn long_names_end_in_an_ellipsis_and_a_grid_panel_has_no_count() {
     let a = app_at(&Config::default(), (100, 24), view);
     let (_, rows) = screen(&a);
     assert_eq!(
-        rows[2].chars().take(29).collect::<String>(),
-        format!("{}│", pad(" a-very-long-project-na… ▾", 28))
+        rows[3].chars().take(29).collect::<String>(),
+        format!("{}│", pad("  a-very-long-project-n… ▾", 28))
     );
     // The panel row of a panel with two terminals has no count.
     assert_eq!(
-        rows[4].chars().take(29).collect::<String>(),
-        format!("{}│", pad(" ❯  a-very-long-panel-name…", 28))
+        rows[5].chars().take(29).collect::<String>(),
+        format!("{}│", pad("  ◫  a-very-long-panel-nam…", 28))
     );
 }
 
@@ -212,9 +237,9 @@ fn sidebar_focus_selects_with_reversed_and_shows_the_hints() {
     assert_eq!(a2.selection, Some(Sel::Panel(ProjectId(1), PanelId(4))));
     let (t, rows) = screen(&a2);
     let buf = t.backend().buffer();
-    assert!(buf[(5, 4)].modifier.contains(Modifier::REVERSED));
-    assert!(buf[(28 - 1, 4)].modifier.contains(Modifier::REVERSED));
-    assert!(!buf[(5, 3)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(5, 5)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(28 - 1, 5)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(5, 4)].modifier.contains(Modifier::REVERSED));
     // The floating bar, centered in the panel area, cuts the hints to fit.
     assert!(rows[23].contains(" SIDEBAR  ↑↓ move"), "{}", rows[23]);
     assert!(rows[23].contains("…"), "{}", rows[23]);
@@ -272,7 +297,7 @@ fn sidebar_keys_navigate_open_fold_and_act() {
             collapsed: false
         })]
     );
-    // `c` is a new panel in the selected project; `P` a new project.
+    // `c` is a new panel in the selected project; `o` a new project.
     assert_eq!(
         run(&mut a, &[ch('c')]),
         [action(Act::NewPanel {
@@ -280,10 +305,19 @@ fn sidebar_keys_navigate_open_fold_and_act() {
             name: None
         })]
     );
-    run(&mut a, &[ch('P')]);
-    assert!(matches!(&a.modal, Some(Modal::Prompt(p)) if p.label() == "Directory:"));
+    // The old letters `n`, `P` and `R` do nothing there.
+    for old in ['n', 'P', 'R'] {
+        assert!(run(&mut a, &[ch(old)]).is_empty(), "{old}");
+        assert!(
+            a.dirs.is_none() && a.modal.is_none() && a.menu.is_none(),
+            "{old}"
+        );
+        assert!(a.sidebar_focus, "{old}");
+    }
+    run(&mut a, &[ch('o')]);
+    assert!(a.dirs.is_some());
     run(&mut a, &[key(ct::KeyCode::Esc)]);
-    assert!(a.modal.is_none() && a.sidebar_focus);
+    assert!(a.dirs.is_none() && a.modal.is_none() && a.sidebar_focus);
     // Esc and Tab hand the keyboard back.
     run(&mut a, &[key(ct::KeyCode::Esc)]);
     assert!(!a.sidebar_focus);
@@ -343,11 +377,13 @@ fn prefix_bindings_drive_panels() {
 #[test]
 fn renaming_a_panel_prompts_prefilled_and_an_error_reopens_the_prompt() {
     let mut a = app();
-    assert!(pfx(&mut a, ',').is_empty());
+    assert!(pfx(&mut a, 'r').is_empty());
     let (_, rows) = screen(&a);
-    assert!(rows[9].contains("╭ Rename panel "), "{}", rows[9]);
-    assert!(rows[10].contains("│ editor█"), "{}", rows[10]);
-    assert!(rows[12].contains("│ ⏎ save  esc cancel"), "{}", rows[12]);
+    // The dialog of the bordered look: the title, the field, a blank row and the button.
+    assert!(rows[7].contains("│   Rename panel "), "{}", rows[7]);
+    assert!(rows[7].contains(" esc   │"), "{}", rows[7]);
+    assert!(rows[9].contains("│     editor "), "{}", rows[9]);
+    assert!(rows[11].contains(" Save    │"), "{}", rows[11]);
     // Ctrl+u clears; Enter submits an empty name; the daemon refuses.
     let ctrl_u = ct::Event::Key(ct::KeyEvent::new(
         ct::KeyCode::Char('u'),
@@ -363,17 +399,20 @@ fn renaming_a_panel_prompts_prefilled_and_an_error_reopens_the_prompt() {
     );
     assert!(a.modal.is_none());
     a.on_server(ServerMsg::ActionResult(Err(ActionError::EmptyName)));
-    assert_eq!(a.flash.as_ref().unwrap().0, "name must not be empty");
-    assert!(a.flash_error);
+    assert_eq!(a.flash().unwrap().text, "name must not be empty");
+    assert!(a.flash_error());
     let (t, rows) = screen(&a);
-    assert!(rows[10].contains("│ █"), "{}", rows[10]);
+    // The prompt is back, empty as it was sent, with the reason on the row under its field.
+    assert!(matches!(&a.modal, Some(Modal::Prompt(p)) if p.editor.text().is_empty()));
+    assert!(rows[7].contains("│   Rename panel "), "{}", rows[7]);
     assert!(
-        rows[12].contains("│ name must not be empty"),
+        rows[10].contains("│   name must not be empty"),
         "{}",
-        rows[12]
+        rows[10]
     );
-    let at = rows[12].split("name must").next().unwrap().chars().count();
-    let red = t.backend().buffer()[(u16::try_from(at).unwrap(), 12)].fg;
+    assert!(rows[12].contains(" Save    │"), "{}", rows[12]);
+    let at = rows[10].split("name must").next().unwrap().chars().count();
+    let red = t.backend().buffer()[(u16::try_from(at).unwrap(), 10)].fg;
     assert_eq!(red, Color::Red);
     // The floating bar does not repeat it.
     assert!(!rows[23].contains("name must not"), "{}", rows[23]);
@@ -395,7 +434,7 @@ fn renaming_a_panel_prompts_prefilled_and_an_error_reopens_the_prompt() {
 #[test]
 fn the_prompt_edits_pastes_and_takes_the_prefix_as_text() {
     let mut a = app();
-    pfx(&mut a, ',');
+    pfx(&mut a, 'r');
     run(
         &mut a,
         &[
@@ -420,112 +459,70 @@ fn the_prompt_edits_pastes_and_takes_the_prefix_as_text() {
 }
 
 #[test]
-fn a_new_project_asks_the_directory_then_the_name() {
+fn a_new_project_opens_the_picker_and_enter_creates_it_in_the_start_directory() {
     let mut a = app();
-    pfx(&mut a, 'P');
-    let Some(Modal::Prompt(p)) = &a.modal else {
-        panic!()
-    };
+    pfx(&mut a, 'o');
+    assert!(a.modal.is_none());
+    let dirs = a.dirs.as_ref().expect("the directory picker");
     assert_eq!(
-        (p.label(), p.editor.text()),
-        ("Directory:", "/work/proj".to_string())
+        (dirs.cwd.as_path(), dirs.highlight.as_deref()),
+        (
+            std::path::Path::new("/work"),
+            Some(std::ffi::OsStr::new("proj"))
+        )
     );
-    // `~` proposes `~`.
-    run(&mut a, &[ctrl('u')]);
-    typed(&mut a, "~");
-    run(&mut a, &[key(ct::KeyCode::Enter)]);
-    let Some(Modal::Prompt(p)) = &a.modal else {
-        panic!()
-    };
-    assert_eq!(
-        (p.label(), p.editor.text()),
-        ("Space name:", "~".to_string())
-    );
+    // Enter at once does what Enter, Enter did before.
     let outs = run(&mut a, &[key(ct::KeyCode::Enter)]);
     assert_eq!(
         outs,
         [action(Act::NewProject {
-            name: "~".into(),
-            root: "/home/me".into()
+            name: "proj".into(),
+            root: "/work/proj".into()
         })]
     );
-
-    // A relative directory resolves against the client's start directory.
-    a.on_server(ServerMsg::ActionResult(Ok(())));
-    pfx(&mut a, 'P');
-    run(&mut a, &[ctrl('u')]);
-    typed(&mut a, "../other");
-    run(&mut a, &[key(ct::KeyCode::Enter)]);
-    typed(&mut a, "2");
-    let outs = run(&mut a, &[key(ct::KeyCode::Enter)]);
-    assert_eq!(
-        outs,
-        [action(Act::NewProject {
-            name: "other2".into(),
-            root: "/work/other".into()
-        })]
-    );
-
-    // A refused name reopens the name prompt with the text; a refused directory the first one.
-    a.on_server(ServerMsg::ActionResult(Err(ActionError::ProjectExists(
-        "other2".into(),
-    ))));
-    let Some(Modal::Prompt(p)) = &a.modal else {
-        panic!()
-    };
-    assert_eq!(
-        (p.label(), p.editor.text()),
-        ("Space name:", "other2".to_string())
-    );
-    run(&mut a, &[key(ct::KeyCode::Enter)]);
+    assert!(a.dirs.is_none());
+    // A refusal is an error toast; nothing reopens.
     a.on_server(ServerMsg::ActionResult(Err(ActionError::NotADirectory(
-        "/work/other".into(),
+        "/work/proj".into(),
     ))));
-    let Some(Modal::Prompt(p)) = &a.modal else {
-        panic!()
-    };
-    assert_eq!(
-        (p.label(), p.editor.text()),
-        ("Directory:", "../other".to_string())
-    );
-    assert_eq!(
-        a.flash.as_ref().unwrap().0,
-        "\"/work/other\" is not a directory"
-    );
-}
-
-fn ctrl(c: char) -> ct::Event {
-    ct::Event::Key(ct::KeyEvent::new(
-        ct::KeyCode::Char(c),
-        ct::KeyModifiers::CONTROL,
-    ))
+    assert!(a.modal.is_none() && a.dirs.is_none());
+    assert_eq!(a.flash().unwrap().text, "\"/work/proj\" is not a directory");
+    assert!(a.flash_error());
 }
 
 #[test]
-fn closing_asks_first_and_only_y_confirms() {
+fn closing_asks_first_and_y_or_enter_on_the_action_confirms() {
     let mut a = app();
     pfx(&mut a, 'X');
     let (t, rows) = screen(&a);
+    assert!(rows[7].contains("│   Close panel "), "{}", rows[7]);
     assert!(
-        rows[10].contains("│ Close panel \"editor\" and its terminal?"),
+        rows[9].contains("│   Close panel \"editor\" and its terminal?"),
         "{}",
-        rows[10]
+        rows[9]
     );
-    assert!(rows[12].contains("│ y yes  n no"), "{}", rows[12]);
-    let at = rows[10].split("Close").next().unwrap().chars().count();
+    assert!(rows[11].contains(" Cancel   Close    │"), "{}", rows[11]);
+    // The question is muted; the bordered look's `muted` is bright black.
+    let at = rows[9].split("Close").next().unwrap().chars().count();
     assert_eq!(
-        t.backend().buffer()[(u16::try_from(at).unwrap(), 10)].fg,
-        Color::Yellow
+        t.backend().buffer()[(u16::try_from(at).unwrap(), 9)].fg,
+        Color::DarkGray
     );
     // Other keys, the prefix and pastes are ignored.
-    assert!(
-        run(
-            &mut a,
-            &[ch('z'), key(ct::KeyCode::Enter), prefix(), ch('d')]
-        )
-        .is_empty()
-    );
+    assert!(run(&mut a, &[ch('z'), key(ct::KeyCode::Up), prefix(), ch('d')]).is_empty());
     assert!(matches!(a.modal, Some(Modal::Confirm(_))));
+    // Enter right after the dialog opened does nothing; a moment later it presses the
+    // active button, which is the action when the dialog opens.
+    assert!(run(&mut a, &[key(ct::KeyCode::Enter)]).is_empty());
+    assert!(matches!(a.modal, Some(Modal::Confirm(_))));
+    let later = Instant::now() + crate::modal::ENTER_DELAY;
+    assert_eq!(
+        a.on_event(key(ct::KeyCode::Enter), later),
+        [action(Act::ClosePanel { panel: PanelId(3) })]
+    );
+    assert!(a.modal.is_none());
+    a.on_server(ServerMsg::ActionResult(Ok(())));
+    pfx(&mut a, 'X');
     assert!(run(&mut a, &[ch('n')]).is_empty());
     assert!(a.modal.is_none());
     pfx(&mut a, 'X');
@@ -538,6 +535,8 @@ fn closing_asks_first_and_only_y_confirms() {
     );
     assert!(a.modal.is_none());
 
+    // `close_space` has no default key; a config brings `Q` back.
+    bind_close_space_to_q(&mut a);
     pfx(&mut a, 'Q');
     let Some(Modal::Confirm(c)) = &a.modal else {
         panic!()
@@ -557,16 +556,17 @@ fn closing_asks_first_and_only_y_confirms() {
 #[test]
 fn a_dialog_whose_target_goes_away_closes_with_a_flash() {
     let mut a = app();
-    pfx(&mut a, ',');
+    pfx(&mut a, 'r');
     let mut v = mockup();
     v.projects[0].panels.remove(0);
     v.projects[0].active_panel = Some(PanelId(4));
     v.active_panel = Some(PanelId(4));
     a.on_server(ServerMsg::SessionView(v));
     assert!(a.modal.is_none());
-    assert_eq!(a.flash.as_ref().unwrap().0, "panel \"editor\" was closed");
+    assert_eq!(a.flash().unwrap().text, "panel \"editor\" was closed");
 
     let mut a = app();
+    bind_close_space_to_q(&mut a);
     pfx(&mut a, 'Q');
     let mut v = mockup();
     v.projects.remove(0);
@@ -575,13 +575,13 @@ fn a_dialog_whose_target_goes_away_closes_with_a_flash() {
     a.on_server(ServerMsg::SessionView(v));
     assert!(a.modal.is_none());
     assert_eq!(
-        a.flash.as_ref().unwrap().0,
+        a.flash().unwrap().text,
         "space \"terminal-multiplexer\" was closed"
     );
 
     // A dialog about something that is still there stays open.
     let mut a = app();
-    pfx(&mut a, ',');
+    pfx(&mut a, 'r');
     a.on_server(ServerMsg::SessionView(mockup()));
     assert!(a.modal.is_some());
 }
@@ -610,7 +610,7 @@ fn empty_states_and_typing_that_goes_nowhere() {
     view.active_panel = None;
     let a = app_at(&Config::default(), (100, 24), view);
     let (_, rows) = screen(&a);
-    let text = format!("No spaces — {} P to add one", prefix_label());
+    let text = format!("No spaces — {} o to add one", prefix_label());
     assert!(rows[12].contains(&text), "{rows:#?}");
 }
 
@@ -695,26 +695,27 @@ fn the_sidebar_hides_when_the_window_is_narrow_and_toggles_by_key() {
 #[test]
 fn clicks_focus_panels_and_fold_projects_and_the_wheel_scrolls() {
     let mut a = app();
-    // Rows: header 0, blank 1, project 2, editor 3, claude 4.
+    // Rows: padding 0, header 1, blank 2, project 3, editor 4, claude 5, tests 6, a gap 7,
+    // budget 8, api 9, a gap 10, empty 11, `no panels` 12, a gap 13, dotfiles 14.
     assert_eq!(
-        run(&mut a, &[click(5, 4), lift(5, 4)]),
+        run(&mut a, &[click(5, 5), lift(5, 5)]),
         [action(Act::FocusPanel { panel: PanelId(4) })]
     );
     assert_eq!(
-        run(&mut a, &[click(5, 2), lift(5, 2)]),
+        run(&mut a, &[click(5, 3), lift(5, 3)]),
         [action(Act::SetProjectCollapsed {
             project: ProjectId(1),
             collapsed: true
         })]
     );
     assert_eq!(
-        run(&mut a, &[click(5, 12), lift(5, 12)]),
+        run(&mut a, &[click(5, 16), lift(5, 16)]),
         [] as [Out; 0],
         "past the last row"
     );
     // The collapsed project of the mockup opens on a click.
     assert_eq!(
-        run(&mut a, &[click(5, 10), lift(5, 10)]),
+        run(&mut a, &[click(5, 14), lift(5, 14)]),
         [action(Act::SetProjectCollapsed {
             project: ProjectId(8),
             collapsed: false
@@ -725,14 +726,14 @@ fn clicks_focus_panels_and_fold_projects_and_the_wheel_scrolls() {
         run(
             &mut a,
             &[
-                click(28, 4),
-                lift(28, 4),
-                click(5, 0),
-                lift(5, 0),
+                click(28, 5),
+                lift(28, 5),
                 click(5, 1),
                 lift(5, 1),
-                click(5, 9),
-                lift(5, 9)
+                click(5, 2),
+                lift(5, 2),
+                click(5, 12),
+                lift(5, 12)
             ]
         )
         .is_empty()
@@ -740,6 +741,10 @@ fn clicks_focus_panels_and_fold_projects_and_the_wheel_scrolls() {
     // Clicks are not sent to the terminal (it did not ask for the mouse anyway).
     assert!(run(&mut a, &[click(40, 4), lift(40, 4)]).is_empty());
 }
+
+/// The rows of the list in a window 24 rows tall: without the padding row, the header and the
+/// blank row above it, and the blank row, the bar and the padding row under it.
+const LIST_24: usize = 24 - 3 - 3;
 
 fn many_panels() -> SessionView {
     let mut view = mockup();
@@ -758,7 +763,7 @@ fn many_panels() -> SessionView {
 fn the_sidebar_scrolls_to_keep_the_active_panel_and_the_selection_visible() {
     let mut a = app_at(&Config::default(), (100, 24), many_panels());
     let (_, rows) = screen(&a);
-    assert!(rows[3].starts_with(" ❯  p1"), "{}", rows[3]);
+    assert!(rows[4].starts_with("  ❯  p1"), "{}", rows[4]);
     // The active panel moves down the list.
     let mut view = many_panels();
     view.projects[0].active_panel = Some(PanelId(30));
@@ -767,17 +772,21 @@ fn the_sidebar_scrolls_to_keep_the_active_panel_and_the_selection_visible() {
     let (_, rows) = screen(&a);
     let at = rows
         .iter()
-        .position(|r| r.starts_with(" ❯  p30"))
+        .position(|r| r.starts_with("  ❯  p30"))
         .unwrap_or_else(|| panic!("{rows:#?}"));
-    assert_eq!(at, 21, "the last row of the list");
-    assert!(rows[2].starts_with(" ❯  p11"), "{}", rows[2]);
+    // The list is rows 3 to 20: the blank row, the bar and the padding row are under it.
+    assert_eq!(at, 20, "the last row of the list");
+    assert!(rows[3].starts_with("  ❯  p13"), "{}", rows[3]);
+    assert_eq!(rows[21][..28].trim(), "");
+    assert!(rows[22].starts_with("  +  New "), "{}", rows[22]);
+    assert_eq!(rows[23][..28].trim(), "");
     // The selection scrolls it back up.
     run(&mut a, &[prefix(), key(ct::KeyCode::Tab)]);
     for _ in 0..28 {
         run(&mut a, &[ch('k')]);
     }
     let (_, rows) = screen(&a);
-    assert!(rows.iter().any(|r| r.starts_with(" ❯  p2 ")), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.starts_with("  ❯  p2 ")), "{rows:#?}");
     // The wheel scrolls by three rows and stops at the ends.
     run(&mut a, &[mouse(ct::MouseEventKind::ScrollDown, 5, 5)]);
     let first = a.sidebar_offset;
@@ -786,7 +795,7 @@ fn the_sidebar_scrolls_to_keep_the_active_panel_and_the_selection_visible() {
     for _ in 0..20 {
         run(&mut a, &[mouse(ct::MouseEventKind::ScrollDown, 5, 5)]);
     }
-    assert_eq!(a.sidebar_offset, 31 - 20);
+    assert_eq!(a.sidebar_offset, 31 - LIST_24);
     for _ in 0..20 {
         run(&mut a, &[mouse(ct::MouseEventKind::ScrollUp, 5, 5)]);
     }
@@ -794,73 +803,38 @@ fn the_sidebar_scrolls_to_keep_the_active_panel_and_the_selection_visible() {
 }
 
 #[test]
-fn the_help_overlay_lists_every_binding_and_closes() {
-    // Tall enough for every group.
+fn the_palette_takes_every_key_and_esc_clears_then_closes() {
     let mut a = app_at(&Config::default(), (100, 40), mockup());
     pfx(&mut a, '?');
-    let (t, rows) = screen(&a);
+    assert!(a.palette.is_some());
+    let (_, rows) = screen(&a);
     let all = rows.join("\n");
     let p = prefix_label();
     for line in [
+        "Search commands",
+        "Suggested",
         "Session",
         "Panels",
-        "Spaces",
-        "Terminal",
-        "Sidebar",
-        "Help",
-        &format!("{p} d"),
-        &format!("{p} c"),
-        &format!("{p} n"),
-        &format!("{p} p"),
-        &format!("{p} 1-9"),
-        &format!("{p} ,"),
-        &format!("{p} X"),
-        &format!("{p} P"),
-        &format!("{p} ."),
-        &format!("{p} Q"),
-        &format!("{p} ["),
-        &format!("{p} b"),
-        &format!("{p} Tab"),
-        &format!("{p} ?"),
         "Detach from the session",
-        "New panel",
+        &format!("{p} d"),
+        &format!("{p} s"),
+        &format!("{p} S"),
+        &format!("{p} u"),
     ] {
         assert!(all.contains(line), "{line:?} missing:\n{all}");
     }
-    // A rounded box in the middle; the groups are in the documented order (the last match:
-    // the header names the session).
-    assert!(all.contains('╭') && all.contains('╰'));
-    let order = ["Session", "Panels", "Spaces", "Terminal", "Sidebar"].map(|g| {
-        rows.iter()
-            .rposition(|r| r.contains(&format!(" {g}")))
-            .unwrap()
-    });
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    // The terminal's cursor is hidden under it.
-    let mut t = t;
-    assert!(t.get_cursor_position().is_ok());
-    // Typing is swallowed; Esc, q and ? close it.
-    assert!(run(&mut a, &[ch('x'), prefix()]).is_empty());
-    assert!(matches!(a.modal, Some(Modal::Help)));
-    for close in [key(ct::KeyCode::Esc), ch('q'), ch('?')] {
-        a.modal = Some(Modal::Help);
-        assert!(run(&mut a, &[close]).is_empty());
-        assert!(a.modal.is_none());
-    }
-}
-
-#[test]
-fn the_help_shows_overrides() {
-    let config = Config::parse("[keys]\nnew_panel = \"t\"\npanel_1 = \"F1\"")
-        .unwrap()
-        .config;
-    let mut a = app_at(&config, (100, 24), mockup());
-    pfx(&mut a, '?');
-    let (_, rows) = screen(&a);
-    let all = rows.join("\n");
-    assert!(all.contains(&format!("{} t", prefix_label())), "{all}");
-    assert!(!all.contains(&format!("{} c ", prefix_label())), "{all}");
-    assert!(all.contains("F1 2 3 4 5 6 7 8 9"), "{all}");
+    // Typing goes into the filter, the prefix key and `?` too; nothing reaches the terminal.
+    assert!(run(&mut a, &[ch('x'), prefix(), ch('?')]).is_empty());
+    let filter = a.palette.as_ref().unwrap().filter.text();
+    assert!(
+        filter.starts_with('x') && filter.ends_with('?'),
+        "{filter:?}"
+    );
+    // Esc clears the filter, then closes.
+    assert!(run(&mut a, &[key(ct::KeyCode::Esc)]).is_empty());
+    assert_eq!(a.palette.as_ref().unwrap().filter.text(), "");
+    run(&mut a, &[key(ct::KeyCode::Esc)]);
+    assert!(a.palette.is_none());
 }
 
 #[test]
@@ -871,14 +845,14 @@ fn detach_works_in_sidebar_focus_and_scroll_mode_and_a_dialog_blocks_it() {
     assert!(outs.contains(&Out::Send(ClientMsg::Detach)));
 
     let mut a = app();
-    pfx(&mut a, '[');
+    pfx(&mut a, 'v');
     assert_eq!(a.scroll_mode, Some(TerminalId(31)));
     let outs = pfx(&mut a, 'd');
     assert!(outs.contains(&Out::Send(ClientMsg::Detach)));
 
     // Entering the sidebar ends scroll mode.
     let mut a = app();
-    pfx(&mut a, '[');
+    pfx(&mut a, 'v');
     run(&mut a, &[prefix(), key(ct::KeyCode::Tab)]);
     assert_eq!(a.scroll_mode, None);
     assert!(a.sidebar_focus);
@@ -906,7 +880,7 @@ fn a_wheel_scrolled_list_stays_put_on_a_view_update_until_the_active_panel_moves
     view.projects[0].active_panel = Some(PanelId(30));
     view.active_panel = Some(PanelId(30));
     a.on_server(ServerMsg::SessionView(view));
-    assert_eq!(a.sidebar_offset, 11);
+    assert_eq!(a.sidebar_offset, 31 - LIST_24);
 }
 
 #[test]
@@ -917,13 +891,16 @@ fn a_click_reaches_the_program_with_the_sidebar_taken_off() {
     f.terminal = a.mirror.focused_id().unwrap();
     f.modes = Modes(Modes::MOUSE_CLICK | Modes::SGR_MOUSE);
     a.on_server(ServerMsg::Frame(f));
-    // Column 29 is the first of the panel area: terminal column 0, 1-based 1.
-    let outs = run(&mut a, &[click(29, 0)]);
+    // Columns 29 and 30 are the first of the panel area, the gap beside the sidebar, and 31
+    // and 32 the block's padding, over the padding row 0; (33, 1) is the terminal's cell
+    // (0, 0), 1-based (1, 1).
+    let outs = run(&mut a, &[click(33, 1)]);
     let [Out::Send(ClientMsg::Input { bytes, .. })] = outs.as_slice() else {
         panic!("{outs:?}")
     };
     assert_eq!(bytes, b"\x1b[<0;1;1M");
-    // The separator column and the sidebar are not the program's.
+    // The padding column, the separator column and the sidebar are not the program's.
+    assert!(run(&mut a, &[click(29, 0)]).is_empty());
     assert!(run(&mut a, &[click(28, 1), click(10, 1)]).len() <= 1);
     assert!(
         !run(&mut a, &[click(28, 1)])
@@ -939,69 +916,9 @@ fn toggling_a_sidebar_that_is_too_narrow_to_show_says_so() {
     pfx(&mut a, 'b');
     assert!(!a.sidebar_hidden);
     assert_eq!(
-        a.flash.as_ref().unwrap().0,
+        a.flash().unwrap().text,
         "sidebar hidden (window too narrow)"
     );
-}
-
-#[test]
-fn a_help_taller_than_the_window_scrolls_and_says_how_much_is_hidden() {
-    let screen = |a: &App| {
-        let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        t.draw(|f| draw(f, a)).unwrap();
-        let buf = t.backend().buffer().clone();
-        (0..24u16)
-            .map(|y| (0..80u16).map(|x| buf[(x, y)].symbol()).collect::<String>())
-            .collect::<Vec<_>>()
-    };
-    let mut a = app_at(&Config::default(), (80, 24), mockup());
-    run(&mut a, &[prefix(), ch('?')]);
-    let rows = screen(&a);
-    assert!(!rows.iter().any(|r| r.contains("This help")), "{rows:#?}");
-    let hidden = rows
-        .iter()
-        .find_map(|r| r.split("↓ ").nth(1))
-        .and_then(|t| t.split(' ').next()?.parse::<usize>().ok())
-        .expect("a hidden count on the bottom border");
-    assert!(
-        rows.iter()
-            .any(|r| r.contains("↓ ") && r.contains("esc close"))
-    );
-    assert!(!rows.iter().any(|r| r.contains('↑')));
-
-    // Down scrolls one line at a time; End shows the last row.
-    run(&mut a, &[key(ct::KeyCode::Down)]);
-    assert!(screen(&a).iter().any(|r| r.contains("↑ 1 more")));
-    run(&mut a, &[key(ct::KeyCode::End)]);
-    let rows = screen(&a);
-    assert!(rows.iter().any(|r| r.contains("This help")), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.contains(&format!("↑ {hidden} more"))));
-    assert!(!rows.iter().any(|r| r.contains('↓')));
-    // It stops at the end, and Home, PageUp and k go back.
-    run(&mut a, &[ch('j'), key(ct::KeyCode::PageDown)]);
-    assert!(screen(&a).iter().any(|r| r.contains("This help")));
-    run(&mut a, &[ch('k')]);
-    let rows = screen(&a);
-    assert!(rows.iter().any(|r| r.contains("↓ 1 more")), "{rows:#?}");
-    assert_eq!(rows.iter().any(|r| r.contains('↑')), hidden > 1);
-    run(&mut a, &[key(ct::KeyCode::Home)]);
-    assert!(!screen(&a).iter().any(|r| r.contains('↑')));
-    run(
-        &mut a,
-        &[key(ct::KeyCode::PageDown), key(ct::KeyCode::PageUp)],
-    );
-    assert!(!screen(&a).iter().any(|r| r.contains('↑')));
-    // Opening it again starts at the top.
-    run(
-        &mut a,
-        &[
-            key(ct::KeyCode::End),
-            key(ct::KeyCode::Esc),
-            prefix(),
-            ch('?'),
-        ],
-    );
-    assert!(!screen(&a).iter().any(|r| r.contains('↑')));
 }
 
 fn gap_config(gap: u8) -> Config {
@@ -1042,24 +959,25 @@ fn rows_put_the_gap_between_spaces_only() {
 fn a_gap_row_draws_blank_and_does_not_hover_click_or_open_a_menu() {
     let mut a = app_at(&gap_config(1), (100, 24), mockup());
     let (_, screen_rows) = screen(&a);
-    // Header 0, blank 1, P1 2, editor 3, claude 4, tests 5, gap 6, P2 7.
+    // Padding 0, header 1, blank 2, P1 3, editor 4, claude 5, tests 6, gap 7, P2 8.
     assert!(
-        screen_rows[5].starts_with(" ❯  tests"),
+        screen_rows[6].starts_with("  ❯  tests"),
         "{}",
-        screen_rows[5]
+        screen_rows[6]
     );
-    assert_eq!(screen_rows[6][..28].trim(), "");
-    assert!(screen_rows[7].contains("budget"), "{}", screen_rows[7]);
-    assert!(screen_rows[10].contains("empty") && screen_rows[11].contains("no panels"));
-    assert_eq!(screen_rows[12][..28].trim(), "");
-    assert!(screen_rows[13].contains("dotfiles"), "{}", screen_rows[13]);
-    assert_eq!(a.hover_at(5, 6), None);
+    assert_eq!(screen_rows[7][..28].trim(), "");
+    assert!(screen_rows[8].contains("budget"), "{}", screen_rows[8]);
+    assert!(screen_rows[11].contains("empty") && screen_rows[12].contains("no panels"));
+    assert_eq!(screen_rows[13][..28].trim(), "");
+    assert!(screen_rows[14].contains("dotfiles"), "{}", screen_rows[14]);
+    assert_eq!(a.hover_at(5, 7), None);
     let outs = run(
         &mut a,
         &[
-            mouse(ct::MouseEventKind::Moved, 5, 6),
-            click(5, 6),
-            mouse(ct::MouseEventKind::Down(ct::MouseButton::Right), 5, 6),
+            mouse(ct::MouseEventKind::Moved, 5, 7),
+            click(5, 7),
+            lift(5, 7),
+            mouse(ct::MouseEventKind::Down(ct::MouseButton::Right), 5, 7),
         ],
     );
     assert!(outs.is_empty(), "{outs:?}");
@@ -1085,7 +1003,7 @@ fn gap_rows_count_for_scrolling() {
     let mut view = mockup();
     view.active_project = Some(ProjectId(2));
     view.active_panel = Some(PanelId(6));
-    let a = app_at(&gap_config(3), (100, 10), view);
+    let a = app_at(&gap_config(3), (100, 12), view);
     // Rows: P1 e c t, 3 gaps, P2 (7), api (8); the list is 6 rows high.
     assert_eq!(a.sidebar_offset, 3);
     let (_, screen_rows) = screen(&a);
@@ -1097,10 +1015,228 @@ fn gap_rows_count_for_scrolling() {
 
 #[test]
 fn a_new_gap_redraws_and_keeps_the_offset_in_range() {
-    let mut a = app_at(&gap_config(3), (100, 10), mockup());
+    // 12 rows: the list is 6 rows high.
+    let mut a = app_at(&gap_config(3), (100, 12), mockup());
     a.sidebar_offset = 100;
     a.dirty = false;
     a.on_server(ServerMsg::Config(Box::new(gap_config(0))));
     assert!(a.dirty);
     assert!(a.sidebar_offset <= rows(&mockup(), 0).len() - 6);
+}
+
+#[test]
+fn the_default_gap_is_one_row_and_every_gap_from_0_to_3_draws_that_many() {
+    assert_eq!(
+        kinds(&app().sidebar_rows()),
+        kinds(&rows(&mockup(), 1)),
+        "the default"
+    );
+    for gap in 0..=3u8 {
+        let a = app_at(&gap_config(gap), (100, 30), mockup());
+        let (_, screen_rows) = screen(&a);
+        let at = |name: &str| {
+            screen_rows
+                .iter()
+                .position(|r| r[..r.len().min(40)].contains(name))
+                .unwrap_or_else(|| panic!("{name}: {screen_rows:#?}"))
+        };
+        let gap = usize::from(gap);
+        // The first space is right under the header's blank row, whatever the gap.
+        assert_eq!(at("terminal-multiplexer"), 3);
+        assert_eq!(at("budget"), 7 + gap);
+        assert_eq!(at(" empty "), 9 + 2 * gap);
+        assert_eq!(at("dotfiles"), 11 + 3 * gap);
+        for (y, row) in screen_rows.iter().enumerate().skip(7).take(gap) {
+            assert_eq!(row[..28].trim(), "", "row {y}");
+        }
+    }
+}
+
+#[test]
+fn the_padding_rows_do_not_hover_click_drag_or_open_a_menu() {
+    let mut a = app();
+    let right = ct::MouseEventKind::Down(ct::MouseButton::Right);
+    // Row 0 is above the header, row 23 under the bottom bar; rows 2 and 21 are the blank rows
+    // around the list.
+    for y in [0, 2, 21, 23] {
+        for x in [0, 2, 5, 20, 27] {
+            assert_eq!(a.hover_at(x, y), None, "({x}, {y})");
+            let outs = run(
+                &mut a,
+                &[
+                    mouse(ct::MouseEventKind::Moved, x, y),
+                    click(x, y),
+                    lift(x, y),
+                    mouse(right, x, y),
+                ],
+            );
+            assert!(outs.is_empty(), "({x}, {y}): {outs:?}");
+            assert_eq!(a.hover, None, "({x}, {y})");
+            assert!(a.context.is_none() && a.menu.is_none(), "({x}, {y})");
+            assert!(a.modal.is_none(), "({x}, {y})");
+            assert!(a.row_press.is_none() && a.row_drag.is_none(), "({x}, {y})");
+            assert!(a.chip_down.is_none(), "({x}, {y})");
+        }
+    }
+    // The rows next to them still act: the header's chips on row 1, the bar's on row 22.
+    assert_eq!(
+        a.hover_at(2, 1),
+        Some(crate::sidebar::Hover::CollapseSidebar)
+    );
+    assert_eq!(a.hover_at(20, 1), Some(crate::sidebar::Hover::NewProject));
+    assert_eq!(a.hover_at(3, 22), Some(crate::sidebar::Hover::New));
+    assert_eq!(a.hover_at(22, 22), Some(crate::sidebar::Hover::Restore));
+    assert_eq!(
+        a.hover_at(5, 3),
+        Some(crate::sidebar::Hover::Row(Sel::Project(ProjectId(1))))
+    );
+    // A press on a chip released on the padding row next to it is no click.
+    run(&mut a, &[click(3, 22), lift(3, 23)]);
+    assert!(a.menu.is_none());
+    run(&mut a, &[click(2, 1), lift(2, 0)]);
+    assert!(!a.sidebar_collapsed);
+}
+
+#[test]
+fn a_sidebar_under_ten_rows_has_no_bar_and_no_padding() {
+    use crate::sidebar::Hover;
+    // 9 rows: the header on row 0, the list from row 2 to the last row.
+    let mut a = app_at(&gap_config(0), (100, 9), mockup());
+    let (_, rows) = screen(&a);
+    assert!(
+        rows[0].starts_with("  «  main      +  New space │"),
+        "{}",
+        rows[0]
+    );
+    assert_eq!(rows[1][..28].trim(), "");
+    assert!(
+        rows[2].starts_with("  terminal-multiplexer   ▾"),
+        "{}",
+        rows[2]
+    );
+    assert!(rows[8].starts_with("  empty "), "{}", rows[8]);
+    assert!(
+        !rows.iter().any(|r| r.starts_with("  +  New ")),
+        "{rows:#?}"
+    );
+    assert_eq!(a.hover_at(2, 0), Some(Hover::CollapseSidebar));
+    assert_eq!(a.hover_at(20, 0), Some(Hover::NewProject));
+    assert_eq!(a.hover_at(5, 1), None);
+    assert_eq!(
+        a.hover_at(5, 2),
+        Some(Hover::Row(Sel::Project(ProjectId(1))))
+    );
+    assert_eq!(
+        a.hover_at(5, 8),
+        Some(Hover::Row(Sel::Project(ProjectId(7))))
+    );
+    assert_eq!(
+        a.hover_at(5, 7),
+        Some(Hover::Row(Sel::Panel(ProjectId(2), PanelId(6))))
+    );
+    assert_eq!(
+        run(&mut a, &[click(5, 4), lift(5, 4)]),
+        [action(Act::FocusPanel { panel: PanelId(4) })]
+    );
+
+    // 10 rows: the padding rows, the header on row 1, the list on rows 3 to 6, the bar on
+    // row 8.
+    let mut a = app_at(&gap_config(0), (100, 10), mockup());
+    let (_, rows) = screen(&a);
+    assert_eq!(rows[0][..28].trim(), "");
+    assert!(
+        rows[1].starts_with("  «  main      +  New space │"),
+        "{}",
+        rows[1]
+    );
+    assert_eq!(rows[2][..28].trim(), "");
+    assert!(
+        rows[3].starts_with("  terminal-multiplexer   ▾"),
+        "{}",
+        rows[3]
+    );
+    assert!(rows[6].starts_with("  ❯  tests"), "{}", rows[6]);
+    assert_eq!(rows[7][..28].trim(), "");
+    assert!(rows[8].starts_with("  +  New "), "{}", rows[8]);
+    assert_eq!(rows[9][..28].trim(), "");
+    assert_eq!(a.hover_at(2, 0), None);
+    assert_eq!(a.hover_at(2, 1), Some(Hover::CollapseSidebar));
+    assert_eq!(
+        a.hover_at(5, 3),
+        Some(Hover::Row(Sel::Project(ProjectId(1))))
+    );
+    assert_eq!(
+        a.hover_at(5, 6),
+        Some(Hover::Row(Sel::Panel(ProjectId(1), PanelId(5))))
+    );
+    assert_eq!(a.hover_at(5, 7), None);
+    assert_eq!(a.hover_at(3, 8), Some(Hover::New));
+    assert_eq!(a.hover_at(3, 9), None);
+    assert_eq!(
+        run(&mut a, &[click(5, 5), lift(5, 5)]),
+        [action(Act::FocusPanel { panel: PanelId(4) })]
+    );
+}
+
+#[test]
+fn the_list_scrolls_between_the_padded_header_and_bar() {
+    // 12 rows: the list is rows 3 to 8, six rows of the 31.
+    let mut a = app_at(&Config::default(), (100, 12), many_panels());
+    let list = |a: &App| -> Vec<String> {
+        let (_, rows) = screen(a);
+        // Nothing of the list is ever drawn on the rows around it.
+        assert_eq!(rows[0][..28].trim(), "", "{rows:#?}");
+        assert!(rows[1].starts_with("  «  main"), "{rows:#?}");
+        assert_eq!(rows[2][..28].trim(), "", "{rows:#?}");
+        assert_eq!(rows[9][..28].trim(), "", "{rows:#?}");
+        assert!(rows[10].starts_with("  +  New "), "{rows:#?}");
+        assert_eq!(rows[11][..28].trim(), "", "{rows:#?}");
+        rows[3..9]
+            .iter()
+            .map(|r| r.chars().take(28).collect::<String>().trim().to_string())
+            .collect()
+    };
+    assert_eq!(
+        list(&a),
+        [
+            "big                    ▾",
+            "❯  p1",
+            "❯  p2",
+            "❯  p3",
+            "❯  p4",
+            "❯  p5"
+        ]
+    );
+    // The wheel moves it three rows a notch, to the last row and no further.
+    run(&mut a, &[mouse(ct::MouseEventKind::ScrollDown, 5, 5)]);
+    assert_eq!(a.sidebar_offset, 3);
+    assert_eq!(
+        list(&a),
+        ["❯  p3", "❯  p4", "❯  p5", "❯  p6", "❯  p7", "❯  p8"]
+    );
+    // A click acts on the row under the pointer after the scroll.
+    assert_eq!(
+        run(&mut a, &[click(5, 3), lift(5, 3)]),
+        [action(Act::FocusPanel { panel: PanelId(3) })]
+    );
+    assert_eq!(
+        run(&mut a, &[click(5, 8), lift(5, 8)]),
+        [action(Act::FocusPanel { panel: PanelId(8) })]
+    );
+    for _ in 0..20 {
+        run(&mut a, &[mouse(ct::MouseEventKind::ScrollDown, 5, 5)]);
+    }
+    assert_eq!(a.sidebar_offset, 31 - 6);
+    assert_eq!(list(&a)[5], "❯  p30");
+    // The selection in sidebar focus brings its row back into the list.
+    run(&mut a, &[prefix(), key(ct::KeyCode::Tab)]);
+    assert_eq!(a.sidebar_offset, 1, "the active panel p1");
+    run(&mut a, &[ch('k')]);
+    assert_eq!(a.sidebar_offset, 0);
+    for _ in 0..7 {
+        run(&mut a, &[ch('j')]);
+    }
+    assert_eq!(a.selection, Some(Sel::Panel(ProjectId(1), PanelId(7))));
+    assert_eq!(a.sidebar_offset, 2);
+    assert_eq!(list(&a)[5], "❯  p7");
 }

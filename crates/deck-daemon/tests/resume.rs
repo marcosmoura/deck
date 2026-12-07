@@ -140,6 +140,7 @@ fn state(root: &Path, terminal: TerminalState) -> StateFile {
         version: 1,
         next_id: 1,
         last_attached: vec![],
+        recent_roots: vec![],
         sessions: vec![SessionState {
             id: SessionId(1),
             name: "main".into(),

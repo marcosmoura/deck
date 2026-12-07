@@ -37,4 +37,4 @@ Selecting text over an image copies the text under it; the image cells are not h
 
 ## How to check
 
-In Ghostty or kitty, run `deck`, then `kitten icat picture.png` in a panel. Print more lines to see the image scroll with the text; open the help (`prefix ?`) over it to see it hidden.
+In Ghostty or kitty, run `deck`, then `kitten icat picture.png` in a panel. Print more lines to see the image scroll with the text; open the command palette (`prefix ?`) over it to see it hidden.

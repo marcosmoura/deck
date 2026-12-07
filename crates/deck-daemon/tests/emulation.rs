@@ -70,6 +70,67 @@ async fn a_background_query_is_answered_with_the_clients_colours_or_a_fallback()
     daemon.stop().await.unwrap();
 }
 
+/// DECK-58 part 13: `ClientMsg::Colors` replaces the colours a client sent in its `Hello`;
+/// with two clients telling different colours, a program is answered with the colours of
+/// the one that was active last.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_query_follows_the_colours_the_client_sends_later() {
+    let daemon = TestDaemon::start().await;
+    let shade = OuterColors {
+        fg: (0xcd, 0xd6, 0xf4),
+        bg: (0x25, 0x25, 0x36),
+    };
+    let mut filled = Client::attach(
+        &daemon.paths.socket,
+        Attach {
+            colors: Some(OuterColors {
+                fg: (1, 2, 3),
+                bg: (16, 32, 48),
+            }),
+            ..Attach::default()
+        },
+    )
+    .await;
+    filled
+        .send(&deck_core::protocol::ClientMsg::Colors(Some(shade)))
+        .await;
+    filled.type_line(READ_COLOR).await;
+    filled.wait_row("GOT:]11;rgb:2525/2525/3636").await;
+    // Unknown again: the fallback.
+    filled
+        .send(&deck_core::protocol::ClientMsg::Colors(None))
+        .await;
+    filled.type_line("clear").await;
+    filled.type_line(READ_COLOR).await;
+    filled.wait_row("GOT:]11;rgb:0000/0000/0000").await;
+
+    // A second client on the same session, with the bordered look's colours: once it types,
+    // the session follows it and programs get its background.
+    let mut bordered = Client::attach(
+        &daemon.paths.socket,
+        Attach {
+            create: false,
+            colors: Some(OuterColors {
+                fg: (0xcd, 0xd6, 0xf4),
+                bg: (0x1e, 0x1e, 0x2e),
+            }),
+            ..Attach::default()
+        },
+    )
+    .await;
+    bordered.type_line("clear").await;
+    bordered.type_line(READ_COLOR).await;
+    bordered.wait_row("GOT:]11;rgb:1e1e/1e1e/2e2e").await;
+    // The first client sends the shade again and types: the answer follows it.
+    filled
+        .send(&deck_core::protocol::ClientMsg::Colors(Some(shade)))
+        .await;
+    filled.type_line("clear").await;
+    filled.type_line(READ_COLOR).await;
+    filled.wait_row("GOT:]11;rgb:2525/2525/3636").await;
+    daemon.stop().await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_clipboard_copy_reaches_only_the_most_recently_active_client() {
     let daemon = TestDaemon::start().await;

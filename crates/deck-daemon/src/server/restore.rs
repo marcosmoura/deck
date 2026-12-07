@@ -52,11 +52,13 @@ fn snapshot(st: &State) -> StateFile {
         .map(|s| (s.last_attach, s.model.id))
         .collect();
     attached.sort();
-    StateFile::new(
+    let mut file = StateFile::new(
         st.next_id + 1,
         attached.into_iter().map(|(_, id)| id).collect(),
         st.sessions.iter().map(|s| &s.model),
-    )
+    );
+    file.recent_roots.clone_from(&st.recent_roots);
+    file
 }
 
 impl Shared {
@@ -115,6 +117,7 @@ impl Shared {
 
         let mut st = self.st();
         st.next_id = file.next_id.saturating_sub(1);
+        st.recent_roots = deck_core::state::clean_recent_roots(file.recent_roots.clone());
         let mut ticks: HashMap<SessionId, u64> = HashMap::new();
         for id in &file.last_attached {
             let tick = st.touch();
@@ -299,7 +302,7 @@ impl Shared {
             &env,
             Some(&spec),
             dir,
-            single_size(DEFAULT_VIEWPORT),
+            single_size(DEFAULT_VIEWPORT, self.gaps()),
             None,
             Place {
                 session: launch.session,

@@ -17,7 +17,7 @@ use crate::convert::image_id_color;
 use crate::diacritics::{DIACRITICS, PLACEHOLDER};
 use crate::graphics::{Images, Pair, delete};
 use crate::icons_tests::render;
-use crate::mirror::tests::{frame, line, no_sidebar, view};
+use crate::mirror::tests::{X0, frame, line, no_sidebar, view};
 use crate::placed::{Canvas, DRAW_BUDGET, LIVE_BUDGET, MAX_CANVAS, Piece, Pixels, Program, canvas};
 
 const CELL: CellPx = CellPx {
@@ -352,8 +352,10 @@ fn cycle(a: &mut App) -> (String, String) {
     )
 }
 
+/// The placeholder in cell `(x, y)` of the terminal's screen, which starts after the padding
+/// column ([`X0`]).
 fn placeholder_at(buf: &ratatui::buffer::Buffer, x: u16, y: u16) -> Option<(u32, usize, usize)> {
-    let cell = &buf[(x, y)];
+    let cell = &buf[(X0 + x, y)];
     let mut chars = cell.symbol().chars();
     if chars.next()? != PLACEHOLDER {
         return None;
@@ -832,7 +834,7 @@ fn an_unknown_or_unready_image_and_another_screen_stay_blank() {
     let blank = |a: &App| {
         let (buf, rows) = render(a);
         assert_eq!(placeholder_at(&buf, 0, 0), None);
-        assert!(rows[0].starts_with(" x"), "{:?}", rows[0]);
+        assert!(rows[0].starts_with("   x"), "{:?}", rows[0]);
     };
     // No virtual placement.
     let mut a = app(&[7]);
@@ -896,17 +898,17 @@ fn the_cells_hold_placeholders_with_their_diacritics_and_the_id() {
         .placed_id(T, &placement(7, 1, 0, 3, 2), a.cell)
         .unwrap();
     let (buf, _) = render(&a);
-    assert_eq!(buf[(0, 0)].symbol(), "a");
+    assert_eq!(buf[(X0, 0)].symbol(), "a");
     for row in 0..2u16 {
         for col in 0..3u16 {
             let got = placeholder_at(&buf, 1 + col, row).unwrap();
             assert_eq!(got, (id, usize::from(row), usize::from(col)));
-            let cell = &buf[(1 + col, row)];
+            let cell = &buf[(X0 + 1 + col, row)];
             assert_eq!(cell.fg, image_id_color(id));
             assert!(cell.modifier.is_empty());
         }
     }
-    assert_eq!(buf[(4, 0)].symbol(), "e");
+    assert_eq!(buf[(X0 + 4, 0)].symbol(), "e");
     assert_eq!(placeholder_at(&buf, 1, 2), None);
 }
 
@@ -934,8 +936,28 @@ fn the_cells_keep_the_background_underneath() {
     cycle(&mut a);
     let (buf, _) = render(&a);
     assert!(placeholder_at(&buf, 0, 0).is_some());
-    assert_eq!(buf[(0, 0)].bg, ratatui::style::Color::Rgb(1, 2, 3));
-    assert_eq!(buf[(1, 0)].symbol(), "y");
+    assert_eq!(buf[(X0, 0)].bg, ratatui::style::Color::Rgb(1, 2, 3));
+    assert_eq!(buf[(X0 + 1, 0)].symbol(), "y");
+}
+
+#[test]
+fn in_the_filled_look_the_cells_sit_on_the_panel_shade() {
+    let mut a = app(&[7]);
+    a.truecolor = true;
+    a.outer = crate::surface::Outer::new(
+        Some((0xcd, 0xd6, 0xf4)),
+        Some((0x1e, 0x1e, 0x2e)),
+        [None; 16],
+    );
+    assert!(a.filled());
+    show(&mut a, &["xyz"], vec![placement(7, 0, 0, 2, 1)]);
+    cycle(&mut a);
+    let (buf, _) = render(&a);
+    let panel = ratatui::style::Color::Rgb(0x25, 0x25, 0x36);
+    for x in 0..2 {
+        assert!(placeholder_at(&buf, x, 0).is_some());
+        assert_eq!(buf[(X0 + x, 0)].bg, panel, "{x}");
+    }
 }
 
 #[test]
@@ -952,13 +974,19 @@ fn placements_are_clipped_at_the_terminal_and_negative_offsets_cut_the_top_left(
     assert_eq!(placeholder_at(&buf, 0, 1).map(|p| (p.1, p.2)), Some((2, 1)));
     assert_eq!(placeholder_at(&buf, 2, 2), None);
 
-    // At the right and bottom edge of the 80×24 area.
+    // At the right and bottom edge of the terminal: 78 columns of the 80×24 area (window
+    // columns 2 to 79, the window's last, so nothing is drawn past it) and 24 rows; the
+    // image's columns 2 to 4 are cut.
     let mut b = app(&[7]);
-    show(&mut b, &[], vec![placement(7, 78, 22, 5, 5)]);
+    show(&mut b, &[], vec![placement(7, 76, 19, 5, 5)]);
     cycle(&mut b);
     let (buf, _) = render(&b);
-    assert!(placeholder_at(&buf, 79, 23).is_some());
-    assert!(placeholder_at(&buf, 78, 22).is_some());
+    assert!(placeholder_at(&buf, 77, 20).is_some());
+    assert!(placeholder_at(&buf, 76, 19).is_some());
+    assert_eq!(
+        placeholder_at(&buf, 77, 23).map(|p| (p.1, p.2)),
+        Some((4, 1))
+    );
 }
 
 #[test]
@@ -985,7 +1013,7 @@ fn a_wide_character_cut_by_the_rectangle_leaves_a_blank_cell() {
     show(&mut a, &["界x"], vec![placement(7, 1, 0, 1, 1)]);
     cycle(&mut a);
     let (buf, _) = render(&a);
-    assert_eq!(buf[(0, 0)].symbol(), " ");
+    assert_eq!(buf[(X0, 0)].symbol(), " ");
     assert!(placeholder_at(&buf, 1, 0).is_some());
     // One cut on its first half: the second is blank.
     let mut b = app(&[7]);
@@ -993,8 +1021,8 @@ fn a_wide_character_cut_by_the_rectangle_leaves_a_blank_cell() {
     cycle(&mut b);
     let (buf, _) = render(&b);
     assert!(placeholder_at(&buf, 0, 0).is_some());
-    assert_eq!(buf[(1, 0)].symbol(), " ");
-    assert_eq!(buf[(2, 0)].symbol(), "x");
+    assert_eq!(buf[(X0 + 1, 0)].symbol(), " ");
+    assert_eq!(buf[(X0 + 2, 0)].symbol(), "x");
 }
 
 #[test]
@@ -1002,12 +1030,12 @@ fn an_image_without_its_outer_image_draws_nothing_and_images_off_draws_the_text(
     let mut a = app(&[]);
     show(&mut a, &["text"], vec![placement(7, 0, 0, 2, 1)]);
     let (_, rows) = render(&a);
-    assert!(rows[0].starts_with("text"));
+    assert!(rows[0].starts_with("  text"));
     let mut b = app(&[7]);
     b.images = None;
     show(&mut b, &["text"], vec![placement(7, 0, 0, 2, 1)]);
     let (_, rows) = render(&b);
-    assert!(rows[0].starts_with("text"));
+    assert!(rows[0].starts_with("  text"));
 }
 
 #[test]
@@ -1020,7 +1048,7 @@ fn a_program_made_placeholder_is_drawn_blank_with_images_on_and_off() {
         }
         show(&mut a, &[&text], vec![]);
         let (buf, rows) = render(&a);
-        assert!(rows[0].starts_with("a b c"), "{on}: {:?}", rows[0]);
+        assert!(rows[0].starts_with("  a b c"), "{on}: {:?}", rows[0]);
         assert!(
             (0..80).all(|x| !buf[(x, 0)].symbol().contains(PLACEHOLDER)),
             "{on}"
@@ -1045,15 +1073,18 @@ fn selecting_over_an_image_shows_the_image_without_the_highlight() {
             now,
         )
     };
-    mouse(ct::MouseEventKind::Down(ct::MouseButton::Left), 0);
-    mouse(ct::MouseEventKind::Drag(ct::MouseButton::Left), 5);
-    mouse(ct::MouseEventKind::Up(ct::MouseButton::Left), 5);
+    mouse(ct::MouseEventKind::Down(ct::MouseButton::Left), X0);
+    mouse(ct::MouseEventKind::Drag(ct::MouseButton::Left), X0 + 5);
+    mouse(ct::MouseEventKind::Up(ct::MouseButton::Left), X0 + 5);
     let (buf, _) = render(&a);
-    assert!(buf[(0, 0)].modifier.contains(Modifier::REVERSED));
-    assert!(buf[(5, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(X0, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(X0 + 5, 0)].modifier.contains(Modifier::REVERSED));
     for x in 2..4 {
         assert!(placeholder_at(&buf, x, 0).is_some());
-        assert!(!buf[(x, 0)].modifier.contains(Modifier::REVERSED), "{x}");
+        assert!(
+            !buf[(X0 + x, 0)].modifier.contains(Modifier::REVERSED),
+            "{x}"
+        );
     }
 }
 
@@ -1084,6 +1115,8 @@ fn a_selected_image_cell_keeps_the_background_under_the_highlight() {
             selection_bg: deck_core::protocol::Color::Rgb(9, 9, 9),
             ..deck_core::theme::Theme::default()
         },
+        // As `no_sidebar`: the screen at (`X0`, 0).
+        padding: false,
         ..deck_core::config::Config::default()
     };
     let mut a = App::new(&config, (80, 24), &[]);
@@ -1095,9 +1128,9 @@ fn a_selected_image_cell_keeps_the_background_under_the_highlight() {
     cycle(&mut a);
     let now = Instant::now();
     for (kind, column) in [
-        (ct::MouseEventKind::Down(ct::MouseButton::Left), 0),
-        (ct::MouseEventKind::Drag(ct::MouseButton::Left), 5),
-        (ct::MouseEventKind::Up(ct::MouseButton::Left), 5),
+        (ct::MouseEventKind::Down(ct::MouseButton::Left), X0),
+        (ct::MouseEventKind::Drag(ct::MouseButton::Left), X0 + 5),
+        (ct::MouseEventKind::Up(ct::MouseButton::Left), X0 + 5),
     ] {
         a.on_event(
             ct::Event::Mouse(ct::MouseEvent {
@@ -1111,10 +1144,10 @@ fn a_selected_image_cell_keeps_the_background_under_the_highlight() {
     }
     let (buf, _) = render(&a);
     let lit = ratatui::style::Color::Rgb(9, 9, 9);
-    assert_eq!(buf[(0, 0)].bg, lit);
-    assert_eq!(buf[(5, 0)].bg, lit);
+    assert_eq!(buf[(X0, 0)].bg, lit);
+    assert_eq!(buf[(X0 + 5, 0)].bg, lit);
     for x in 2..4 {
         assert!(placeholder_at(&buf, x, 0).is_some());
-        assert_ne!(buf[(x, 0)].bg, lit, "{x}");
+        assert_ne!(buf[(X0 + x, 0)].bg, lit, "{x}");
     }
 }

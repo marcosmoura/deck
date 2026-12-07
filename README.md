@@ -37,16 +37,19 @@ Run `deck`. It starts a session in the current directory, or brings back the one
 
 Shortcuts start with `Option+Space` (`⌥Space`): press it, let go, then press the key. `⌥Space ?` lists them all.
 
-| Keys                   | What they do                                   |
-| ---------------------- | ---------------------------------------------- |
-| `⌥Space d`             | Detach (everything keeps running)              |
-| `⌥Space s`             | Switch sessions                                |
-| `⌥Space t` / `x`       | Add a terminal / close it                      |
-| `⌥Space h` `j` `k` `l` | Move between terminals                         |
-| `⌥Space c` / `N`       | New panel with a shell / with a shell or agent |
-| `⌥Space P`             | New space                                      |
-| `⌥Space [`             | Scroll back; `/` searches, `y` copies          |
-| `⌥Space a`             | Jump to the next agent that needs you          |
+| Keys                   | What they do                               |
+| ---------------------- | ------------------------------------------ |
+| `⌥Space d`             | Detach (everything keeps running)          |
+| `⌥Space s`             | New session: a terminal or an agent        |
+| `⌥Space S`             | Switch sessions                            |
+| `⌥Space t` / `x`       | Add a terminal / close it                  |
+| `⌥Space h` `j` `k` `l` | Move between terminals                     |
+| `⌥Space c`             | New panel with a shell                     |
+| `⌥Space r` / `R`       | Rename the panel / the space               |
+| `⌥Space u`             | Resume an agent session                    |
+| `⌥Space o`             | Open a folder as a new space               |
+| `⌥Space v`             | View the history; `/` searches, `y` copies |
+| `⌥Space a`             | Jump to the next agent that needs you      |
 
 The mouse works too: click to focus, drag to resize or reorder, right-click for menus, select to copy.
 

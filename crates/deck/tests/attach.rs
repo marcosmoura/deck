@@ -7,7 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::vte::ansi::Color;
-use support::{Harness, TIMEOUT, TtyMode, wait_until};
+use support::{Harness, TIMEOUT, TtyMode, screen_row, wait_until};
 
 const SIZE: (u16, u16) = (80, 24);
 const DECK: &str = env!("CARGO_BIN_EXE_deck");
@@ -70,8 +70,13 @@ fn the_frame_has_no_status_row() {
     let h = attached();
     let path = h.capture("attached");
     let rows = rows(&h);
-    // A single terminal fills the window: no border, no title, no bar while idle.
-    assert!(rows[0].starts_with('$'), "{}", rows[0]);
+    // A single terminal fills the window but for a padding column on either side: no border,
+    // no title, no bar while idle.
+    assert!(
+        screen_row(&rows[0]).is_some_and(|r| r.starts_with('$')),
+        "{}",
+        rows[0]
+    );
     assert!(!h.screen_text().contains('╭'), "{}", h.screen_text());
     assert!(!h.screen_text().contains("PREFIX"), "{}", h.screen_text());
     assert!(path.is_file());
@@ -90,7 +95,7 @@ fn the_prefix_bar_floats_over_the_last_row_and_esc_brings_the_terminal_back() {
     wait_until("the bar", TIMEOUT, || {
         rows(&h)
             .get(23)
-            .is_some_and(|r| r.contains("PREFIX") && r.contains("? help"))
+            .is_some_and(|r| r.contains("PREFIX") && r.contains("? commands"))
     });
     h.capture("prefix-bar");
     h.send_bytes(b"\x1b");
@@ -138,7 +143,8 @@ fn detaching_keeps_the_shell_and_deck_comes_back_to_it() {
 fn the_shell_follows_the_window_size() {
     let mut h = attached();
     h.send_keys("stty size\r");
-    h.wait_for_text("24 80", TIMEOUT);
+    // 80 columns less the padding column on either side.
+    h.wait_for_text("24 78", TIMEOUT);
     h.resize(100, 30);
     wait_until("the new size", TIMEOUT, || rows(&h).len() == 30);
     // The shell follows once the daemon has resized it.
@@ -146,7 +152,7 @@ fn the_shell_follows_the_window_size() {
     loop {
         h.send_keys("clear; stty size\r");
         std::thread::sleep(Duration::from_millis(200));
-        if h.screen_text().contains("30 100") {
+        if h.screen_text().contains("30 98") {
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{}", h.screen_text());
@@ -172,7 +178,7 @@ fn the_non_breaking_space_arms_the_prefix_and_twice_sends_its_own_bytes() {
     h.send_bytes(b"\xc2\xa0");
     h.wait_for_text("PREFIX", TIMEOUT);
     h.send_keys("z");
-    h.wait_for_text("no binding for z", TIMEOUT);
+    h.wait_for_toast("no binding for z", TIMEOUT);
     h.send_keys("set +m; stty raw -echo; printf 'REA%s\\r\\n' DY; od -An -tx1 -N3 | tr -d ' '\r");
     h.wait_for_text("READY", TIMEOUT);
     h.send_bytes(b"\xc2\xa0\xc2\xa0");
@@ -190,7 +196,7 @@ fn an_unbound_key_after_the_prefix_flashes_and_sends_nothing() {
     let mut h = attached();
     h.send_keys("set +m; stty raw -echo; od -An -tx1 -N1 | tr -d ' '\r");
     prefixed(&mut h, "z");
-    h.wait_for_text("no binding for z", TIMEOUT);
+    h.wait_for_toast("no binding for z", TIMEOUT);
     h.send_keys("a");
     wait_until("the byte of `a`", TIMEOUT, || {
         rows(&h).iter().any(|r| r.contains("61"))
@@ -249,11 +255,10 @@ fn the_prefix_badge_shows_until_the_next_key() {
     wait_until("the badge to go", TIMEOUT, || {
         !h.screen_text().contains("PREFIX")
     });
-    h.wait_for_text("no binding for z", TIMEOUT);
+    h.wait_for_toast("no binding for z", TIMEOUT);
     // The message goes after two seconds.
-    wait_until("the message to go", Duration::from_secs(6), || {
-        !h.screen_text().contains("no binding for z")
-    });
+    h.wait_for_no_toast("no binding for z", Duration::from_secs(6));
+    assert!(!h.screen_text().contains("no binding for z"));
 }
 
 #[test]
@@ -306,7 +311,7 @@ fn sigterm_restores_the_outer_terminal() {
 fn a_tiny_window_shows_only_a_message_and_the_shell_keeps_its_size() {
     let mut h = attached();
     h.send_keys("stty size\r");
-    h.wait_for_text("24 80", TIMEOUT);
+    h.wait_for_text("24 78", TIMEOUT);
     h.resize(15, 4);
     h.wait_for_text("too small", TIMEOUT);
     let text = h.screen_text();
@@ -322,12 +327,14 @@ fn a_tiny_window_shows_only_a_message_and_the_shell_keeps_its_size() {
     wait_until("the size file", TIMEOUT, || {
         fs::read_to_string(&file).is_ok_and(|t| !t.trim().is_empty())
     });
-    assert_eq!(fs::read_to_string(&file).unwrap().trim(), "24 80");
+    assert_eq!(fs::read_to_string(&file).unwrap().trim(), "24 78");
     h.resize(80, 24);
     h.wait_for_text("$", TIMEOUT);
     h.send_keys("clear; stty size\r");
     wait_until("the size back", TIMEOUT, || {
-        rows(&h).iter().any(|r| r.starts_with("24 80"))
+        rows(&h)
+            .iter()
+            .any(|r| screen_row(r).is_some_and(|r| r.starts_with("24 78")))
     });
     prefixed(&mut h, "d");
     assert!(h.wait_for_exit(TIMEOUT).success());
@@ -348,14 +355,15 @@ fn colours_and_attributes_reach_the_screen() {
     h.send_keys("printf '\\033[1;31mred\\033[0m \\033[7mrev\\033[0m'\r");
     h.wait_for_row_start("red rev", TIMEOUT);
     let row = row_of(&h, "red rev");
-    let r = h.cell(row, 0);
+    // The terminal's first column is after the two gap columns.
+    let r = h.cell(row, 2);
     assert_eq!(r.ch, 'r');
     // Deck sets palette colours by index (`38;5;1`), as crossterm writes them.
     assert_eq!(r.fg, Color::Indexed(1));
     assert!(r.bold());
-    assert!(!h.cell(row, 3).bold());
-    assert!(h.cell(row, 4).inverse());
-    assert!(!h.cell(row, 3).inverse());
+    assert!(!h.cell(row, 5).bold());
+    assert!(h.cell(row, 6).inverse());
+    assert!(!h.cell(row, 5).inverse());
 }
 
 #[test]
@@ -366,9 +374,13 @@ fn wide_and_accented_characters_keep_their_columns() {
     h.capture("wide");
     let row = rows(&h)
         .iter()
-        .position(|r| r.starts_with("日本"))
+        .position(|r| screen_row(r).is_some_and(|r| r.starts_with("日本")))
         .expect("the output row");
-    let chars: Vec<char> = [0, 2, 5, 8, 9].iter().map(|c| h.cell(row, *c).ch).collect();
+    // Two columns right of the terminal's own: the gap columns come first.
+    let chars: Vec<char> = [2, 4, 7, 10, 11]
+        .iter()
+        .map(|c| h.cell(row, *c).ch)
+        .collect();
     assert_eq!(chars, ['日', '本', '🙂', 'é', 'x']);
 }
 
@@ -376,12 +388,23 @@ fn wide_and_accented_characters_keep_their_columns() {
 fn programs_get_the_outer_terminals_colours() {
     let query = "set +m; stty -icanon -echo; printf '\\033]11;?\\007'; \
                  dd bs=1 count=24 2>/dev/null | tr -d '\\033\\007'; echo\r";
+    // The bordered look: the outer terminal's own background.
+    let mut h = Harness::builder(SIZE)
+        .colors((0, 0, 0), (255, 255, 255))
+        .config("theme", r#"{ look = "bordered" }"#)
+        .deck();
+    h.wait_for_text("$", TIMEOUT);
+    h.send_keys(query);
+    h.wait_for_text("]11;rgb:ffff/ffff/ffff", TIMEOUT);
+
+    // The filled look: the `panel` shade the program's screen is drawn on, a step darker
+    // than the white background.
     let mut h = Harness::builder(SIZE)
         .colors((0, 0, 0), (255, 255, 255))
         .deck();
     h.wait_for_text("$", TIMEOUT);
     h.send_keys(query);
-    h.wait_for_text("]11;rgb:ffff/ffff/ffff", TIMEOUT);
+    h.wait_for_text("]11;rgb:f5f5/f5f5/f5f5", TIMEOUT);
 
     // A terminal that never answers: the client attaches in time and the fallback is used.
     // (A second client on a running daemon, so only the client's own wait is measured.)
@@ -396,6 +419,28 @@ fn programs_get_the_outer_terminals_colours() {
     assert!(start.elapsed() < Duration::from_secs(1));
     h.send_keys(query);
     h.wait_for_text("]11;rgb:0000/0000/0000", TIMEOUT);
+}
+
+#[test]
+fn on_catppuccin_a_shell_asking_its_background_gets_the_shade_or_the_terminals() {
+    let query = "set +m; stty -icanon -echo; printf '\\033]11;?\\007'; \
+                 dd bs=1 count=24 2>/dev/null | tr -d '\\033\\007'; echo\r";
+    let mocha = ((0xcd, 0xd6, 0xf4), (0x1e, 0x1e, 0x2e));
+    // The filled look: the `panel` shade (#252536) its screen is drawn on.
+    let mut h = Harness::builder(SIZE).colors(mocha.0, mocha.1).deck();
+    h.wait_for_text("$", TIMEOUT);
+    h.send_keys(query);
+    h.wait_for_text("]11;rgb:2525/2525/3636", TIMEOUT);
+    h.capture("osc11-filled");
+    // The bordered look: the terminal's own background (#1e1e2e).
+    let mut h = Harness::builder(SIZE)
+        .colors(mocha.0, mocha.1)
+        .config("theme", r#"{ look = "bordered" }"#)
+        .deck();
+    h.wait_for_text("$", TIMEOUT);
+    h.send_keys(query);
+    h.wait_for_text("]11;rgb:1e1e/1e1e/2e2e", TIMEOUT);
+    h.capture("osc11-bordered");
 }
 
 #[test]
@@ -497,14 +542,14 @@ fn a_smaller_client_draws_the_larger_layout_cropped() {
     let mut big = attached();
     let small = second_client(&big, (40, 12));
     small.wait_for_text("$", TIMEOUT);
-    // The big client types, so its size is the one the shell has: 24 rows of 80 columns,
-    // drawn cropped in the 40x12 window.
+    // The big client types, so its size is the one the shell has: 24 rows of 78 columns (80
+    // less the padding), drawn cropped in the 40x12 window.
     big.send_keys("echo cropped; stty size\r");
-    small.wait_for_row_start("24 80", TIMEOUT);
+    small.wait_for_row_start("24 78", TIMEOUT);
     small.capture("cropped");
     let small_rows = rows(&small);
     assert_eq!(small_rows.len(), 12);
     // The big client still has its own, full layout.
-    big.wait_for_row_start("24 80", TIMEOUT);
+    big.wait_for_row_start("24 78", TIMEOUT);
     assert_eq!(rows(&big).len(), 24);
 }

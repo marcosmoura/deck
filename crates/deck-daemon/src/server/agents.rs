@@ -339,9 +339,15 @@ impl Shared {
         f(&mut model.agent, &mut lock(&handle.agent_rt))
     }
 
-    /// Tells the session's clients about a changed agent state.
+    /// Tells the session's clients about a changed agent state. An agent that started or
+    /// left takes or gives back its terminal's padding, so the terminals are sized again.
     fn agents_changed(self: &Arc<Self>, st: &mut State, sid: SessionId) {
+        let changed = self.apply_sizes(st, sid);
         st.push_view(sid);
+        if !changed.is_empty() {
+            let shots = st.full_shots(sid, Some(&changed));
+            st.push_live(sid, &shots);
+        }
         self.bump();
     }
 }

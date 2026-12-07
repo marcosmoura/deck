@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 08 — The new-panel dialog and the right-click menus
@@ -86,18 +86,18 @@ new-panel and scroll screens of `reference/compare.html`.
 
 ## Acceptance criteria
 
-- [ ] `prefix N`, `n` in sidebar focus, the `New` chip, the collapsed `+` chip and a space's
+- [x] `prefix N`, `n` in sidebar focus, the `New` chip, the collapsed `+` chip and a space's
       `New panel` item all open the same centred dialog over the darkened screen; no anchored
       New menu exists.
-- [ ] The dialog's four rows have their icons and digits; `Enter`, a digit and a click start the
+- [x] The dialog's four rows have their icons and digits; `Enter`, a digit and a click start the
       choice in the right space; `Esc`, `q` and a click outside close it.
-- [ ] The right-click menus open at the pointer with no border, the `element` background and the
+- [x] The right-click menus open at the pointer with no border, the `element` background and the
       selected item's bar, and behave as before.
-- [ ] The bordered look draws the dialog and the menus with a border in the same rects; a click
+- [x] The bordered look draws the dialog and the menus with a border in the same rects; a click
       hits the same item in both looks.
-- [ ] `docs/features/sidebar.md` (the New button, the new-panel dialog, row menus) and
+- [x] `docs/features/sidebar.md` (the New button, the new-panel dialog, row menus) and
       `docs/features/keys.md` (`new_menu`) describe the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -111,3 +111,15 @@ new-panel and scroll screens of `reference/compare.html`.
 ## Notes
 
 - `menu_tests` has 27 tests, many about the anchored position; those go with it.
+- Decisions taken while building it:
+  - The dialog is the kit's `medium` (60 columns) with its top a quarter of the way down, as
+    OpenCode's dialogs; `scr_newdialog`'s 48 columns and top at a third are not followed.
+  - It is a list dialog like the session picker: the darkened backdrop, the topmost-dialog
+    rules, toasts over it, nothing drawn in a window too small for its 8 rows while its keys
+    still work. Its moves go around the ends, as every list of the kit; `Enter` and the digits
+    act at once (no 300 ms delay: that rule is for confirmations).
+  - The collapsed `+` chip and `n` target the selected space as the `New` chip does;
+    `prefix N` the active space.
+  - A right-click menu's item takes its whole row for the mouse in both looks (the bordered
+    look's border columns too), so a click hits the same item in both. Two columns at least
+    separate the longest name from the digit; `Up` and `Down` keep stopping at the ends.

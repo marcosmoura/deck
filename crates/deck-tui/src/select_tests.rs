@@ -13,13 +13,14 @@ use ratatui::style::Modifier;
 use crate::app::{App, Out};
 use crate::draw::draw;
 use crate::grid_tests::app_with;
-use crate::mirror::tests::{frame, line, no_sidebar, view};
+use crate::mirror::tests::{X0, frame, line, no_sidebar, view};
 use crate::select::Unit;
 
 const LEFT: ct::MouseButton = ct::MouseButton::Left;
 const SGR_DRAG: u16 = Modes::MOUSE_DRAG | Modes::SGR_MOUSE;
 
-/// One terminal (id 4, 78×21) at the window's top left, showing `lines` with `modes`.
+/// One terminal (id 4, 78×21) at the window's top left after its padding column (its
+/// screen's column 0 is the window's column [`X0`]), showing `lines` with `modes`.
 fn app(modes: u16, lines: &[&str]) -> App {
     let mut a = App::new(&no_sidebar(), (80, 24), &[]);
     a.on_server(ServerMsg::SessionView(view(None)));
@@ -38,6 +39,8 @@ fn show(a: &mut App, modes: u16, lines: &[&str]) {
     a.on_server(ServerMsg::Frame(f));
 }
 
+/// A mouse event on `cell` of the single terminal's screen: the window's column is the
+/// cell's column after the padding column ([`X0`]).
 fn ev(
     a: &mut App,
     kind: ct::MouseEventKind,
@@ -53,7 +56,7 @@ fn ev(
     a.on_event(
         ct::Event::Mouse(ct::MouseEvent {
             kind,
-            column: cell.0,
+            column: X0 + cell.0,
             row: cell.1,
             modifiers,
         }),
@@ -81,8 +84,8 @@ fn a_drag_selects_and_the_release_copies() {
     let outs = select(&mut a, (6, 0), (5, 1), false);
     assert_eq!(outs, [copied("world\nsecond")]);
     // The floating bar says what was copied.
-    assert_eq!(a.flash.as_ref().unwrap().0, "Copied 12 characters");
-    assert!(!a.flash_error);
+    assert_eq!(a.flash().unwrap().text, "Copied 12 characters");
+    assert!(!a.flash_error());
     // The selection stays drawn after the copy.
     let sel = a.text_sel.as_ref().unwrap();
     let cell = |p: Pos| (p.col, p.row);
@@ -170,9 +173,11 @@ fn a_drag_past_the_screen_is_clamped_to_it() {
 fn a_drag_into_another_terminal_stays_in_its_own() {
     // Two side by side: terminal 31 on the left is focused.
     let mut a = app_with(2, 1);
+    // `select` adds the gap beside the sidebar: window columns 4 and 92 of row 1.
     let outs = select(&mut a, (2, 1), (90, 1), false);
-    // Column 0 is the border: window column 2 is the screen's column 1.
-    assert_eq!(outs, [copied("erm 1")]);
+    // The screen starts at window column 2, after the gap, and on row 1, under the title
+    // row: window column 4 is the screen's column 2, and row 1 its first row.
+    assert_eq!(outs, [copied("rm 1")]);
     let sel = a.text_sel.as_ref().unwrap();
     assert_eq!(sel.terminal, TerminalId(31));
 }
@@ -228,12 +233,13 @@ fn the_selection_is_drawn_reversed() {
     let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
     t.draw(|f| draw(f, &a)).unwrap();
     let buf = t.backend().buffer();
-    // The terminal's screen starts at the window's top left here.
+    // The terminal's screen starts after the padding column here.
     for x in 0..5 {
         assert!(
-            buf[(x, 0)].modifier.contains(Modifier::REVERSED),
+            buf[(X0 + x, 0)].modifier.contains(Modifier::REVERSED),
             "cell {x}"
         );
     }
-    assert!(!buf[(5, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(X0 + 5, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(0, 0)].modifier.contains(Modifier::REVERSED));
 }

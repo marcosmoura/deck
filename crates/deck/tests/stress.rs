@@ -255,8 +255,8 @@ fn flood() {
     // The terminal closes when the program ends: that is the end of the flood.
     let _shell = new_terminal(h.home(), Some(&home_panel), true, &[]);
 
-    // The shell is up and has the focus when its title shows; `#` is not in base64.
-    h.wait_for_text("3 · sh", Duration::from_secs(10));
+    // The shell is up and has the focus when its title row shows; `#` is not in base64.
+    h.wait_for_tiles(3, Duration::from_secs(10));
     std::thread::sleep(Duration::from_millis(500));
     let marks = h.screen_text().matches('#').count();
 
@@ -2696,9 +2696,10 @@ fn client_memory() {
     put("after_visiting_20_panels", client_mib(&h));
 
     h.send_keys("seq 1 100000\r");
-    // The sidebar is on: the output row is `…│100000`, the command line `…│$ seq 1 100000`.
-    h.wait_for_text("│100000", Duration::from_secs(60));
-    h.send_bytes(b"\x1b [");
+    // The sidebar is on: the output row starts with `100000` right after the separator
+    // column, the command line with `$ seq 1 100000`.
+    h.wait_for_panel_row("100000", Duration::from_secs(60));
+    h.send_bytes(b"\x1b v");
     h.wait_for_text("SCROLL", Duration::from_secs(10));
     for _ in 0..300 {
         h.send_bytes(b"\x1b[5~");

@@ -256,6 +256,7 @@ impl Shared {
             exits,
             signals,
             terminals,
+            recent_roots: st.recent_roots.clone(),
             listener_fd: inherited.listener,
             lock_fd: inherited.lock,
             state_lock_fd: inherited.state_lock,
@@ -275,6 +276,7 @@ impl Shared {
         let mut st = self.st();
         st.next_id = file.next_id;
         st.tick = file.tick;
+        st.recent_roots = deck_core::state::clean_recent_roots(file.recent_roots);
         for rec in file.terminals {
             let (id, session) = (rec.id, rec.session);
             match self.adopt_terminal(rec) {
@@ -317,6 +319,24 @@ impl Shared {
         );
         st.notices
             .extend(file.notices.into_iter().map(|n| (n.level, n.text)));
+        // The terminals came with the sizes the old daemon gave them, and it may have laid a
+        // grid out by another rule (before DECK-58 a terminal of a grid was its rect less a
+        // border). Nothing else would lay them out: a client that attaches with the window
+        // the session already follows changes no viewport. So every session's active panel is
+        // laid out here, by this version's `layout::inner`, before the first client attaches;
+        // another panel is laid out when it becomes the active one, as always. A session that
+        // never had a client is laid out in the default viewport, the one its terminals were
+        // started for. A resize goes through the emulator thread and is checked again like
+        // any other (`TermHandle::recheck_pty`), and the nudge that follows starts from the
+        // size it left.
+        let sessions: Vec<SessionId> = st.sessions.iter().map(|s| s.model.id).collect();
+        let resized: usize = sessions
+            .into_iter()
+            .map(|sid| self.apply_sizes(&st, sid).len())
+            .sum();
+        if resized > 0 {
+            tracing::info!("{resized} adopted terminals were resized to this version's layout");
+        }
         drop(st);
 
         let dropped = failed.len();
@@ -411,4 +431,182 @@ fn pause_all(handles: &[Arc<TermHandle>]) -> Result<HashMap<TerminalId, Paused>,
         paused.insert(id, result?);
     }
     Ok(paused)
+}
+
+#[cfg(test)]
+mod tests {
+    use deck_core::layout::Ratios;
+    use deck_core::model::TerminalId;
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+
+    use super::*;
+    use crate::emu::Emu;
+    use crate::handoff::file::tests::sample;
+
+    fn shared(dir: &tempfile::TempDir) -> Arc<Shared> {
+        let path = |name: &str| dir.path().join(name);
+        let paths = crate::DaemonPaths {
+            runtime_dir: dir.path().to_path_buf(),
+            socket: path("deck.sock"),
+            lock: path("deck.lock"),
+            state_dir: dir.path().to_path_buf(),
+            state_lock: path("state.lock"),
+            log_file: path("deck.log"),
+        };
+        let (shared, _shutdown) = Shared::new(
+            paths,
+            deck_core::config::Config::default(),
+            Vec::new(),
+            Arc::new(crate::SystemClock::new()),
+            0,
+            crate::server::Probes {
+                cwd: crate::CwdQuery::default(),
+                foreground: crate::ForegroundQuery::default(),
+                listing: Arc::default(),
+            },
+            Arc::default(),
+        );
+        shared
+    }
+
+    /// A program in a PTY of `cols × rows`, as the old daemon leaves it to the new image:
+    /// the number of the master's descriptor and the child's pid. Nothing here closes the
+    /// descriptor or waits for the child, as nothing does across an exec: the adopting side
+    /// takes both over.
+    fn handed_over(cols: u16, rows: u16) -> (i32, u32) {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("pty");
+        let mut cmd = CommandBuilder::new("/bin/sh");
+        cmd.args(["-c", "sleep 60"]);
+        let child = pair.slave.spawn_command(cmd).expect("child");
+        drop(pair.slave);
+        let fd = pair.master.as_raw_fd().expect("fd");
+        let pid = child.process_id().expect("pid");
+        std::mem::forget(pair.master);
+        std::mem::forget(child);
+        (fd, pid)
+    }
+
+    /// The handoff of a session whose one panel has two running terminals of these sizes
+    /// (columns, rows), following `viewport`.
+    fn two_terminals(viewport: Option<(u16, u16)>, sizes: [(u16, u16); 2]) -> HandoffFile {
+        let mut file = sample();
+        let session = &mut file.sessions[0];
+        session.viewport = viewport;
+        session.cell = None;
+        let panel = &mut session.model.projects[0].panels[0];
+        let mut first = panel.terminals[0].clone();
+        first.exit_status = None;
+        first.keep = false;
+        let mut second = first.clone();
+        second.id = TerminalId(5);
+        panel.terminals = vec![first, second];
+        panel.ratios = Ratios::default_for(2);
+        let mut rec = file.terminals[0].clone();
+        file.terminals = [4, 5]
+            .into_iter()
+            .zip(sizes)
+            .map(|(id, (cols, rows))| {
+                let (fd, pid) = handed_over(cols, rows);
+                rec.id = TerminalId(id);
+                rec.fd = Some(fd);
+                rec.pid = Some(pid);
+                rec.cols = cols;
+                rec.rows = rows;
+                rec.cell = None;
+                rec.reaped = None;
+                rec.exited = None;
+                rec.snapshot = Emu::new(cols, rows, 100).expect("emulator").snapshot();
+                rec.held = Vec::new();
+                rec.clone()
+            })
+            .collect();
+        file
+    }
+
+    /// The PTY's size and the emulator's, which must agree.
+    fn sizes(handles: &[Arc<TermHandle>]) -> Vec<Option<(u16, u16)>> {
+        handles
+            .iter()
+            .map(|h| {
+                let pty = h.pty_size().map(|(size, _)| size);
+                let emu = h.with_emu(|e| e.size());
+                (pty == emu).then_some(pty).flatten()
+            })
+            .collect()
+    }
+
+    async fn adopt(shared: &Arc<Shared>, file: HandoffFile) -> Adopted {
+        let adopting = Arc::clone(shared);
+        tokio::task::spawn_blocking(move || adopting.adopt(file))
+            .await
+            .expect("adopt")
+    }
+
+    /// A daemon from before DECK-58 sized a terminal of a grid as its rect less a border.
+    /// The image that takes over lays the panel out by its own rule at once: no client and
+    /// no action is needed for the PTYs to have `layout::inner`'s sizes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adopted_terminals_get_this_versions_sizes_without_a_client() {
+        let dir = tempfile::tempdir().expect("dir");
+        let shared = shared(&dir);
+        // Two side by side in 100×24: rects of 50×24, so 48×22 each by the old rule.
+        let old = [(48, 22), (48, 22)];
+        let adopted = adopt(&shared, two_terminals(Some((100, 24)), old)).await;
+        assert_eq!((adopted.live.len(), adopted.dropped), (2, 0));
+        // Part 13's geometry: the 98×24 grid right of the two gap columns beside the sidebar,
+        // in tracks of 49; the left one loses its title row and its two gap columns, the right
+        // one its title row.
+        let want = [Some((43, 21)), Some((45, 21))];
+        assert_eq!(sizes(&adopted.live), want);
+
+        // The nudge every adopted terminal gets, and the checks that follow a resize, end on
+        // the same sizes: the resize is not lost and not undone.
+        let rt = tokio::runtime::Handle::current();
+        for terminal in &adopted.live {
+            terminal.nudge_pty(&rt);
+        }
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert_eq!(sizes(&adopted.live), want);
+        for terminal in &adopted.live {
+            terminal.hang_up();
+        }
+    }
+
+    /// A session no client ever attached to has no viewport: it is laid out in the default
+    /// one, which its terminals were started for.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_adopted_session_without_a_viewport_is_laid_out_in_the_default_one() {
+        let dir = tempfile::tempdir().expect("dir");
+        let shared = shared(&dir);
+        // Two side by side in 80×24, by the old rule.
+        let old = [(38, 22), (38, 22)];
+        let adopted = adopt(&shared, two_terminals(None, old)).await;
+        assert_eq!((adopted.live.len(), adopted.dropped), (2, 0));
+        // The 78×24 grid right of the gap beside the sidebar, in tracks of 39.
+        assert_eq!(sizes(&adopted.live), [Some((33, 21)), Some((35, 21))]);
+        for terminal in &adopted.live {
+            terminal.hang_up();
+        }
+    }
+
+    /// A handoff between two builds of this version: the sizes are this version's already
+    /// and stay as they are.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn adopted_terminals_with_this_versions_sizes_keep_them() {
+        let dir = tempfile::tempdir().expect("dir");
+        let shared = shared(&dir);
+        let same = [(43, 21), (45, 21)];
+        let adopted = adopt(&shared, two_terminals(Some((100, 24)), same)).await;
+        assert_eq!(sizes(&adopted.live), [Some((43, 21)), Some((45, 21))]);
+        for terminal in &adopted.live {
+            terminal.hang_up();
+        }
+    }
 }

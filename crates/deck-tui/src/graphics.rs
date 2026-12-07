@@ -29,6 +29,7 @@ use crate::colors::{Palette, Rgb};
 use crate::convert::{self, Resolved};
 use crate::diacritics::{PLACEHOLDER, diacritic};
 use crate::placed::Program;
+use crate::surface::{DEFAULT_BG, DEFAULT_FG, Outer};
 use crate::tier::Tier;
 
 /// Synchronized output (mode 2026) around a frame; a terminal without it ignores both.
@@ -42,28 +43,6 @@ pub(crate) const LAST_ID: u32 = 0x00FF_FFFF;
 const SIDE: usize = 64;
 /// The largest payload of one chunk, in base64 bytes.
 const CHUNK: usize = 4096;
-/// The foreground assumed when the terminal did not answer OSC 10.
-const DEFAULT_FG: Rgb = (0xc0, 0xc0, 0xc0);
-
-/// The standard xterm values of the 16 base colours, for an index the terminal did not give.
-const XTERM: [Rgb; 16] = [
-    (0x00, 0x00, 0x00),
-    (0xcd, 0x00, 0x00),
-    (0x00, 0xcd, 0x00),
-    (0xcd, 0xcd, 0x00),
-    (0x00, 0x00, 0xee),
-    (0xcd, 0x00, 0xcd),
-    (0x00, 0xcd, 0xcd),
-    (0xe5, 0xe5, 0xe5),
-    (0x7f, 0x7f, 0x7f),
-    (0xff, 0x00, 0x00),
-    (0x00, 0xff, 0x00),
-    (0xff, 0xff, 0x00),
-    (0x5c, 0x5c, 0xff),
-    (0xff, 0x00, 0xff),
-    (0x00, 0xff, 0xff),
-    (0xff, 0xff, 0xff),
-];
 
 /// Whether icons are drawn as images: the outer terminal is Ghostty or
 /// kitty (by `TERM`, `TERM_PROGRAM` or `KITTY_WINDOW_ID`), not behind tmux, Zellij, screen or
@@ -120,6 +99,12 @@ pub fn mask(icon: Icon) -> Option<&'static [u8; MASK_LEN]> {
         Icon::Resume => include_bytes!("../assets/icons/resume.mask"),
         Icon::CollapseSidebar => include_bytes!("../assets/icons/collapse_sidebar.mask"),
         Icon::ExpandSidebar => include_bytes!("../assets/icons/expand_sidebar.mask"),
+        Icon::LayoutTwo => include_bytes!("../assets/icons/layout_two.mask"),
+        Icon::LayoutThree => include_bytes!("../assets/icons/layout_three.mask"),
+        Icon::LayoutGrid => include_bytes!("../assets/icons/layout_grid.mask"),
+        Icon::Folder => include_bytes!("../assets/icons/folder.mask"),
+        Icon::FolderOpen => include_bytes!("../assets/icons/folder_open.mask"),
+        Icon::GitMark => include_bytes!("../assets/icons/git_mark.mask"),
         Icon::DropTarget => return None,
     })
 }
@@ -252,9 +237,7 @@ pub fn delete(id: u32) -> Vec<u8> {
 /// and the ones not sent yet.
 #[derive(Debug)]
 pub struct Images {
-    fg: Option<Rgb>,
-    bg: Option<Rgb>,
-    palette: Palette,
+    outer: Outer,
     ids: HashMap<Pair, u32>,
     /// Ids in the order they were given, to send and to delete.
     pub(crate) order: Vec<(u32, Pair)>,
@@ -271,9 +254,7 @@ pub struct Images {
 impl Images {
     pub fn new(fg: Option<Rgb>, bg: Option<Rgb>, palette: Palette) -> Self {
         Self {
-            fg,
-            bg,
-            palette,
+            outer: Outer::new(fg, bg, palette),
             ids: HashMap::new(),
             order: Vec::new(),
             sent: 0,
@@ -288,36 +269,13 @@ impl Images {
     /// fallback. Images tinted with the old colours are no longer asked for, so the next
     /// draws send new ones and delete the old. Returns whether anything changed.
     pub fn learn_colors(&mut self, fg: Option<Rgb>, bg: Option<Rgb>, palette: &Palette) -> bool {
-        let before = (self.fg, self.bg, self.palette);
-        self.fg = fg.or(self.fg);
-        self.bg = bg.or(self.bg);
-        for (slot, late) in self.palette.iter_mut().zip(palette) {
-            *slot = late.or(*slot);
-        }
-        before != (self.fg, self.bg, self.palette)
+        self.outer.learn(fg, bg, palette)
     }
 
     /// `color` as RGB: its own value, or the outer terminal's answer for the default
-    /// foreground and the 16 base colours.
+    /// foreground and the 16 base colours ([`Outer::resolve`]).
     pub fn resolve(&self, color: Color) -> Rgb {
-        let base = |n: usize| {
-            self.palette
-                .get(n)
-                .copied()
-                .flatten()
-                .or_else(|| XTERM.get(n).copied())
-                .unwrap_or(DEFAULT_FG)
-        };
-        match convert::classify(color) {
-            Resolved::Rgb(r, g, b) => (r, g, b),
-            Resolved::Default => self.fg.unwrap_or(DEFAULT_FG),
-            Resolved::Indexed(n @ 0..=15) => base(usize::from(n)),
-            Resolved::Indexed(n @ 16..=231) => cube(n),
-            Resolved::Indexed(n) => {
-                let v = 8 + 10 * (n - 232);
-                (v, v, v)
-            }
-        }
+        self.outer.resolve(color)
     }
 
     /// How an image is drawn in a cell styled `style`: the tint (the colour the text shows,
@@ -339,8 +297,8 @@ impl Images {
         };
         let (text, back) = if reversed {
             (
-                outer(bg, self.bg, (0, 0, 0)),
-                outer(fg, self.fg, DEFAULT_FG),
+                outer(bg, self.outer.bg, DEFAULT_BG),
+                outer(fg, self.outer.fg, DEFAULT_FG),
             )
         } else {
             (fg, bg)
@@ -419,14 +377,6 @@ impl Images {
         }
         if any { out.flush() } else { Ok(()) }
     }
-}
-
-/// An entry of the 6x6x6 cube (16 to 231).
-fn cube(n: u8) -> Rgb {
-    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
-    let i = usize::from(n - 16);
-    let level = |k: usize| LEVELS.get(k).copied().unwrap_or(0);
-    (level(i / 36), level(i / 6 % 6), level(i % 6))
 }
 
 impl App {

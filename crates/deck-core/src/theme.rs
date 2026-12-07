@@ -62,6 +62,30 @@ pub enum ThemeColor {
 
 const COLOR_HELP: &str =
     "expected \"default\", a colour name, an integer 0 to 255, \"#rrggbb\" or a role name";
+const SHADE_HELP: &str = "expected \"default\", a colour name, an integer 0 to 255 or \"#rrggbb\"";
+
+/// The keys of the filled look's shades, in the order [`Theme::parse`] reads them. They are
+/// not roles: they take no role name, and no role may name them.
+const SHADES: [&str; 3] = ["panel", "element", "selected"];
+
+/// A shade as written in the config: a colour, never a role name.
+fn shade(value: &Value) -> Result<Color, String> {
+    match ThemeColor::from_value(value) {
+        Ok(ThemeColor::Default) => Ok(Color::Default),
+        Ok(ThemeColor::Indexed(n)) => Ok(Color::Indexed(n)),
+        Ok(ThemeColor::Rgb(r, g, b)) => Ok(Color::Rgb(r, g, b)),
+        Ok(ThemeColor::Role(name)) => Err(format!(
+            "`{name}` is a role, and a shade takes no role name; {SHADE_HELP}"
+        )),
+        Err(message) => Err(match value {
+            Value::String(text) if !text.starts_with('#') => {
+                format!("unknown colour `{text}`; {SHADE_HELP}")
+            }
+            Value::String(_) | Value::Integer(_) => message,
+            _ => SHADE_HELP.to_string(),
+        }),
+    }
+}
 
 impl ThemeColor {
     /// Parses `"default"`, an ANSI name, `"#rrggbb"` or a role name.
@@ -120,6 +144,26 @@ impl BorderStyle {
     }
 }
 
+/// How deck's surfaces are drawn (`[theme] look`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Look {
+    /// Shaded surfaces where the outer terminal can show them, lines where it cannot.
+    #[default]
+    Auto,
+    /// Lines, whatever the outer terminal can show.
+    Bordered,
+}
+
+impl Look {
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "auto" => Some(Self::Auto),
+            "bordered" => Some(Self::Bordered),
+            _ => None,
+        }
+    }
+}
+
 /// A `[theme]` value that cannot be used; `key` is its full name, e.g. `theme.accent`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeError {
@@ -157,6 +201,16 @@ pub struct Theme {
     pub search_current_fg: Color,
     pub search_current_bg: Color,
     pub border_style: BorderStyle,
+    /// Whether the config sets `muted` to something other than its default. Left out, or
+    /// written as the default (`"bright-black"` or `8`, as in the default config deck printed
+    /// before the filled look), `muted` holds bright black and the filled look draws muted
+    /// text in a grey it computes instead.
+    pub muted_set: bool,
+    pub look: Look,
+    /// The filled look's shades; `None` is mixed from the outer terminal's colours.
+    pub panel: Option<Color>,
+    pub element: Option<Color>,
+    pub selected: Option<Color>,
 }
 
 /// The default of each role, in the order of [`ROLES`].
@@ -263,6 +317,11 @@ impl Theme {
             search_current_fg,
             search_current_bg,
             border_style,
+            muted_set: false,
+            look: Look::Auto,
+            panel: None,
+            element: None,
+            selected: None,
         }
     }
 
@@ -270,6 +329,8 @@ impl Theme {
     pub fn parse(table: &Table, warnings: &mut Vec<Warning>) -> Result<Self, ThemeError> {
         let mut raw = DEFAULTS;
         let mut border_style = BorderStyle::Rounded;
+        let mut look = Look::Auto;
+        let mut shades = [None; 3];
         for (key, value) in table {
             let path = format!("theme.{key}");
             if let Some((_, slot)) = ROLES
@@ -280,7 +341,21 @@ impl Theme {
                 *slot = ThemeColor::from_value(value).map_err(|m| bad(&path, m))?;
                 continue;
             }
+            if let Some((_, slot)) = SHADES
+                .into_iter()
+                .zip(&mut shades)
+                .find(|(name, _)| name == key)
+            {
+                *slot = Some(shade(value).map_err(|m| bad(&path, m))?);
+                continue;
+            }
             match key.as_str() {
+                "look" => {
+                    look = value
+                        .as_str()
+                        .and_then(Look::parse)
+                        .ok_or_else(|| bad(&path, "expected \"auto\" or \"bordered\""))?;
+                }
                 "border_style" => {
                     border_style =
                         value.as_str().and_then(BorderStyle::parse).ok_or_else(|| {
@@ -299,7 +374,20 @@ impl Theme {
                 _ => warnings.push(Warning::unknown_key(&path)),
             }
         }
-        Ok(Self::from_parts(resolve(&raw)?, border_style))
+        let [panel, element, selected] = shades;
+        // As written, not as resolved: a role name counts as set, the default does not.
+        let muted_set = ROLES
+            .into_iter()
+            .zip(raw.iter().zip(&DEFAULTS))
+            .any(|(role, (written, default))| role == "muted" && written != default);
+        Ok(Self {
+            muted_set,
+            look,
+            panel,
+            element,
+            selected,
+            ..Self::from_parts(resolve(&raw)?, border_style)
+        })
     }
 }
 
@@ -449,6 +537,144 @@ mod tests {
             "{}",
             err.message
         );
+    }
+
+    #[test]
+    fn the_look_parses_and_a_bad_one_names_its_key() {
+        assert_eq!(Theme::default().look, Look::Auto);
+        assert_eq!(parse("").unwrap().look, Look::Auto);
+        assert_eq!(parse("look = \"auto\"").unwrap().look, Look::Auto);
+        assert_eq!(parse("look = \"bordered\"").unwrap().look, Look::Bordered);
+        for text in ["look = \"filled\"", "look = \"Auto\"", "look = 1"] {
+            let err = parse(text).unwrap_err();
+            assert_eq!(err.key, "theme.look", "{text}");
+            assert_eq!(err.message, "expected \"auto\" or \"bordered\"");
+        }
+    }
+
+    #[test]
+    fn the_shades_are_unset_by_default_and_take_every_colour_form() {
+        let t = Theme::default();
+        assert_eq!((t.panel, t.element, t.selected), (None, None, None));
+        let t = parse(
+            r##"
+            panel = "#252536"
+            element = 236
+            selected = "bright-black"
+            "##,
+        )
+        .unwrap();
+        assert_eq!(t.panel, Some(Color::Rgb(0x25, 0x25, 0x36)));
+        assert_eq!(t.element, Some(Color::Indexed(236)));
+        assert_eq!(t.selected, Some(Color::Indexed(8)));
+        // One alone leaves the others mixed; `default` is the terminal's own background.
+        let t = parse("element = \"default\"").unwrap();
+        assert_eq!(
+            (t.panel, t.element, t.selected),
+            (None, Some(Color::Default), None)
+        );
+        // The roles are untouched by them.
+        assert_eq!(Theme { element: None, ..t }, Theme::default());
+    }
+
+    #[test]
+    fn a_shade_takes_no_role_name_and_no_role_names_a_shade() {
+        for shade in SHADES {
+            // A role name given to a shade.
+            let err = parse(&format!("{shade} = \"accent\"")).unwrap_err();
+            assert_eq!(err.key, format!("theme.{shade}"));
+            assert!(
+                err.message.contains("`accent` is a role"),
+                "{}",
+                err.message
+            );
+            // The other bad values name the key too.
+            for value in ["\"purple\"", "\"#12345\"", "256", "1.5", "\"panel\""] {
+                let err = parse(&format!("{shade} = {value}")).unwrap_err();
+                assert_eq!(err.key, format!("theme.{shade}"), "{value}");
+                assert!(!err.message.contains("or a role name"), "{}", err.message);
+            }
+            // A role naming a shade: the shade is not a role.
+            let err = parse(&format!("accent = \"{shade}\"")).unwrap_err();
+            assert_eq!(err.key, "theme.accent");
+            assert!(err.message.contains("unknown colour or role"));
+            assert!(!ROLES.contains(&shade));
+        }
+    }
+
+    #[test]
+    fn muted_records_whether_the_config_set_it() {
+        assert!(!Theme::default().muted_set);
+        let unset = parse("accent = 5").unwrap();
+        assert!(!unset.muted_set);
+        assert_eq!(unset.muted, Color::Indexed(8));
+        let set = parse("muted = \"#808080\"").unwrap();
+        assert!(set.muted_set);
+        assert_eq!(set.muted, Color::Rgb(0x80, 0x80, 0x80));
+        // Written as its default, in either form, it counts as unset: the default config
+        // deck printed before the filled look has that line.
+        for default in ["muted = \"bright-black\"", "muted = 8"] {
+            let t = parse(default).unwrap();
+            assert!(!t.muted_set, "{default}");
+            assert_eq!(t, Theme::default(), "{default}");
+        }
+        // Anything else is set: another name or index, a colour (also bright black's own
+        // xterm value, the way to force it) and a role name, whatever it resolves to.
+        for set in [
+            "muted = \"white\"",
+            "muted = 7",
+            "muted = 244",
+            "muted = \"default\"",
+            "muted = \"#7f7f7f\"",
+            "muted = \"accent\"",
+            "muted = \"border\"",
+        ] {
+            assert!(parse(set).unwrap().muted_set, "{set}");
+        }
+        assert_eq!(
+            parse("muted = \"border\"").unwrap().muted,
+            Color::Indexed(8)
+        );
+        // A role that names `muted` resolves as before, set or not.
+        assert_eq!(parse("title = \"muted\"").unwrap().title, Color::Indexed(8));
+        let t = parse("muted = 3\ntitle = \"muted\"").unwrap();
+        assert_eq!(t.title, Color::Indexed(3));
+    }
+
+    #[test]
+    fn a_theme_survives_the_wire_with_and_without_the_new_values() {
+        let plain = Theme::default();
+        let full = parse(
+            r##"
+            look = "bordered"
+            muted = "#808080"
+            panel = "#252536"
+            element = 236
+            selected = "default"
+            "##,
+        )
+        .unwrap();
+        assert_ne!(plain, full);
+        for theme in [plain, full] {
+            let bytes = postcard::to_stdvec(&theme).unwrap();
+            assert_eq!(postcard::from_bytes::<Theme>(&bytes).unwrap(), theme);
+            // Inside a config, as the daemon sends it.
+            let config = crate::config::Config {
+                theme: theme.clone(),
+                ..crate::config::Config::default()
+            };
+            let msg = crate::protocol::ServerMsg::Config(Box::new(config));
+            let framed = crate::protocol::encode(&msg).unwrap();
+            let bytes = postcard::to_stdvec(&msg).unwrap();
+            assert!(framed.ends_with(&bytes));
+            assert_eq!(
+                postcard::from_bytes::<crate::protocol::ServerMsg>(&bytes).unwrap(),
+                msg
+            );
+        }
+        // The new fields are on the wire: a theme without them is shorter.
+        let short = postcard::to_stdvec(&Theme::default()).unwrap();
+        assert!(postcard::from_bytes::<Theme>(&short[..short.len() - 5]).is_err());
     }
 
     #[test]

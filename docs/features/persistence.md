@@ -5,6 +5,7 @@ Sessions survive the daemon stopping: after `deck kill-server`, a crash, a logou
 ## What comes back
 
 - Sessions, spaces, panels and terminals with their ids, names, order, grid ratios, the focused terminal of each panel, the active space and panel of each session, collapsed spaces, and which session was attached last (the session picker's order).
+- The [directory picker](sidebar.md#the-directory-picker)'s recent directories: the roots of the last 20 spaces made (by any client, `deck new-space` or a new session), most recent first, without repeats. A `deck upgrade` keeps them too. A file from a deck that did not keep them loads with none. A directory that is gone stays in the list and is left out of what the picker shows, so it comes back if the directory does; a root that is not valid UTF-8 is not saved, so it is gone after a restart (an upgrade keeps it).
 - Every terminal starts again with a fresh process: a shell, or the explicit program and arguments it was started with. Shells start in the directory they were last in (see [Where a shell is](#where-a-shell-is)). If that directory is gone, in the space's directory; if that is gone too, in your home directory.
 - A terminal that cannot start (its program no longer exists) is dropped and the next client shows a notice naming its space and panel (the log names them by id only); its panel goes if it was the only terminal. A restored terminal that fails at once is removed the same way, and its session stays.
 

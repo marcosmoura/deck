@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 02 — The sidebar's padding and the gap between spaces
@@ -64,14 +64,14 @@ A sidebar 28 columns wide and 30 rows tall, in today's colours:
 
 ## Acceptance criteria
 
-- [ ] The header is on row 1 and the chips on the row before last, expanded and collapsed; a
+- [x] The header is on row 1 and the chips on the row before last, expanded and collapsed; a
       click on a padding row does nothing.
-- [ ] A sidebar under 10 rows draws no bottom bar and no padding.
-- [ ] `sidebar_space_gap` defaults to 1, and 0 to 3 still work.
-- [ ] A click, a right click, a drag and the tooltip still act on the row under the pointer.
-- [ ] `docs/features/sidebar.md` (the drawing, the collapsed strip, the configuration) and
+- [x] A sidebar under 10 rows draws no bottom bar and no padding.
+- [x] `sidebar_space_gap` defaults to 1, and 0 to 3 still work.
+- [x] A click, a right click, a drag and the tooltip still act on the row under the pointer.
+- [x] `docs/features/sidebar.md` (the drawing, the collapsed strip, the configuration) and
       `docs/features/config.md` describe the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 

@@ -1,5 +1,5 @@
 //! Antigravity (`agy`), end to end: a fake agent on `PATH`, hook events through
-//! `deck agent-event`, the New menu and the restore column, all on a scratch `HOME` with
+//! `deck agent-event`, the new-panel dialog and the restore column, all on a scratch `HOME` with
 //! fixture transcripts. No real `agy`, account or transcript of the user's is used.
 
 #![allow(
@@ -20,7 +20,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
-use support::{Harness, TIMEOUT, wait_until};
+use support::{Harness, TIMEOUT, ToastLevel, wait_until};
 
 const SIZE: (u16, u16) = (100, 24);
 const PREFIX: &[u8] = b"\x1b ";
@@ -146,14 +146,7 @@ impl Sandbox {
 }
 
 fn rows(h: &Harness) -> Vec<String> {
-    h.screen_text().lines().map(str::to_string).collect()
-}
-
-fn row_of(h: &Harness, text: &str) -> usize {
-    rows(h)
-        .iter()
-        .position(|row| row.contains(text))
-        .unwrap_or_else(|| panic!("{text:?} not on the screen:\n{}", h.screen_text()))
+    h.rows()
 }
 
 /// The terminal of the first panel, from `deck ls --json`.
@@ -171,19 +164,23 @@ fn agent_json(h: &Harness) -> Value {
     doc["sessions"][0]["spaces"][0]["panels"][0]["terminals"][0]["agent"].clone()
 }
 
+/// The row of the first panel: under the sidebar's padding row, the header, its blank row and
+/// the space's row.
+const PANEL: usize = 4;
+
 /// The status glyph of the first panel's row.
 fn status_cell(h: &Harness) -> Option<char> {
-    rows(h).get(3)?.chars().nth(STATUS)
+    rows(h).get(PANEL)?.chars().nth(STATUS)
 }
 
 /// The activity line under the first panel's row, from column 4 to the margin.
 fn activity_line(h: &Harness) -> String {
     rows(h)
-        .get(4)
+        .get(PANEL + 1)
         .map_or("", String::as_str)
         .chars()
         .take(28)
-        .skip(4)
+        .skip(5)
         .collect::<String>()
         .trim_end()
         .to_string()
@@ -224,7 +221,7 @@ fn agy_hook_events_move_the_status_and_the_activity_line() {
         .builder(SIZE)
         .env("DECK_TEST_AGENT_POLL_MS", "100")
         .deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h.send_keys("agy\r");
     h.wait_for_text("agent-ready", TIMEOUT);
     let terminal = terminal_id(&h);
@@ -232,7 +229,7 @@ fn agy_hook_events_move_the_status_and_the_activity_line() {
         let agent = agent_json(&h);
         agent["kind"] == "antigravity" && agent["source"] == "process"
     });
-    let starts = |h: &Harness| rows(h)[3].starts_with(" ✦  ");
+    let starts = |h: &Harness| rows(h)[PANEL].starts_with("  ✦  ");
     wait_until("the program icon", TIMEOUT, || starts(&h));
 
     // PreInvocation: working, with the first prompt and the thinking line.
@@ -272,7 +269,7 @@ fn agy_hook_events_move_the_status_and_the_activity_line() {
     });
     wait_until("the waiting mark", TIMEOUT, || status_cell(&h) == Some('!'));
     wait_until("the activity line", TIMEOUT, || {
-        activity_line(&h) == "asking: Which database?"
+        activity_line(&h) == "asking: Which databas…"
     });
     assert!(starts(&h));
     h.capture("agy-waiting");
@@ -294,39 +291,41 @@ fn agy_hook_events_move_the_status_and_the_activity_line() {
 }
 
 #[test]
-fn the_new_menu_starts_agy_and_a_missing_one_flashes() {
+fn the_new_panel_dialog_starts_agy_and_a_missing_one_flashes() {
     let sb = Sandbox::new();
     sb.agy();
     sb.empty_opencode();
     let mut h = sb.builder(SIZE).deck();
-    h.wait_for_text("│$", TIMEOUT);
-    prefixed(&mut h, "N");
-    h.wait_for_text("Antigravity", TIMEOUT);
-    h.wait_for_text("✦  Antigravity   4", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
+    prefixed(&mut h, "s");
+    // The new-panel dialog's last row: the icon, the name, the digit at the right.
+    wait_until("the Antigravity row", TIMEOUT, || {
+        rows(&h).iter().any(|row| {
+            row.find("✦  Antigravity")
+                .is_some_and(|at| row[at..].trim_end().ends_with(" 4"))
+        })
+    });
     h.capture("new-menu-antigravity");
     h.send_keys("4");
     h.wait_for_text("agent-ready", TIMEOUT);
     wait_until("the antigravity row", TIMEOUT, || {
-        rows(&h).iter().any(|row| row.starts_with(" ✦  "))
+        rows(&h).iter().any(|row| row.starts_with("  ✦  "))
     });
     h.capture("new-menu-started-agy");
 
-    // Without the program the daemon refuses and the client flashes the exact text.
+    // Without the program the daemon refuses and the client shows the exact text in a toast.
     let missing = Sandbox::new();
     let mut h = missing.builder(SIZE).deck();
-    h.wait_for_text("│$", TIMEOUT);
-    prefixed(&mut h, "N");
+    h.wait_for_shell(TIMEOUT);
+    prefixed(&mut h, "s");
     h.wait_for_text("Antigravity", TIMEOUT);
     h.send_keys("4");
     let flash = "\"agy\" not found in PATH (set [agents.antigravity] command)";
-    h.wait_for_text(flash, TIMEOUT);
+    let toast = h.wait_for_toast(flash, TIMEOUT);
     h.capture("new-menu-agy-missing");
-    assert_eq!(
-        rows(&h).iter().filter(|row| row.contains(flash)).count(),
-        1,
-        "one flash, one panel area: {}",
-        h.screen_text()
-    );
+    assert_eq!(toast.level, ToastLevel::Error);
+    assert_eq!(toast.text(), flash);
+    assert_eq!(h.toasts().len(), 1, "one toast: {}", h.screen_text());
 }
 
 #[test]
@@ -342,41 +341,47 @@ fn the_restore_column_lists_and_resumes_the_conversation() {
         4 * 3600,
     );
 
-    // Wide: the third column, with a two-line row.
+    // The third group of the list, the only one with a session: it is the selected one. The
+    // wait is on the whole list in its places, so a frame read while it is redrawn after a
+    // late answer is never taken for it.
+    let loaded = |h: &Harness| {
+        h.wait_for_list("every agent's answer", TIMEOUT, |list| {
+            list.heading("Antigravity 1")
+                .is_some_and(|(row, _)| row == list.first_row + 6)
+                && list.heading("Claude Code 0").is_some()
+                && list.heading("OpenCode 0").is_some()
+                && list.rows.len() == 1
+                && list.rows.first().is_some_and(|r| r.selected)
+                && list.notes == ["no sessions", "no sessions"]
+                && list.band.starts_with("resume enter")
+        })
+    };
     let mut h = sb.builder(SIZE).deck();
-    h.wait_for_text("│$", TIMEOUT);
-    prefixed(&mut h, "R");
-    h.wait_for_text("Restore agent session", TIMEOUT);
-    h.wait_for_text("Antigravity (1)", TIMEOUT);
-    h.wait_for_text("Claude Code (0)", TIMEOUT);
-    h.wait_for_text("OpenCode (0)", TIMEOUT);
-    h.wait_for_text("Import antigravity", TIMEOUT);
-    h.wait_for_text("4h ago", TIMEOUT);
-    let title = row_of(&h, "Import antigravity");
-    assert!(
-        rows(&h)[title + 1].contains("4h ago"),
-        "the second line: {:?}",
-        rows(&h)[title]
-    );
+    h.wait_for_shell(TIMEOUT);
+    prefixed(&mut h, "u");
+    let list = loaded(&h);
+    assert_eq!(list.labels(), ["Import antigravity"]);
+    let row = &list.rows[0];
+    assert!(row.selected, "{list:?}");
+    assert!(row.detail.ends_with("workspace    4h"), "{list:?}");
+    assert_eq!(row.row, list.heading("Antigravity").unwrap().0 + 1);
+    assert_eq!(list.notes, ["no sessions", "no sessions"]);
     h.capture("restore-antigravity-wide");
     h.send_keys(ESC);
-    wait_until("the dialog closed", TIMEOUT, || {
-        !h.screen_text().contains("Restore agent session")
-    });
+    h.wait_for_no_list(TIMEOUT);
     drop(h);
 
-    // Narrow: one column; Tab visits the empty ones and comes back to Antigravity.
+    // Narrow: the same list in a narrower dialog; Tab has no other agent to go to.
     let mut h = sb.builder((50, 24)).deck();
-    h.wait_for_text("│", TIMEOUT);
-    prefixed(&mut h, "R");
-    h.wait_for_text("‹ ✦  Antigravity (1) ›", TIMEOUT);
+    h.wait_for_text("«", TIMEOUT);
+    prefixed(&mut h, "u");
+    let list = loaded(&h);
+    // The title is cut two columns before the directory, which has half of the text's.
+    assert_eq!(list.labels(), ["Import antigra…"]);
+    assert!(list.rows[0].detail.ends_with("   4h"), "{list:?}");
     h.send_keys("\t");
-    h.wait_for_text("‹ ✻  Claude Code (0) ›", TIMEOUT);
-    h.send_keys("\t");
-    h.wait_for_text("‹ ◇  OpenCode (0) ›", TIMEOUT);
-    h.send_keys("\t");
-    h.wait_for_text("‹ ✦  Antigravity (1) ›", TIMEOUT);
-    h.wait_for_text("Import antigravity", TIMEOUT);
+    h.send_keys("\x1b[Z");
+    h.wait_for_selected_row("Import antigra…", TIMEOUT);
     h.capture("restore-antigravity-narrow");
     h.send_keys(ENTER);
     let start = sb.wait_start("agy");
@@ -385,7 +390,7 @@ fn the_restore_column_lists_and_resumes_the_conversation() {
         format!("{}|--conversation {UUID}", workspace.display())
     );
     wait_until("the resumed panel", TIMEOUT, || {
-        rows(&h).iter().any(|row| row.starts_with(" ✦  "))
+        rows(&h).iter().any(|row| row.starts_with("  ✦  "))
     });
     h.capture("restore-antigravity-resumed");
     // The fake agent waits; nothing else was resumed.

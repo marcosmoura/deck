@@ -18,7 +18,16 @@ scrollback_lines = 10000
 sidebar = true
 sidebar_width = 28
 sidebar_collapsed = false
-sidebar_space_gap = 0
+sidebar_space_gap = 1
+
+# Blank gaps around the terminals of a panel: two columns between the sidebar and the
+# terminals and between terminals side by side, one row between terminals one above the
+# other. Off, the terminals touch (resize them with the keys).
+gaps = true
+
+# Padding inside each terminal's shaded block: two columns on its left and right and a row
+# above and below its screen.
+padding = true
 
 # How deck alerts you when an agent needs you or finishes: "system" (deck's own desktop
 # notification, which focuses the agent's terminal and brings deck's window forward when
@@ -33,10 +42,10 @@ resume_agents = true
 # Shortcuts, pressed after the prefix. Use one key or a list of keys; [] turns a shortcut off.
 [keys]
 detach = "d" # Detach from the session
-sessions = "s" # Switch, create or kill sessions
-rename_session = "$" # Rename the session
-restore = "R" # Restore an agent session
-scroll = "[" # Scroll back through the history
+sessions = "S" # Switch, create or kill sessions
+rename_session = [] # Rename the session
+restore = "u" # Resume an agent session
+scroll = "v" # View the history
 new_terminal = "t" # New terminal in the panel
 close_terminal = "x" # Close the focused terminal
 focus_left = ["Left", "h"] # Focus the terminal on the left
@@ -60,28 +69,35 @@ panel_6 = "6" # Focus panel 6
 panel_7 = "7" # Focus panel 7
 panel_8 = "8" # Focus panel 8
 panel_9 = "9" # Focus panel 9
-rename_panel = "," # Rename the panel
+rename_panel = "r" # Rename the panel
 close_panel = "X" # Close the panel
-new_space = "P" # New space
-new_menu = "N" # New panel menu: shell or agent
-rename_space = "." # Rename the space
-close_space = "Q" # Close the space
+new_space = "o" # Open a folder as a new space
+new_menu = "s" # New session: terminal or agent
+rename_space = "R" # Rename the space
+close_space = [] # Close the space
 toggle_sidebar = "b" # Show or hide the sidebar
-collapse_sidebar = [] # Collapse or expand the sidebar
+collapse_sidebar = "B" # Collapse or expand the sidebar
 focus_sidebar = "Tab" # Move focus into the sidebar
 next_attention = "a" # Jump to the next agent that needs you
-help = "?" # This help
+help = "?" # Show the commands
 
 # Colours of deck's own interface. A colour is "default" (your terminal's), a name such as
 # "blue" or "bright-black", a number from 0 to 255, "#rrggbb", or another role's name.
 [theme]
-accent = "blue" # focused border and title, active panel, session name
-muted = "bright-black" # hints, space names, exited terminals
+# The look: "auto" is the filled look (shaded surfaces) when your terminal has truecolor and
+# reports its own colours, and the bordered look (lines) when it does not; "bordered" is
+# always the bordered look.
+look = "auto"
+accent = "blue" # the focused terminal's bar and title, active panel, session name
+# Hints, space names, exited terminals. When unset or left at "bright-black": a grey worked
+# out from your terminal's background in the filled look, bright-black in the bordered
+# look. A colour written as "#rrggbb" applies in both looks.
+# muted = "bright-black"
 ok = "green" # success messages
 warning = "yellow" # PREFIX, SCROLL and RESIZE badges
 error = "red" # error messages
-border = "bright-black" # unfocused borders and the sidebar edge
-border_focused = "accent" # the focused terminal's border
+border = "bright-black" # lines of the bordered look: title rows, gaps, the sidebar edge
+border_focused = "accent" # the line of the focused terminal's title row
 title = "default" # unfocused terminal titles
 sidebar_fg = "default" # sidebar text
 sidebar_bg = "default" # sidebar background
@@ -89,7 +105,7 @@ status_fg = "default" # floating bar text
 status_bg = "default" # floating bar background
 selection_fg = "default" # selected row text
 selection_bg = "default" # selected row background
-overlay_bg = "default" # help and picker background
+overlay_bg = "default" # dialog, menu and toast background
 hover = "bright-black" # row under the mouse pointer
 search_match_fg = "black" # search matches on screen: text
 search_match_bg = "yellow" # search matches on screen: background
@@ -97,6 +113,11 @@ search_current_fg = "black" # the current search match (drawn bold): text
 search_current_bg = "bright-yellow" # the current search match: background
 # Border shape: rounded, plain, thick or double.
 border_style = "rounded"
+# The three surface colours of the filled look. When unset, each is mixed from your
+# terminal's background and text colours. A colour, never a role's name.
+# panel = "#252536" # sidebar, dialogs
+# element = "#2d2e3f" # inputs, action bands, the floating bar, menus, the row under the pointer
+# selected = "#363749" # the selected row
 
 # Coding agents. For each one:
 #   process        program names that mean this agent is running

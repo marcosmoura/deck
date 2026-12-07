@@ -147,14 +147,12 @@ fn a_user_key_taking_a_default_works_and_an_empty_list_shows_as_unbound() {
     h.wait_for_text("$", TIMEOUT);
     h.send_bytes(b"\x1b ");
     h.send_keys("?");
-    h.wait_for_text("Detach from the session", TIMEOUT);
-    h.capture("help-unbound");
-    let screen = h.screen_text();
-    let row = screen
-        .lines()
-        .find(|l| l.contains("Detach from the session"))
-        .unwrap();
-    assert!(row.contains("unbound"), "{row}");
+    // The command palette lists it with no key.
+    h.wait_for_list("detach with no key", TIMEOUT, |list| {
+        list.row("Detach from the session")
+            .is_some_and(|r| r.detail.is_empty())
+    });
+    h.capture("palette-unbound");
 }
 
 #[test]

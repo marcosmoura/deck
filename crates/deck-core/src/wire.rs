@@ -25,6 +25,23 @@ pub mod path {
     }
 }
 
+/// A list of paths, each as [`path`] carries one.
+pub mod paths {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(v: &[PathBuf], s: S) -> Result<S::Ok, S::Error> {
+        let all: Vec<&[u8]> = v.iter().map(|p| bytes(p.as_os_str())).collect();
+        all.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+        Ok(Vec::<Vec<u8>>::deserialize(d)?
+            .into_iter()
+            .map(|v| PathBuf::from(OsString::from_vec(v)))
+            .collect())
+    }
+}
+
 pub mod opt_path {
     use super::*;
 

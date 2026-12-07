@@ -1,6 +1,7 @@
-//! Applying the daemon's config while the client runs, and the notices in the floating bar.
+//! Applying the daemon's config while the client runs. The daemon's notices are toasts
+//! (`toast_tests.rs`).
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use deck_core::config::Config;
 use deck_core::protocol::{ClientMsg, NoticeLevel, ServerMsg};
@@ -70,14 +71,16 @@ fn notice(level: NoticeLevel, text: &str) -> ServerMsg {
 fn a_new_theme_applies_at_once() {
     let mut a = app();
     let before = render(&a);
-    let accent = before[(4, 0)].fg;
+    // The session name, on the header's row.
+    assert_eq!(before[(5, 1)].symbol(), "m");
+    let accent = before[(5, 1)].fg;
     let outs = a.on_server(ServerMsg::Config(Box::new(parse(
         "[theme]\naccent = \"#ff0000\"",
     ))));
     assert!(outs.is_empty(), "a theme changes no size: {outs:?}");
     let after = render(&a);
-    assert_ne!(after[(4, 0)].fg, accent);
-    assert_eq!(after[(4, 0)].fg, Color::Rgb(255, 0, 0));
+    assert_ne!(after[(5, 1)].fg, accent);
+    assert_eq!(after[(5, 1)].fg, Color::Rgb(255, 0, 0));
 }
 
 #[test]
@@ -90,7 +93,7 @@ fn new_bindings_and_prefix_apply_and_an_armed_prefix_is_kept() {
     assert!(a.armed, "the prefix stays armed");
     // `d` no longer detaches; `q` does.
     assert!(a.on_event(ch('d'), now).is_empty());
-    assert_eq!(a.flash.as_ref().unwrap().0, "no binding for d");
+    assert_eq!(a.flash().unwrap().text, "no binding for d");
     a.on_event(prefix(), now);
     let outs = a.on_event(ch('q'), now);
     assert!(outs.contains(&Out::Send(ClientMsg::Detach)), "{outs:?}");
@@ -150,7 +153,7 @@ fn the_welcome_config_is_applied_and_an_open_prompt_is_kept() {
     let mut a = app();
     let now = Instant::now();
     a.on_event(prefix(), now);
-    a.on_event(ch('$'), now);
+    a.on_event(ch('r'), now);
     assert!(a.modal.is_some());
     a.on_server(ServerMsg::Welcome {
         session: deck_core::model::SessionId(1),
@@ -161,52 +164,14 @@ fn the_welcome_config_is_applied_and_an_open_prompt_is_kept() {
 }
 
 #[test]
-fn a_notice_flashes_for_its_level_and_colour() {
+fn a_notice_is_a_toast_and_never_in_the_bar() {
     let mut a = app();
-    let now = Instant::now();
-    for (level, secs, theme_fg) in [
-        (NoticeLevel::Info, 2, Color::DarkGray),
-        (NoticeLevel::Warning, 4, Color::Yellow),
-        (NoticeLevel::Error, 6, Color::Red),
-    ] {
-        a.on_server(notice(level, "hello notice"));
-        let (text, until) = a.flash.clone().unwrap();
-        assert_eq!(text, "hello notice");
-        let shown = until.checked_duration_since(now).unwrap();
-        assert!(
-            shown >= Duration::from_secs(secs) && shown < Duration::from_secs(secs + 1),
-            "{level:?}: {shown:?}"
-        );
-        let buf = render(&a);
-        let line = row(&buf, 23);
-        let at = line.find("hello notice").unwrap();
-        let x = u16::try_from(line[..at].chars().count()).unwrap();
-        assert_eq!(buf[(x, 23)].fg, theme_fg, "{level:?}");
-        a.tick(until);
-        assert!(a.flash.is_none());
-    }
-}
-
-#[test]
-fn notices_queue_one_after_the_other() {
-    let mut a = app();
-    a.on_server(notice(NoticeLevel::Info, "first"));
-    a.on_server(notice(NoticeLevel::Warning, "second"));
-    a.on_server(notice(NoticeLevel::Error, "third"));
-    assert_eq!(a.flash.as_ref().unwrap().0, "first");
-    let until = a.flash_deadline().unwrap();
-    a.tick(until - Duration::from_millis(1));
-    assert_eq!(a.flash.as_ref().unwrap().0, "first");
-    a.tick(until);
-    assert_eq!(a.flash.as_ref().unwrap().0, "second");
-    assert_eq!(a.flash_level, Some(NoticeLevel::Warning));
-    let until = a.flash_deadline().unwrap();
-    assert!(until >= Instant::now() + Duration::from_secs(3));
-    a.tick(until);
-    assert_eq!(a.flash.as_ref().unwrap().0, "third");
-    assert!(a.flash_error);
-    a.tick(a.flash_deadline().unwrap());
-    assert!(a.flash.is_none());
+    a.on_server(notice(NoticeLevel::Info, "hello notice"));
+    assert!(a.bar().is_none());
+    assert!(a.flash().is_none(), "a notice is not the client's flash");
+    let buf = render(&a);
+    assert!(!row(&buf, 23).contains("hello notice"));
+    assert!(row(&buf, 2).contains("hello notice"), "{}", row(&buf, 2));
 }
 
 #[test]

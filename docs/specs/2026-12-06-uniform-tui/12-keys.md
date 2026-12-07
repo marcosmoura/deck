@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 12 — Default keys that say what they do
@@ -75,18 +75,18 @@ The floating bar in sidebar focus:
 
 ## Acceptance criteria
 
-- [ ] With no `[keys]` in the config, each key of requirement 1's last column runs its action,
+- [x] With no `[keys]` in the config, each key of requirement 1's last column runs its action,
       and `N`, `,`, `.`, `P`, `[`, `$` and `Q` after the prefix show the `no binding for <key>`
       toast.
-- [ ] In sidebar focus `s`, `o` and `u` open the new-panel dialog, the directory picker and the
+- [x] In sidebar focus `s`, `o` and `u` open the new-panel dialog, the directory picker and the
       restore dialog.
-- [ ] The command palette, the floating bar's hints and the empty panel area show the new keys.
-- [ ] A config that sets an old key for its action still works, with the usual warning when it
+- [x] The command palette, the floating bar's hints and the empty panel area show the new keys.
+- [x] A config that sets an old key for its action still works, with the usual warning when it
       takes another action's default.
-- [ ] `docs/features/keys.md` (with a short list of the keys that changed),
+- [x] `docs/features/keys.md` (with a short list of the keys that changed),
       `docs/features/sidebar.md`, `docs/features/sessions.md`, `docs/features/agents.md`,
       `docs/features/layout.md`, the README and the `skills/` texts name the new keys.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -105,3 +105,18 @@ The floating bar in sidebar focus:
 - The session picker's own keys (`ctrl+o`, `ctrl+r`, `ctrl+x`) are unchanged, as agreed for
   part 07.
 - Inside scroll mode `v` starts a selection, so `prefix v` `v` selects.
+
+## Decisions taken while building
+
+- The floating bar's sidebar hints are `s session  c panel  o space` in place of `c new  n menu`,
+  as in the Screen section; collapsed, `←→ fold` stays left out.
+- `keys.md` has a `Keys that changed` section under the bindings table: each changed action, its
+  old and new key and the `[keys]` line that brings the old one back, and the sidebar-focus
+  letters.
+- `collapse_sidebar`'s `B` does not clash with `toggle_sidebar`'s `b`: a character binding matches
+  its own case, as `x` and `X` already do.
+- `docs/features/layout.md` names none of the changed keys and is unchanged; `README.md`,
+  `docs/architecture.md` and the doc comments of `menu.rs` and `restore.rs` follow. `skills/`
+  names no key.
+- Tests that need the unbound `close_space` or `rename_session` set them in the config
+  (`close_space = "Q"`, `rename_session = "$"`), which also checks requirement 5 end to end.

@@ -23,6 +23,7 @@ mod copy;
 mod copy_tests;
 mod detect;
 mod diacritics;
+mod dialog;
 #[cfg(test)]
 mod dialog_tests;
 mod draw;
@@ -38,12 +39,16 @@ mod input;
 #[cfg(test)]
 mod kitty_tests;
 mod links;
+mod list;
+mod listing;
 mod menu;
 #[cfg(test)]
 mod menu_tests;
 mod mirror;
 mod modal;
+mod navigator;
 mod notify;
+mod palette;
 mod picker;
 mod placed;
 #[cfg(test)]
@@ -74,6 +79,8 @@ mod sidebar_collapsed_tests;
 #[cfg(test)]
 mod sidebar_drag_tests;
 #[cfg(test)]
+mod sidebar_look_tests;
+#[cfg(test)]
 mod sidebar_reorder_tests;
 #[cfg(test)]
 mod sidebar_terminal_tests;
@@ -81,10 +88,14 @@ mod sidebar_terminal_tests;
 mod sidebar_tests;
 #[cfg(test)]
 mod sidebar_tip_tests;
+mod surface;
+#[cfg(test)]
+mod surface_tests;
 mod term;
 #[cfg(test)]
 mod theme_tests;
 mod tier;
+mod toast;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -94,8 +105,8 @@ use std::time::{Duration, Instant};
 
 use deck_core::config::Config;
 use deck_core::protocol::{
-    ByeReason, CellPx, ClientMsg, FrameReader, OuterColors, PROTOCOL_VERSION, Request, Response,
-    Role, ServerMsg, encode,
+    ByeReason, CellPx, ClientMsg, FrameReader, PROTOCOL_VERSION, Request, Response, Role,
+    ServerMsg, encode,
 };
 use ratatui::Terminal;
 use ratatui::crossterm::event as ct;
@@ -311,6 +322,7 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
     let mut app = App::new(&Config::default(), size, &probe.leftover).with_dirs(cwd.clone(), home);
     app.cell = measure_cell();
     app.truecolor = convert::truecolor(std::env::var("COLORTERM").ok().as_deref());
+    app.outer = surface::Outer::new(probe.fg, probe.bg, probe.palette);
     app.outer_kitty = probe.kitty_keyboard;
     let env: std::collections::HashMap<String, String> = std::env::vars().collect();
     let plan = caps::plan(
@@ -345,10 +357,12 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
         helpers,
         uid,
         cwd,
-        colors: probe.colors,
         outer_name: probe.xtversion.clone(),
     };
     app.own_notifications = ctx.notifier.is_some();
+    // What programs are told, worked out with the default config; the daemon's, in its
+    // `Welcome`, may change it, and a `ClientMsg::Colors` follows then.
+    app.told = app.told_colors();
     let hello = ctx.hello(&app, options.session.clone(), options.create);
     let mut link = match Link::open(&ctx.socket, ctx.uid, hello).await {
         Ok(link) => link,
@@ -363,6 +377,9 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
     // Whether printed paths exist is asked on a thread of its own, never in a draw.
     let (files_tx, mut files_rx) = mpsc::unbounded_channel::<detect::Answers>();
     app.start_file_checks(Box::new(detect::exists), files_tx);
+    // The directory picker's reads run on short-lived threads of their own.
+    let (dirs_tx, mut dirs_rx) = mpsc::unbounded_channel::<listing::Listing>();
+    app.dir_reads.start(Arc::new(listing::list), dirs_tx);
     let stop = Arc::new(AtomicBool::new(false));
     // The thread says it is done by dropping `done_tx`; the exit never waits for it for long.
     let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
@@ -418,7 +435,7 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
             keyboard = wanted;
         }
         // No timer runs while the screen is idle: one is armed for the next draw (at most
-        // every 16 ms) or for the end of a flash message.
+        // every 16 ms) or for the moment a toast goes.
         let wake = if app.is_dirty() {
             Some(last_draw + REDRAW)
         } else {
@@ -494,14 +511,12 @@ async fn run_async(mut options: Options, uid: u32) -> Exit {
                 Helped::Raised(what) => App::raised(&what),
                 Helped::OpenFailed(why) => app.link_failed(&why, Instant::now()),
             },
-            Some(answers) = colors_rx.recv() => {
-                app.on_late_colors(&answers);
-                Vec::new()
-            },
+            Some(answers) = colors_rx.recv() => app.on_late_colors(&answers),
             Some(answers) = files_rx.recv() => {
                 app.on_file_answers(answers, Instant::now());
                 Vec::new()
             },
+            Some(listing) = dirs_rx.recv() => app.on_listing(listing, Instant::now()),
             found = recv_font(&mut font_rx), if font_rx.is_some() => {
                 font_rx = None;
                 app.on_font_answer(found.unwrap_or(false));
@@ -648,7 +663,6 @@ struct Ctx {
     /// The user the client runs as, who must own the daemon too.
     uid: u32,
     cwd: PathBuf,
-    colors: Option<OuterColors>,
     /// The outer terminal's XTVERSION name.
     outer_name: Option<String>,
 }
@@ -669,7 +683,7 @@ impl Ctx {
             },
             cwd: self.cwd.clone(),
             env: std::env::vars_os().collect(),
-            colors: self.colors,
+            colors: app.told,
         }
     }
 }

@@ -359,7 +359,7 @@ async fn claude_sessions_are_listed_newest_first_and_a_touched_one_moves_up() {
     assert_eq!(ids(&sessions), [uuid(2), uuid(3), uuid(1)]);
     assert_eq!(sessions[0].updated, 4_000_000);
 
-    // `limit` is clamped to 1..=100 and cuts the list.
+    // `limit` is clamped to 1..=500 and cuts the list.
     let (sessions, _) = list(&mut c, AgentKind::Claude, 1).await;
     assert_eq!(ids(&sessions), [uuid(2)]);
     let (sessions, _) = list(&mut c, AgentKind::Claude, 0).await;

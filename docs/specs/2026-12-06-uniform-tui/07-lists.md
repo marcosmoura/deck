@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 07 — The list kit; the session picker and the restore dialog
@@ -80,14 +80,14 @@ The session picker:
 
 ```text
 
-      Search sessions                                              esc
+      Search sessions                                                              esc
 
-  ┃ ● main                                      3 spaces · 8 terminals
-      work                                       1 space · 2 terminals
-      scratch                                     1 space · 1 terminal
+  ┃ ● main                                                      3 spaces · 8 terminals
+      work                                                       1 space · 2 terminals
+      scratch                                                     1 space · 1 terminal
 
 
-      switch enter            new ctrl+o   rename ctrl+r   kill ctrl+x
+      switch enter                            new ctrl+o   rename ctrl+r   kill ctrl+x
 
 ```
 
@@ -95,22 +95,22 @@ The restore dialog:
 
 ```text
 
-      Search agent sessions                                                                    esc
+      Search agent sessions                                                        esc
 
       ✻  Claude Code 2
-         Fix login bug                                                      ~/Projects/client · 2h
-         Write release notes                                                  ~/Projects/deck · 1d
+         Fix login bug                                          ~/Projects/client · 2h
+         Write release notes                                      ~/Projects/deck · 1d
 
       ◇  OpenCode 3
-  ┃      Redesign the settings page layout                                   ~/Projects/deck · now
-         Add retries to the uploads importer                                  ~/Projects/deck · 2m
-         Fix the flaky socket reconnects                                      ~/Projects/deck · 7h
+  ┃      Redesign the settings page layout                       ~/Projects/deck · now
+         Add retries to the uploads importer                      ~/Projects/deck · 2m
+         Fix the flaky socket reconnects                          ~/Projects/deck · 7h
 
       ✦  Antigravity 0
          no sessions
 
 
-      resume enter                                                                  next agent tab
+      resume enter                                                      next agent tab
 
 ```
 
@@ -121,19 +121,19 @@ band, on `element`. The exact cells: `scr_sessions` and `scr_restore` in
 
 ## Acceptance criteria
 
-- [ ] The session picker and the restore dialog are filled dialogs with a search field, `esc`,
+- [x] The session picker and the restore dialog are filled dialogs with a search field, `esc`,
       the selected row with the bar, and their action band; the screen behind is darkened.
-- [ ] The session picker's keys do what they did; a click on a session switches to it.
-- [ ] The restore dialog is one list in three groups with icons and counts; a filter narrows all
+- [x] The session picker's keys do what they did; a click on a session switches to it.
+- [x] The restore dialog is one list in three groups with icons and counts; a filter narrows all
       groups; `Tab` moves between groups; each group shows `loading…`, its error or
       `no sessions` on its own.
-- [ ] A list longer than the window scrolls with the selection and never leaves a heading
+- [x] A list longer than the window scrolls with the selection and never leaves a heading
       without a row under it at the top.
-- [ ] The bordered look draws both with a border and the reversed band.
-- [ ] `docs/features/sessions.md`, `docs/features/agents.md` (the restore dialog),
+- [x] The bordered look draws both with a border and the reversed band.
+- [x] `docs/features/sessions.md`, `docs/features/agents.md` (the restore dialog),
       `docs/features/keys.md` (the restore dialog's keys) and `docs/architecture.md` (Client:
       the list kit) describe the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -152,3 +152,5 @@ band, on `element`. The exact cells: `scr_sessions` and `scr_restore` in
 
 - The restore dialog's one-column mode for narrow windows (`‹ … ›`) goes away with the columns.
 - `restore.rs`'s `Geometry` and column hit test are replaced by the list kit's.
+- Both dialogs are `large` (88 columns), as OpenCode's sessions list; mock.py's 72 and
+  `min(100, w − 8)` were wrong.

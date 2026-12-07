@@ -83,7 +83,7 @@ impl Shared {
         tasks.spawn(async move {
             let started = Instant::now();
             let (sessions, error) = shared
-                .list(kind, usize::from(limit.clamp(1, 100)), env)
+                .list(kind, usize::from(limit.clamp(1, 500)), env)
                 .await;
             // Counts and timings only: titles and directories are never logged.
             tracing::info!(

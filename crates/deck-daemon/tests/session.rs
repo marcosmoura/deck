@@ -34,7 +34,8 @@ async fn a_new_client_gets_main_with_a_shell_sized_by_its_attach() {
         panic!("a frame third: {:?}", client.log[2])
     };
     assert!(first.full);
-    assert_eq!(first.size, (80, 24));
+    // The panel area without the two gap columns beside the sidebar and the padding.
+    assert_eq!(first.size, (74, 22));
 
     let view = client.view.clone().unwrap();
     assert_eq!(view.name, "main");
@@ -48,7 +49,7 @@ async fn a_new_client_gets_main_with_a_shell_sized_by_its_attach() {
     assert_eq!(project.panels[0].name, "sh", "named after its program");
 
     client.type_line("stty size").await;
-    client.wait_row("24 80").await;
+    client.wait_row("22 74").await;
     assert!(client.frames().count() > 1);
 
     let mut control = Client::control(&daemon.paths.socket).await;
@@ -99,8 +100,8 @@ async fn a_viewport_resizes_the_pty_and_the_view() {
         .wait(|c| c.view.as_ref().and_then(|v| v.layout_viewport) == Some((100, 30)))
         .await;
     client.type_line("stty size").await;
-    client.wait_row("30 100").await;
-    assert!(client.frames().any(|f| f.full && f.size == (100, 30)));
+    client.wait_row("28 94").await;
+    assert!(client.frames().any(|f| f.full && f.size == (94, 28)));
     daemon.stop().await.unwrap();
 }
 
@@ -123,8 +124,8 @@ async fn the_pty_follows_the_client_that_was_active_last() {
         .await;
 
     b.type_line("stty size").await;
-    b.wait_row("18 60").await;
-    a.wait_row("18 60").await;
+    b.wait_row("16 54").await;
+    a.wait_row("16 54").await;
     assert_eq!(
         a.view.as_ref().unwrap().layout_viewport,
         Some((60, 18)),
@@ -133,8 +134,8 @@ async fn the_pty_follows_the_client_that_was_active_last() {
     assert_eq!(b.view.as_ref().unwrap().layout_viewport, Some((60, 18)));
 
     a.type_line("stty size").await;
-    a.wait_row("24 80").await;
-    b.wait_row("24 80").await;
+    a.wait_row("22 74").await;
+    b.wait_row("22 74").await;
     assert_eq!(b.view.as_ref().unwrap().layout_viewport, Some((80, 24)));
     daemon.stop().await.unwrap();
 }
@@ -366,7 +367,7 @@ async fn a_stalled_client_does_not_stop_another_and_resyncs_when_it_reads_again(
         .wait(|c| c.view.as_ref().and_then(|v| v.layout_viewport) == Some((100, 30)))
         .await;
     stalled
-        .wait(|c| c.frames().any(|f| f.full && f.size == (100, 30)))
+        .wait(|c| c.frames().any(|f| f.full && f.size == (94, 28)))
         .await;
     daemon.stop().await.unwrap();
 }

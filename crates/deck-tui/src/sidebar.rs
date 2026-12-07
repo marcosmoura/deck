@@ -18,16 +18,23 @@ use ratatui::style::{Modifier, Style};
 use crate::agent;
 use crate::app::{App, Out, too_small};
 use crate::convert::{antigravity_color, claude_color, image_id_color};
-use crate::draw::{color, selection, truncate, width};
+use crate::draw::{truncate, width};
 use crate::graphics::{Pair, has_image, placeholder};
+use crate::surface::{Edge, RowState};
 use crate::tier::Tier;
 
-/// The session name and a blank row above the project rows.
-pub const HEADER_ROWS: u16 = 2;
-/// Rows the bottom bar and the blank row above it take.
-const BAR_ROWS: u16 = 2;
-/// A sidebar shorter than this has no bottom bar.
-pub(crate) const BAR_MIN_HEIGHT: u16 = 8;
+/// The blank padding row above the header, and the one under the bottom bar.
+const PAD_ROWS: u16 = 1;
+/// The rows above the project rows in a sidebar tall enough for its padding: the padding
+/// row, the session name and a blank row. A short sidebar has one row less, so callers use
+/// [`header_rows`] with the sidebar's height, never this.
+const HEADER_ROWS: u16 = 3;
+/// The rows under the list in a sidebar tall enough for its bar: a blank row, the bottom bar
+/// and the padding row. A short sidebar has none, so callers use [`bar_rows`] with the
+/// sidebar's height, never this.
+const BAR_ROWS: u16 = 3;
+/// A sidebar shorter than this has no bottom bar and no padding rows.
+const BAR_MIN_HEIGHT: u16 = 10;
 /// Under this width the bar's chips shorten to their icon.
 const BAR_WIDE: u16 = 26;
 /// Rows the wheel scrolls per notch.
@@ -37,8 +44,9 @@ pub const SIDEBAR_HINTS: &[(&str, &str)] = &[
     ("↑↓", "move"),
     ("⏎", "open"),
     ("←→", "fold"),
-    ("c", "new"),
-    ("n", "menu"),
+    ("s", "session"),
+    ("c", "panel"),
+    ("o", "space"),
     ("r", "rename"),
     ("x", "close"),
     ("esc", "back"),
@@ -75,13 +83,16 @@ pub enum Hover {
     /// The `+ New` chip of the bottom bar.
     New,
     Restore,
+    /// The separator column, where a press starts a resize of the sidebar.
+    Separator,
 }
 
 /// Cells an icon takes: a text icon and a blank, or a logo.
 pub const ICON_CELLS: u16 = 2;
-/// The column of a panel row's icon, and the one its name starts after it. The status slot is
+/// The column of a panel row's icon (two columns in, under the collapse chip's icon), and the
+/// one its name starts after it; a space's name starts at the same column. The status slot is
 /// on the right.
-const ICON_X: u16 = 1;
+const ICON_X: u16 = 2;
 const NAME_X: u16 = ICON_X + ICON_CELLS + 1;
 /// The columns of a terminal row: its tree glyph under the panel's icon, its icon under the
 /// panel's name, and its label after the icon and a space.
@@ -89,13 +100,36 @@ const TREE_X: u16 = ICON_X + 1;
 const TERMINAL_ICON_X: u16 = NAME_X;
 const TERMINAL_LABEL_X: u16 = TERMINAL_ICON_X + ICON_CELLS + 1;
 
-/// Rows the bottom bar and its spacer take in a sidebar `height` rows tall.
+/// The padding rows at each end of a sidebar `height` rows tall: none in one too short for
+/// the bottom bar.
+fn pad_rows(height: u16) -> u16 {
+    if height >= BAR_MIN_HEIGHT {
+        PAD_ROWS
+    } else {
+        0
+    }
+}
+
+/// The rows above the list in a sidebar `height` rows tall: the header and the blank row
+/// under it, after the padding row when there is one. The header is on row `pad_rows`.
+fn header_rows(height: u16) -> u16 {
+    HEADER_ROWS - PAD_ROWS + pad_rows(height)
+}
+
+/// Rows the bottom bar, its spacer and the padding row under it take in a sidebar `height`
+/// rows tall.
 fn bar_rows(height: u16) -> u16 {
     if height >= BAR_MIN_HEIGHT {
         BAR_ROWS
     } else {
         0
     }
+}
+
+/// The row of the bottom bar in a sidebar `height` rows tall: the one before the padding
+/// row. None in a sidebar too short for the bar.
+pub(crate) fn bar_row(height: u16) -> Option<u16> {
+    (bar_rows(height) > 0).then(|| height - 1 - PAD_ROWS)
 }
 
 /// The label of the `New space` chip of the header.
@@ -136,10 +170,11 @@ fn draw_chip(
 }
 
 /// The columns the `New space` chip takes in a sidebar `w` columns wide: right-aligned on
-/// the header row, with a margin of one column.
+/// the header row, against the separator column, which is its margin of one column (the
+/// collapse chip has one on the left).
 fn new_project_span(w: u16) -> std::ops::Range<u16> {
     let cells = chip_cells(w, NEW_PROJECT_LABEL);
-    let x = w.saturating_sub(1 + cells);
+    let x = w.saturating_sub(cells);
     x..x + cells
 }
 
@@ -153,27 +188,37 @@ fn new_span(w: u16, collapsed: bool) -> std::ops::Range<u16> {
     }
 }
 
-/// The first column of the collapsed sidebar's chips: four cells centred in the strip, two
-/// columns on each side, so their icons take columns 3 and 4.
-const COLLAPSED_CHIP_X: u16 = (COLLAPSED_SIDEBAR_WIDTH - 4) / 2;
+/// The columns the collapsed strip centres its lines in: the strip and its separator
+/// column, which is part of its surface.
+const STRIP_COLS: u16 = COLLAPSED_SIDEBAR_WIDTH + 1;
+
+/// The first column of the collapsed sidebar's chips: their icon (two cells, with a cell of
+/// padding on each side) in the middle of the strip's ten columns, columns 4 and 5.
+const COLLAPSED_CHIP_X: u16 = (STRIP_COLS - ICON_CELLS) / 2 - 1;
 
 /// The columns of the header's collapse (expanded) or expand (collapsed) chip: an icon and a
-/// column of padding on each side.
+/// column of padding on each side, a column from the sidebar's left edge (as the `New`
+/// chip of the bottom bar).
 fn corner_span(collapsed: bool) -> std::ops::Range<u16> {
-    let x = if collapsed { COLLAPSED_CHIP_X } else { 0 };
+    let x = if collapsed { COLLAPSED_CHIP_X } else { 1 };
     x..x + chip_cells(0, "")
 }
 
 /// The column the session name starts at, after the collapse chip.
-const TITLE_X: u16 = 4;
-/// The column the number of a collapsed entry starts at.
-const NUMBER_X: u16 = 4;
+const TITLE_X: u16 = 5;
+/// The column of the collapsed entries' marks: the mark, a blank and the number are centred
+/// in the strip's ten columns, as wide as the longest number of the list, so every entry's
+/// mark is in the same column (3 up to 9 entries, 2 from 10).
+fn mark_x(entries: usize) -> u16 {
+    let digits = u16::try_from(entries.max(1).to_string().len()).unwrap_or(3);
+    (STRIP_COLS.saturating_sub(ICON_CELLS + 1 + digits)) / 2
+}
 
-/// The columns the `Resume` chip takes in a sidebar `w` columns wide: right-aligned, with a
-/// margin of one column.
+/// The columns the `Resume` chip takes in a sidebar `w` columns wide: right-aligned against
+/// the separator column, its margin of one column (the `New` chip has one on the left).
 fn restore_span(w: u16) -> std::ops::Range<u16> {
     let cells = chip_cells(w, RESUME_LABEL);
-    let x = w.saturating_sub(1 + cells);
+    let x = w.saturating_sub(cells);
     x..x + cells
 }
 
@@ -366,18 +411,30 @@ impl App {
     /// Rows of the list that fit under the header.
     fn list_height(&self) -> usize {
         let height = self.size.1;
-        usize::from(height.saturating_sub(HEADER_ROWS + bar_rows(height)))
+        usize::from(height.saturating_sub(header_rows(height) + bar_rows(height)))
     }
 
-    /// What the cell is over: a row of the list, the `New space` chip of the header, or the
-    /// chips of the bottom bar when it is drawn.
+    /// Whether the cell is on the separator column, where a press starts a resize: the
+    /// column after a sidebar that is shown and not collapsed.
+    pub(crate) fn on_separator(&self, column: u16, row: u16) -> bool {
+        self.sidebar_visible()
+            && !self.sidebar_collapsed
+            && column == self.sidebar_width
+            && row < self.size.1
+    }
+
+    /// What the cell is over: a row of the list, the `New space` chip of the header, the
+    /// chips of the bottom bar when it is drawn, or the separator column.
     pub(crate) fn hover_at(&self, column: u16, row: u16) -> Option<Hover> {
         let height = self.size.1;
         let w = self.side_width();
+        if self.on_separator(column, row) {
+            return Some(Hover::Separator);
+        }
         if column >= w.min(self.sidebar_cols()) {
             return None;
         }
-        if row == 0 {
+        if row == pad_rows(height) {
             if corner_span(self.sidebar_collapsed).contains(&column) {
                 return Some(if self.sidebar_collapsed {
                     Hover::ExpandSidebar
@@ -392,8 +449,9 @@ impl App {
                 .contains(&column)
                 .then_some(Hover::NewProject);
         }
-        if bar_rows(height) == 0 || row != height - 1 {
-            let line = usize::from(row.checked_sub(HEADER_ROWS)?);
+        // The padding rows and the blank rows around the list are outside it: nothing there.
+        if bar_row(height) != Some(row) {
+            let line = usize::from(row.checked_sub(header_rows(height))?);
             if line >= self.list_height() {
                 return None;
             }
@@ -698,17 +756,15 @@ impl App {
                     None,
                 )]
             }),
-            KeyCode::Char('n') => {
-                if let Some(s) = sel {
-                    self.open_new_menu(s.project());
-                }
+            KeyCode::Char('s') => {
+                self.open_new_menu(sel.map(Sel::project), std::time::Instant::now());
                 Vec::new()
             }
-            KeyCode::Char('P') => {
+            KeyCode::Char('o') => {
                 self.open_new_project();
                 Vec::new()
             }
-            KeyCode::Char('R') => self.open_restore(std::time::Instant::now()),
+            KeyCode::Char('u') => self.open_restore(std::time::Instant::now()),
             KeyCode::Char('r') => {
                 match sel {
                     Some(Sel::Panel(_, panel) | Sel::Terminal(_, panel, _)) => {
@@ -938,9 +994,10 @@ impl App {
         let rows = self.sidebar_rows();
         let height = self.list_height();
         let in_list = event.column < self.side_width();
+        let header = header_rows(self.size.1);
         let line = event
             .row
-            .checked_sub(HEADER_ROWS)
+            .checked_sub(header)
             .map(usize::from)
             .filter(|l| in_list && *l < height);
         // A pointer below the last row is on it.
@@ -978,9 +1035,10 @@ impl App {
             drag.to = to;
             self.dirty = true;
         }
-        // The header scrolls the list up, the last row down.
+        // The rows above the list (the padding row, the header and the blank row under it)
+        // scroll it up, its last row down.
         let max = rows.len().saturating_sub(height);
-        if in_list && event.row < HEADER_ROWS && self.sidebar_offset > 0 {
+        if in_list && event.row < header && self.sidebar_offset > 0 {
             self.sidebar_offset -= 1;
             self.dirty = true;
         } else if in_list && height > 0 && line == Some(height - 1) && self.sidebar_offset < max {
@@ -1011,7 +1069,7 @@ impl App {
                     self.chip_down = target;
                     return Vec::new();
                 }
-                let Some(line) = event.row.checked_sub(HEADER_ROWS) else {
+                let Some(line) = event.row.checked_sub(header_rows(self.size.1)) else {
                     return Vec::new();
                 };
                 let line = usize::from(line);
@@ -1077,6 +1135,8 @@ pub fn icon_style(kind: IconKind, style: Style) -> Style {
 /// no modifiers, the id as foreground; see [`crate::graphics::Images::cell_for`]); every other
 /// icon is its glyph of the tier in the first cell and a blank second, in `style`. An image
 /// not sent yet is noted for the pre-pass ([`App::send_images`]) and drawn as its glyph.
+/// While `App::under_backdrop` is set, the image asked for is the one of the darkened colour
+/// ([`crate::dialog::dimmed_tint`]).
 pub fn icon_slot(app: &App, icon: Icon, style: Style) -> (String, Style) {
     if icon == Icon::Spinner {
         app.spinner_seen.set(true);
@@ -1090,6 +1150,13 @@ pub fn icon_slot(app: &App, icon: Icon, style: Style) -> (String, Style) {
         .filter(|_| has_image(icon))
         .and_then(|images| {
             let (rgb, cell) = images.cell_for(style);
+            // Under a dialog's backdrop the icon is the image of its darkened colour, worked
+            // out from the colours the backdrop darkens the cells with.
+            let rgb = if app.under_backdrop.get() {
+                crate::dialog::dimmed_tint(&app.outer, style)
+            } else {
+                rgb
+            };
             let frame = if icon == Icon::Spinner {
                 app.spin_frame
             } else {
@@ -1113,36 +1180,25 @@ pub fn icon_slot(app: &App, icon: Icon, style: Style) -> (String, Style) {
     }
 }
 
-/// The icon of a panel as it is drawn (see [`icon_slot`]); none without terminals.
+/// The icon of a panel with `n` terminals when it has several: its layout (two columns,
+/// three, a grid from four).
+pub fn layout_icon(n: usize) -> Option<Icon> {
+    match n {
+        0 | 1 => None,
+        2 => Some(Icon::LayoutTwo),
+        3 => Some(Icon::LayoutThree),
+        _ => Some(Icon::LayoutGrid),
+    }
+}
+
+/// The icon of a panel as it is drawn (see [`icon_slot`]): its layout when it has several
+/// terminals, else its terminal's program or agent; none without terminals.
 pub fn panel_icon_cell(app: &App, panel: &PanelView, style: Style) -> Option<(String, Style)> {
+    if let Some(icon) = layout_icon(panel.terminals.len()) {
+        return Some(icon_slot(app, icon, style));
+    }
     let kind = panel_icon_kind(panel)?;
     Some(icon_slot(app, Icon::Kind(kind), style))
-}
-
-/// The style of the sidebar's rows before any of them is selected or active.
-pub fn base_style(theme: &Theme) -> Style {
-    Style::new()
-        .fg(color(theme.sidebar_fg))
-        .bg(color(theme.sidebar_bg))
-}
-
-/// The style of a panel row's name and icon (before the unseen mark makes it bold).
-///
-/// `band` is whether the row has the selection band: the selected row in sidebar focus, else
-/// the active panel's row. An active row without the band is drawn in the accent colour.
-pub fn panel_style(theme: &Theme, base: Style, band: bool, active: bool) -> Style {
-    let style = if band {
-        selection(theme, base)
-    } else if active {
-        base.fg(color(theme.accent))
-    } else {
-        base
-    };
-    if active {
-        style.add_modifier(Modifier::BOLD)
-    } else {
-        style
-    }
 }
 
 /// The caret of the drop target's row: `DropTarget`'s glyph in the tier.
@@ -1150,67 +1206,59 @@ pub fn caret_glyph(tier: Tier) -> &'static str {
     tier.glyph(Icon::DropTarget, 0)
 }
 
-/// The style of the dragged row, left in its place: all muted.
-pub fn dimmed_style(theme: &Theme, base: Style) -> Style {
-    base.fg(color(theme.muted))
-}
-
 /// Draws the sidebar in `area` (its columns, without the separator) and the separator
-/// column after it.
+/// column after it. Every colour comes from [`App::surface`], which knows the two looks.
 pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     app.sidebar_texts.borrow_mut().clear();
     let Some(view) = app.mirror.view() else {
         return;
     };
-    let base = base_style(theme);
-    buf.set_style(area, base);
-    // The separator is drawn in the accent colour while it is dragged.
-    let (bar, bar_color) = if app.sidebar_drag.is_some() {
-        ("┃", theme.accent)
+    let surface = app.surface();
+    let base = surface.sidebar();
+    let edge = if app.sidebar_drag.is_some() {
+        Edge::Dragged
+    } else if app.hover == Some(Hover::Separator) {
+        Edge::Hover
     } else {
-        ("│", theme.border)
+        Edge::Idle
     };
-    for y in area.y..area.y + area.height {
-        buf.set_string(
-            area.x + area.width,
-            y,
-            bar,
-            Style::new().fg(color(bar_color)),
-        );
-    }
+    surface.paint_sidebar(buf, area, edge);
     if app.sidebar_collapsed {
         draw_collapsed(buf, area, app, theme);
         return;
     }
-    let muted = base.fg(color(theme.muted));
-    let accent = base.fg(color(theme.accent));
-    // Foreground-only patches for the cells of a row, which keep the row's background.
-    let fg = |c| Style::new().fg(color(c));
-    let accent_fg = fg(theme.accent);
-    let hover_bg = color(theme.hover);
+    let plain = surface.row(base, RowState::Plain);
     let w = area.width;
     let put = |buf: &mut Buffer, y: u16, x: u16, text: &str, style: Style| {
         buf.set_stringn(area.x + x, y, text, usize::from(w.saturating_sub(x)), style);
     };
 
-    // The chips: the hover background under the pointer.
+    // The chips: muted, with the hover background under the pointer.
     let style_of = |hover| {
-        if app.hover == Some(hover) {
-            base.bg(hover_bg).fg(color(theme.sidebar_fg))
+        let state = if app.hover == Some(hover) {
+            RowState::Hover
         } else {
-            muted
-        }
+            RowState::Plain
+        };
+        surface.row(base, state).muted()
     };
+    // The header is under the padding row, which stays blank.
+    let header_y = area.y + pad_rows(area.height);
     let corner = corner_span(false);
     let style = style_of(Hover::CollapseSidebar);
     buf.set_style(
-        Rect::new(area.x, area.y, corner.end - corner.start, 1),
+        Rect::new(
+            area.x + corner.start,
+            header_y,
+            corner.end - corner.start,
+            1,
+        ),
         style,
     );
     draw_chip(
         app,
         buf,
-        (area.x, area.y),
+        (area.x + corner.start, header_y),
         0,
         Icon::CollapseSidebar,
         "",
@@ -1224,20 +1272,20 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     );
     put(
         buf,
-        area.y,
+        header_y,
         TITLE_X,
         &header,
-        accent.add_modifier(Modifier::BOLD),
+        plain.accent().add_modifier(Modifier::BOLD),
     );
     let style = style_of(Hover::NewProject);
     buf.set_style(
-        Rect::new(area.x + span.start, area.y, span.end - span.start, 1),
+        Rect::new(area.x + span.start, header_y, span.end - span.start, 1),
         style,
     );
     draw_chip(
         app,
         buf,
-        (area.x + span.start, area.y),
+        (area.x + span.start, header_y),
         w,
         Icon::New,
         NEW_PROJECT_LABEL,
@@ -1247,9 +1295,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     let rows = app.preview_rows();
     let dragged = app.row_drag.map(|d| d.item);
     let target = app.drag_target_sel();
+    let list_y = area.y + header_rows(area.height);
     let height = usize::from(
         area.height
-            .saturating_sub(HEADER_ROWS + bar_rows(area.height)),
+            .saturating_sub(header_rows(area.height) + bar_rows(area.height)),
     );
     // The row a context menu belongs to keeps the hover background.
     let menu_row = app.context.as_ref().and_then(|menu| menu.row());
@@ -1264,8 +1313,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         .take(height)
         .enumerate()
     {
-        let y = area.y + HEADER_ROWS + u16::try_from(line).unwrap_or(0);
-        let mut row_style = base;
+        let y = list_y + u16::try_from(line).unwrap_or(0);
         // An activity line is part of its owner's row: its band, hover and drag state.
         let owner = row.owner();
         let is_selected = owner.is_some() && owner == selected;
@@ -1290,39 +1338,24 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
             && !band
             && owner.is_some()
             && (app.hover == owner.map(Hover::Row) || menu_row == owner);
-        let muted = if hovered {
-            fg(theme.sidebar_fg)
-        } else {
-            fg(theme.muted)
-        };
-        // The accent and muted patches must not replace a custom selection colour.
-        let keep = |style: Style| {
-            let none = Default::default();
-            if dimmed {
-                style.fg(color(theme.muted))
-            } else if band && theme.selection_fg != none {
-                style.fg(color(theme.selection_fg))
-            } else if band && theme.selection_bg == none {
-                // Reversed: a colour would show as a block, so the text colour stays.
-                style.fg(color(theme.sidebar_fg))
-            } else {
-                style
-            }
-        };
-        if dimmed {
-            row_style = dimmed_style(theme, row_style);
+        let state = if dimmed {
+            RowState::Dimmed
         } else if band {
-            row_style = selection(theme, row_style);
-            buf.set_style(Rect::new(area.x + lead, y, full, 1), row_style);
+            RowState::Selected
         } else if hovered {
-            row_style = row_style.bg(hover_bg);
-            buf.set_style(Rect::new(area.x + lead, y, full, 1), row_style);
-        }
+            RowState::Hover
+        } else {
+            RowState::Plain
+        };
+        // The row's mark first (the selected row's background and bar, or the hover
+        // background), then its texts, each in a style that carries the row's background.
+        let look = surface.row(base, state);
+        look.paint(buf, Rect::new(area.x + lead, y, full, 1));
         // The caret, then the row's content in the room that is left.
         let (shift, w) = (lead, full);
         if shifted && !matches!(row, Row::Activity(_)) {
             let caret = Style::new()
-                .fg(color(theme.accent))
+                .fg(surface.accent())
                 .add_modifier(Modifier::BOLD)
                 .remove_modifier(Modifier::REVERSED);
             buf.set_stringn(area.x, y, format!("{} ", caret_glyph(app.tier)), 2, caret);
@@ -1367,7 +1400,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 // The caret's slot and the one-cell margin close the row on the right; the
                 // count of a collapsed space comes before it.
                 let slot_x = w.saturating_sub(ICON_CELLS + 1);
-                let (text, caret_style) = icon_slot(app, caret, keep(row_style.patch(muted)));
+                let (text, caret_style) = icon_slot(app, caret, look.muted());
                 put(buf, y, slot_x, &text, caret_style);
                 let (count, count_w) = if p.collapsed {
                     side(p.panels.len().to_string())
@@ -1385,25 +1418,19 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                     .then(|| format!("{}{waiting}", deck_core::icons::unicode(Icon::Waiting, 0)));
                 let badge_w = badge.as_deref().map_or(0, |b| width(b) + 1);
                 let room = slot_x
-                    .saturating_sub(2 + if count_w > 0 { count_w + 1 } else { 0 })
+                    .saturating_sub(ICON_X + 1 + if count_w > 0 { count_w + 1 } else { 0 })
                     .saturating_sub(badge_w);
-                let mut style = row_style;
-                if view.active_project == Some(id) && !dimmed {
-                    style = style.add_modifier(Modifier::BOLD);
-                }
+                let style = look.heading(view.active_project == Some(id));
                 let name = truncate(&p.name, room);
-                put(buf, y, 1, &name, style);
-                note(1, &p.name, &name, style);
+                put(buf, y, ICON_X, &name, style);
+                note(ICON_X, &p.name, &name, style);
                 if let Some(badge) = badge {
-                    let warning = Style::new()
-                        .fg(color(theme.warning))
-                        .add_modifier(Modifier::BOLD);
                     put(
                         buf,
                         y,
-                        2 + width(&name),
+                        ICON_X + 1 + width(&name),
                         &badge,
-                        keep(row_style.patch(warning)),
+                        look.warning().add_modifier(Modifier::BOLD),
                     );
                 }
                 if count_w > 0 {
@@ -1412,7 +1439,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                         y,
                         slot_x.saturating_sub(count_w + 1),
                         &count,
-                        keep(row_style.patch(muted)),
+                        look.muted(),
                     );
                 }
             }
@@ -1420,27 +1447,14 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 let Some((_, p)) = app.mirror.find_panel(id) else {
                     continue;
                 };
-                let mut style = panel_style(theme, base, band, active);
-                if hovered {
-                    style = style.bg(hover_bg);
-                }
-                if dimmed {
-                    style = row_style;
-                }
+                let mut style = look.name(active);
                 // The status slot closes the row before the margin: the panel's most urgent
                 // agent, or a running command. Without one there is no slot and no room kept
                 // for it.
                 let status = agent::panel_icon(p, theme);
                 let status_w = if status.is_some() { ICON_CELLS + 1 } else { 0 };
-                if let Some((icon, glyph_style)) = status {
-                    // The muted `quiet` glyph turns to the sidebar text under the pointer.
-                    let glyph_style = if hovered && glyph_style.fg == Some(color(theme.muted)) {
-                        fg(theme.sidebar_fg)
-                    } else {
-                        glyph_style
-                    };
-                    let (text, slot_style) =
-                        icon_slot(app, icon, keep(row_style.patch(glyph_style)));
+                if let Some((icon, mark)) = status {
+                    let (text, slot_style) = icon_slot(app, icon, look.status(mark));
                     put(buf, y, w.saturating_sub(ICON_CELLS + 1), &text, slot_style);
                 }
                 // The unseen marker is a slot after the name and one space.
@@ -1487,17 +1501,10 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                     .unwrap_or_else(|| p.name.clone());
                 note(name_x, &full, &name, style);
                 let exited = truncate(&exited, room.saturating_sub(width(&name)));
-                put(
-                    buf,
-                    y,
-                    name_x + width(&name),
-                    &exited,
-                    keep(row_style.patch(muted)),
-                );
+                put(buf, y, name_x + width(&name), &exited, look.muted());
                 let name_end = width(&name) + width(&exited);
                 if p.unseen {
-                    let (text, slot_style) =
-                        icon_slot(app, Icon::Unseen, keep(row_style.patch(accent_fg)));
+                    let (text, slot_style) = icon_slot(app, Icon::Unseen, look.accent());
                     put(buf, y, name_x + 1 + name_end, &text, slot_style);
                 }
             }
@@ -1510,23 +1517,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                     continue;
                 };
                 let focused = view.active_panel == Some(panel) && p.focused_terminal == Some(id);
-                let mut style = panel_style(theme, base, band, focused);
-                if hovered {
-                    style = style.bg(hover_bg);
-                }
-                if dimmed {
-                    style = row_style;
-                }
+                let style = look.name(focused);
                 let status = agent::terminal_icon(t, theme);
                 let status_w = if status.is_some() { ICON_CELLS + 1 } else { 0 };
-                if let Some((icon, glyph_style)) = status {
-                    let glyph_style = if hovered && glyph_style.fg == Some(color(theme.muted)) {
-                        fg(theme.sidebar_fg)
-                    } else {
-                        glyph_style
-                    };
-                    let (text, slot_style) =
-                        icon_slot(app, icon, keep(row_style.patch(glyph_style)));
+                if let Some((icon, mark)) = status {
+                    let (text, slot_style) = icon_slot(app, icon, look.status(mark));
                     put(buf, y, w.saturating_sub(ICON_CELLS + 1), &text, slot_style);
                 }
                 let glyph = if index + 1 == p.terminals.len() {
@@ -1534,7 +1529,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 } else {
                     "├"
                 };
-                put(buf, y, TREE_X, glyph, keep(row_style.patch(muted)));
+                put(buf, y, TREE_X, glyph, look.muted());
                 let (icon, icon_style) = icon_slot(app, Icon::Kind(terminal_icon_kind(t)), style);
                 put(buf, y, TERMINAL_ICON_X, &icon, icon_style);
                 let room = w
@@ -1554,7 +1549,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                     y,
                     TERMINAL_LABEL_X + width(&label),
                     &exited,
-                    keep(row_style.patch(muted)),
+                    look.muted(),
                 );
             }
             Row::Activity(owner) => {
@@ -1585,7 +1580,7 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 };
                 let Some(agent) = agent else { continue };
                 if tree {
-                    put(buf, y, TREE_X, "│", keep(row_style.patch(muted)));
+                    put(buf, y, TREE_X, "│", look.muted());
                 }
                 let clean =
                     |text: &str| -> String { text.chars().filter(|c| !c.is_control()).collect() };
@@ -1595,22 +1590,16 @@ pub fn draw(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 }
                 let full = text;
                 let text = truncate(&full, w.saturating_sub(x + 1));
-                let style = if band {
-                    keep(row_style)
-                } else if agent.status == AgentStatus::Waiting && !dimmed {
-                    row_style.patch(fg(theme.warning))
-                } else {
-                    keep(row_style.patch(muted))
-                };
+                let style = look.activity(agent.status == AgentStatus::Waiting);
                 put(buf, y, x, &text, style);
                 note(x, &full, &text, style);
             }
-            Row::NoPanels => put(buf, y, 3, "no panels", keep(row_style.patch(muted))),
+            Row::NoPanels => put(buf, y, ICON_X + 2, "no panels", look.muted()),
             Row::Gap | Row::Rule => {}
         }
     }
-    if bar_rows(area.height) > 0 {
-        let y = area.y + area.height - 1;
+    if let Some(bar) = bar_row(area.height) {
+        let y = area.y + bar;
         let style = style_of(Hover::New);
         let cells = chip_cells(w, NEW_LABEL);
         buf.set_style(Rect::new(area.x + 1, y, cells, 1), style);
@@ -1655,6 +1644,7 @@ pub(crate) fn draw_tip(buf: &mut Buffer, app: &App) {
     else {
         return;
     };
+    let surface = app.surface();
     let edge = buf.area.x + buf.area.width;
     let bottom = buf.area.y + buf.area.height;
     if left >= edge {
@@ -1706,6 +1696,7 @@ pub(crate) fn draw_tip(buf: &mut Buffer, app: &App) {
         // placeholders, the row's status slot) must not show through after the text. The
         // hovered row keeps what it drew before its text (its icon); every other row of the
         // box is blanked from the sidebar's left, so no mark of a row under it shows.
+        let style = &surface.tip(*style);
         let from = if y == first { *x } else { buf.area.x };
         for cx in from..right {
             buf[(cx, y)].reset();
@@ -1765,27 +1756,34 @@ fn draw_collapsed(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     let Some(view) = app.mirror.view() else {
         return;
     };
-    let base = base_style(theme);
+    let surface = app.surface();
+    let base = surface.sidebar();
     let w = area.width;
-    let fg = |c| Style::new().fg(color(c));
-    let hover_bg = color(theme.hover);
     let chip_style = |hover| {
-        if app.hover == Some(hover) {
-            base.bg(hover_bg).fg(color(theme.sidebar_fg))
+        let state = if app.hover == Some(hover) {
+            RowState::Hover
         } else {
-            base.fg(color(theme.muted))
-        }
+            RowState::Plain
+        };
+        surface.row(base, state).muted()
     };
+    // The same rows as the full sidebar: the chip under the padding row.
+    let header_y = area.y + pad_rows(area.height);
     let corner = corner_span(true);
     let style = chip_style(Hover::ExpandSidebar);
     buf.set_style(
-        Rect::new(area.x + corner.start, area.y, corner.end - corner.start, 1),
+        Rect::new(
+            area.x + corner.start,
+            header_y,
+            corner.end - corner.start,
+            1,
+        ),
         style,
     );
     draw_chip(
         app,
         buf,
-        (area.x + corner.start, area.y),
+        (area.x + corner.start, header_y),
         0,
         Icon::ExpandSidebar,
         "",
@@ -1793,9 +1791,10 @@ fn draw_collapsed(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     );
 
     let rows = app.preview_rows();
+    let list_y = area.y + header_rows(area.height);
     let height = usize::from(
         area.height
-            .saturating_sub(HEADER_ROWS + bar_rows(area.height)),
+            .saturating_sub(header_rows(area.height) + bar_rows(area.height)),
     );
     let menu_row = app.context.as_ref().and_then(|menu| menu.row());
     let selected = if app.sidebar_focus {
@@ -1803,6 +1802,11 @@ fn draw_collapsed(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
     } else {
         None
     };
+    let mark = mark_x(
+        rows.iter()
+            .filter(|r| matches!(r, Row::Terminal(..)))
+            .count(),
+    );
     // The number of the first shown entry: the entries before it, plus one.
     let mut number = rows
         .iter()
@@ -1815,17 +1819,18 @@ fn draw_collapsed(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         .take(height)
         .enumerate()
     {
-        let y = area.y + HEADER_ROWS + u16::try_from(line).unwrap_or(0);
+        let y = list_y + u16::try_from(line).unwrap_or(0);
         let put = |buf: &mut Buffer, x: u16, text: &str, style: Style| {
             buf.set_stringn(area.x + x, y, text, usize::from(w.saturating_sub(x)), style);
         };
         let Row::Terminal(_, panel, id) = *row else {
             if *row == Row::Rule {
+                // A column in from each side of the strip's ten.
                 put(
                     buf,
                     1,
-                    &"─".repeat(usize::from(w.saturating_sub(2))),
-                    base.fg(color(theme.muted)),
+                    &"─".repeat(usize::from(STRIP_COLS.saturating_sub(2))),
+                    surface.row(base, RowState::Plain).muted(),
                 );
             }
             continue;
@@ -1841,30 +1846,15 @@ fn draw_collapsed(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
         let sel = row.sel();
         let band = (sel.is_some() && sel == selected) || (focused && !app.sidebar_focus);
         let hovered = !band && (app.hover == sel.map(Hover::Row) || menu_row == sel);
-        let mut row_style = base;
-        if band {
-            row_style = selection(theme, row_style);
-            buf.set_style(Rect::new(area.x, y, w, 1), row_style);
+        let state = if band {
+            RowState::Selected
         } else if hovered {
-            row_style = row_style.bg(hover_bg);
-            buf.set_style(Rect::new(area.x, y, w, 1), row_style);
-        }
-        // The accent and muted patches must not replace a custom selection colour.
-        let keep = |style: Style| {
-            let none = Default::default();
-            if band && theme.selection_fg != none {
-                style.fg(color(theme.selection_fg))
-            } else if band && theme.selection_bg == none {
-                style.fg(color(theme.sidebar_fg))
-            } else {
-                style
-            }
-        };
-        let muted = if hovered {
-            fg(theme.sidebar_fg)
+            RowState::Hover
         } else {
-            fg(theme.muted)
+            RowState::Plain
         };
+        let look = surface.row(base, state);
+        look.paint(buf, Rect::new(area.x, y, w, 1));
         let exited = t.exit_status.is_some();
         let bold = |style: Style| {
             if p.unseen {
@@ -1873,30 +1863,20 @@ fn draw_collapsed(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
                 style
             }
         };
-        let mut style = panel_style(theme, base, band, focused);
-        if hovered {
-            style = style.bg(hover_bg);
-        }
-        if exited {
-            style = keep(row_style.patch(muted));
-        }
-        let style = bold(style);
+        let style = bold(if exited {
+            look.muted()
+        } else {
+            look.name(focused)
+        });
         let (text, mark_style) = match agent::terminal_icon(t, theme) {
-            Some((icon, glyph_style)) if !exited => {
-                let glyph_style = if hovered && glyph_style.fg == Some(color(theme.muted)) {
-                    fg(theme.sidebar_fg)
-                } else {
-                    glyph_style
-                };
-                icon_slot(app, icon, bold(keep(row_style.patch(glyph_style))))
-            }
+            Some((icon, mark)) if !exited => icon_slot(app, icon, bold(look.status(mark))),
             _ => icon_slot(app, Icon::Kind(terminal_icon_kind(t)), style),
         };
-        put(buf, ICON_X, &text, mark_style);
-        put(buf, NUMBER_X, &number.to_string(), style);
+        put(buf, mark, &text, mark_style);
+        put(buf, mark + ICON_CELLS + 1, &number.to_string(), style);
     }
-    if bar_rows(area.height) > 0 {
-        let y = area.y + area.height - 1;
+    if let Some(bar) = bar_row(area.height) {
+        let y = area.y + bar;
         let style = chip_style(Hover::New);
         let span = new_span(w, true);
         buf.set_style(

@@ -57,9 +57,13 @@ record-compat name:
 
 # Build and run deck with an isolated socket and state dir. A DECK_HOME already in the
 # environment is kept: `DECK_HOME="$HOME/.config/deck" just run` uses your own config.toml.
+# A daemon already running there is first handed over to the new build (`deck upgrade`), so
+# it never speaks an older protocol than the client and its terminals keep running.
 run *args:
     cargo build -p deck
     mkdir -p "${DECK_HOME:-${TMPDIR:-/tmp}/deck-dev-{{ shell('printf %.8s "$1"', sha256(justfile_directory())) }}}"
+    env -u DECK -u DECK_SOCKET -u DECK_SESSION_ID -u DECK_PANEL_ID -u DECK_TERMINAL_ID \
+        DECK_HOME="${DECK_HOME:-${TMPDIR:-/tmp}/deck-dev-{{ shell('printf %.8s "$1"', sha256(justfile_directory())) }}}" target/debug/deck upgrade >/dev/null
     env -u DECK -u DECK_SOCKET -u DECK_SESSION_ID -u DECK_PANEL_ID -u DECK_TERMINAL_ID \
         DECK_HOME="${DECK_HOME:-${TMPDIR:-/tmp}/deck-dev-{{ shell('printf %.8s "$1"', sha256(justfile_directory())) }}}" target/debug/deck "$@"
 

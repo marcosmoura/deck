@@ -1,20 +1,22 @@
 //! Drawing: the terminal's frame and contents, the overlays and the too-small message.
 //! Every colour and glyph of deck's own UI comes from the [`Theme`].
 
-use deck_core::config::HelpGroup;
 use deck_core::model::{TerminalId, TerminalView};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use deck_core::protocol::{CursorShape, ImageScreen, Modes, NoticeLevel, Placement, PlacementKind};
+use deck_core::layout::Boundary;
+use deck_core::protocol::{CursorShape, ImageScreen, Modes, Placement, PlacementKind};
 use deck_core::theme::{BorderStyle, Theme};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
-use ratatui::widgets::{Block, BorderType, Clear, Widget};
+use ratatui::widgets::{BorderType, Clear, Widget};
+
+use deck_core::icons::Icon;
 
 use crate::agent;
 use crate::app::{App, too_small};
@@ -26,8 +28,8 @@ use crate::grid::Grid;
 use crate::input::Action;
 use crate::links::{Link, LinkTable};
 use crate::mirror::TermMirror;
-use crate::modal::{Modal, Prompt};
 use crate::sidebar;
+use crate::surface::Shade;
 
 pub const TOO_SMALL: &str = "deck: window too small";
 
@@ -71,10 +73,31 @@ pub(crate) fn draw_screen(frame: &mut Frame, app: &App) -> Option<Position> {
     app.detected
         .borrow_mut()
         .retain(|id| app.mirror.terminal(id).is_some());
+    app.under_backdrop.set(false);
     if too_small((area.width, area.height)) {
         draw_too_small(frame.buffer_mut(), area);
         return None;
     }
+    // The dialogs go over everything else, in this order: the session picker, the restore
+    // dialog, the new-panel dialog, the command palette, the directory picker, then a confirmation or a one-line
+    // input. In the filled look the rest of the screen is darkened behind the topmost one:
+    // the backdrop.
+    let picker = app.picker_layout();
+    let restore = app.restore_shown();
+    let menu = app.menu_layout();
+    let palette = app.palette_layout();
+    let dirs = app.dirs_layout();
+    let dialog = app.shown_dialog();
+    let rects = [
+        picker.map(|layout| layout.frame.rect),
+        restore.as_ref().map(|(layout, _)| layout.frame.rect),
+        menu.map(|layout| layout.frame.rect),
+        palette.map(|layout| layout.frame.rect),
+        dirs.as_ref().map(|layout| layout.frame.rect),
+        dialog.as_ref().map(|shown| shown.frame.rect),
+    ];
+    let top = rects.iter().rposition(Option::is_some);
+    app.under_backdrop.set(top.is_some() && app.filled());
     let side = app.sidebar_cols();
     if side > 0 {
         sidebar::draw(
@@ -93,17 +116,52 @@ pub(crate) fn draw_screen(frame: &mut Frame, app: &App) -> Option<Position> {
     };
     // The hover tooltip of a sidebar row goes over the panels, under every overlay.
     sidebar::draw_tip(frame.buffer_mut(), app);
-    if matches!(app.modal, Some(Modal::Help)) {
-        draw_help(frame.buffer_mut(), area, app, theme);
+    crate::context::draw(frame.buffer_mut(), app);
+    crate::bar::draw(frame.buffer_mut(), app);
+    for (i, rect) in rects.iter().enumerate() {
+        let Some(rect) = rect else { continue };
+        let buf = frame.buffer_mut();
+        // Everything under the topmost dialog is drawn, a dialog under it too: the backdrop
+        // darkens it, and the topmost dialog goes over it undarkened.
+        if Some(i) == top && app.under_backdrop.replace(false) {
+            crate::dialog::darken(buf, &app.outer, *rect);
+        }
+        let on_top = Some(i) == top;
+        match i {
+            0 => {
+                if let Some(layout) = &picker {
+                    crate::picker::draw(buf, app, layout, on_top);
+                }
+            }
+            1 => {
+                if let Some((layout, items)) = &restore {
+                    crate::restore::draw(buf, app, layout, items, on_top);
+                }
+            }
+            2 => {
+                if let Some(layout) = &menu {
+                    crate::menu::draw(buf, app, layout, on_top);
+                }
+            }
+            3 => {
+                if let Some(layout) = &palette {
+                    crate::palette::draw(buf, app, layout, on_top);
+                }
+            }
+            4 => {
+                if let Some(layout) = &dirs {
+                    crate::navigator::draw(buf, app, layout, on_top);
+                }
+            }
+            _ => {
+                if let Some(shown) = &dialog {
+                    crate::modal::draw_dialog(buf, app, shown);
+                }
+            }
+        }
     }
-    if let Some(picker) = &app.picker {
-        crate::picker::draw(frame.buffer_mut(), area, app, picker, theme);
-    }
-    crate::menu::draw(frame.buffer_mut(), app, theme);
-    crate::context::draw(frame.buffer_mut(), app, theme);
-    crate::restore::draw(frame.buffer_mut(), app, theme);
-    draw_dialog(frame.buffer_mut(), area, app, theme);
-    crate::bar::draw(frame.buffer_mut(), app, theme);
+    // The toasts go over everything, the dialog and its backdrop included, undarkened.
+    crate::toast::draw(frame.buffer_mut(), app);
     // Everything is drawn: a linked cell an overlay covers loses its link; the others get
     // their mark.
     app.links
@@ -112,8 +170,10 @@ pub(crate) fn draw_screen(frame: &mut Frame, app: &App) -> Option<Position> {
     if !app.truecolor {
         downsample(frame.buffer_mut());
     }
-    // The cursor stays hidden on a cell the floating bar covers.
-    cursor.filter(|pos| !app.overlay_open() && !app.bar_covers(pos.x, pos.y))
+    // The cursor stays hidden on a cell the floating bar or a toast covers.
+    cursor.filter(|pos| {
+        !app.overlay_open() && !app.bar_covers(pos.x, pos.y) && !app.toast_covers(pos.x, pos.y)
+    })
 }
 
 /// The ratatui border set of a theme's border style.
@@ -160,84 +220,6 @@ fn draw_empty(buf: &mut Buffer, panel: Rect, app: &App, theme: &Theme) {
     );
 }
 
-/// The help overlay: every binding, grouped, in a rounded box in the middle.
-/// The lines of the help overlay for a window area `room` rows tall inside the border.
-pub(crate) fn help_lines(app: &App, theme: &Theme, room: usize) -> Vec<(String, Style)> {
-    let rows = app.bindings.help_rows();
-    let key_w = rows.iter().map(|r| width(&r.keys)).max().unwrap_or(0);
-    let mut lines: Vec<(String, Style)> = Vec::new();
-    let heading = Style::new()
-        .fg(color(theme.accent))
-        .add_modifier(Modifier::BOLD);
-    // The group headings go when the window is too short for them and every binding.
-    let headings = rows.len() + HelpGroup::ALL.len() <= room;
-    for group in HelpGroup::ALL {
-        let mut in_group = rows.iter().filter(|r| r.group == group).peekable();
-        if in_group.peek().is_none() {
-            continue;
-        }
-        if headings {
-            lines.push((format!(" {}", group.title()), heading));
-        }
-        for r in in_group {
-            let pad = " ".repeat(usize::from(key_w - width(&r.keys)));
-            lines.push((format!("  {}{pad}  {}", r.keys, r.text), Style::new()));
-        }
-    }
-    lines
-}
-
-/// Rows of the help list that fit in the overlay, and the lines of its content.
-pub(crate) fn help_room(app: &App) -> (usize, usize) {
-    let room = usize::from(app.size.1).saturating_sub(2);
-    (room, help_lines(app, &app.theme, room).len())
-}
-
-fn draw_help(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
-    let room = usize::from(area.height.saturating_sub(2));
-    let lines = help_lines(app, theme, room);
-    let inner_w = lines.iter().map(|(l, _)| width(l)).max().unwrap_or(0) + 2;
-    let w = (inner_w + 2).min(area.width);
-    let h = (u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(2))
-    .min(area.height);
-    let rect = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
-    Clear.render(rect, buf);
-    let base = Style::new().bg(color(theme.overlay_bg));
-    buf.set_style(rect, base);
-    let shown = usize::from(h.saturating_sub(2));
-    let top = app.help_scroll.min(lines.len().saturating_sub(shown));
-    let below = lines.len().saturating_sub(top + shown);
-    let mut hint = String::new();
-    if top > 0 {
-        hint.push_str(&format!("↑ {top} more · "));
-    }
-    if below > 0 {
-        hint.push_str(&format!("↓ {below} more · "));
-    }
-    Block::bordered()
-        .border_type(border_type(theme.border_style))
-        .border_style(base.fg(color(theme.accent)))
-        .title(" Help ")
-        .title_bottom(format!(" {hint}esc close "))
-        .render(rect, buf);
-    for (i, (line, style)) in lines.iter().skip(top).take(shown).enumerate() {
-        buf.set_stringn(
-            rect.x + 1,
-            rect.y + 1 + u16::try_from(i).unwrap_or(0),
-            line,
-            usize::from(w.saturating_sub(2)),
-            base.patch(*style),
-        );
-    }
-}
-
 fn draw_too_small(buf: &mut Buffer, area: Rect) {
     let mut lines: Vec<String> = Vec::new();
     for word in TOO_SMALL.split(' ') {
@@ -271,32 +253,17 @@ fn draw_panel(buf: &mut Buffer, panel: Rect, app: &App) -> Option<Position> {
     if vw == 0 || vh == 0 {
         return None;
     }
-    let term = app
-        .mirror
-        .focused_id()
-        .and_then(|id| app.mirror.terminal(id));
-
     let mut tmp = Buffer::empty(Rect::new(0, 0, vw, vh));
-    let grid = Grid::of(app).filter(Grid::bordered);
+    // In the filled look the gaps beside the sidebar and between the terminals are the
+    // terminal's background written as a colour, not its default: a terminal with a
+    // translucent background shows what is behind the window through default cells.
+    if app.filled() {
+        let back = Style::new().bg(crate::convert::rgb(app.outer.back()));
+        tmp.set_style(tmp.area, back);
+        buf.set_style(panel, back);
+    }
     let from = app.links.borrow().pending();
-    let cursor = match &grid {
-        Some(grid) => draw_grid(&mut tmp, grid, app),
-        None => {
-            let area = tmp.area;
-            draw_terminal(&mut tmp, area, term);
-            if let Some(id) = app.mirror.focused_id() {
-                draw_images(&mut tmp, area, app, id);
-                draw_selection(&mut tmp, area, app, id);
-                let mut links = app.links.borrow_mut();
-                propose_links(&mut links, area, id, term);
-                propose_detected(&mut links, area, id, term, app);
-                links.mark(from, &mut tmp);
-            }
-            term.map(|t| t.cursor)
-                .filter(|c| c.visible)
-                .map(|c| Position::new(c.col, c.row))
-        }
-    };
+    let cursor = Grid::of(app).and_then(|grid| draw_grid(&mut tmp, &grid, app));
 
     let (cw, ch) = (vw.min(panel.width), vh.min(panel.height));
     app.links
@@ -318,87 +285,258 @@ fn draw_panel(buf: &mut Buffer, panel: Rect, app: &App) -> Option<Position> {
     (x < cw && y < ch).then_some(Position::new(panel.x + x, panel.y + y))
 }
 
-/// What a terminal is called on its border: its title, else its program, then
-/// `exited <code>` once a kept terminal's process ended.
-fn terminal_label(view: &TerminalView) -> String {
+/// What a terminal is called in its title row: its title, else its program, after
+/// `<kind> · ` when an agent runs in it.
+fn terminal_label(view: &TerminalView, kind: Option<&str>) -> String {
     let name = view
         .title
-        .clone()
+        .as_deref()
         .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| view.program.clone());
-    match view.exit_status {
-        Some(code) => format!("{name} · exited {code}"),
-        None => name,
+        .unwrap_or(&view.program);
+    match kind {
+        Some(kind) => format!("{kind} · {name}"),
+        None => name.to_string(),
     }
 }
 
-/// Every terminal of a grid of two or more in its rect, with its own border and title;
-/// returns where the focused terminal's cursor is, when visible.
+/// The column of a title row its number starts in: after the bar's cell and a blank.
+const TITLE_NUMBER_X: u16 = 2;
+/// The blank columns a title row ends with, after the status mark or the name.
+const TITLE_END: u16 = 2;
+
+/// One terminal's title row: what it shows and how it is marked.
+struct Title<'a> {
+    view: &'a TerminalView,
+    /// The terminal's place in the panel, from 1.
+    number: usize,
+    focused: bool,
+    /// The row boundary above the terminal is being dragged: the bordered look draws its
+    /// rule in `accent` (the filled look marks the gap row instead).
+    dragged: bool,
+}
+
+/// `text` in `style` from column `x` of the title row `row`, cut at the row's end; returns
+/// the column after it.
+fn title_text(buf: &mut Buffer, row: Rect, x: u16, text: &str, style: Style) -> u16 {
+    if x >= row.width {
+        return x;
+    }
+    let (end, _) = buf.set_stringn(row.x + x, row.y, text, usize::from(row.width - x), style);
+    end - row.x
+}
+
+/// The title row of a terminal of a grid of several, in `row`: the bar of the focused one,
+/// the number, the program's icon, the name and, at the right, the status mark (see
+/// `docs/features/layout.md#the-grid`). Filled look: on the `element` shade when focused,
+/// else `panel` (one with its block). Bordered look: over a rule in the border colours, with
+/// no bar, in `accent` while the row boundary above it is dragged.
+fn draw_title(buf: &mut Buffer, row: Rect, app: &App, title: &Title<'_>) {
+    let (theme, surface, view) = (&app.theme, app.surface(), title.view);
+    let muted = surface.muted();
+    let exited = view.exit_status.is_some();
+    // The row's cells, then the styles of the icon and of the name on them.
+    let (base, icon, name) = if surface.filled {
+        let shade = if title.focused {
+            Shade::Element
+        } else {
+            Shade::Panel
+        };
+        // The terminal's own text colour: the default foreground.
+        let text: deck_core::protocol::Color = Default::default();
+        let base = Style::new().fg(color(text)).bg(surface.shade(shade));
+        Clear.render(row, buf);
+        buf.set_style(row, base);
+        if title.focused {
+            buf[(row.x, row.y)]
+                .set_symbol(crate::surface::BAR)
+                .set_fg(surface.accent());
+            (base, base, base.add_modifier(Modifier::BOLD))
+        } else {
+            (base, base.fg(muted), base.fg(muted))
+        }
+    } else {
+        // An exited kept terminal is muted, focused or not.
+        let (line, text) = match (exited, title.focused) {
+            (true, _) => (muted, muted),
+            (false, true) => (color(theme.border_focused), surface.accent()),
+            (false, false) => (color(theme.border), color(theme.title)),
+        };
+        let line = if title.dragged {
+            surface.accent()
+        } else {
+            line
+        };
+        let rule = border_type(theme.border_style)
+            .to_border_set()
+            .horizontal_top;
+        for x in row.left()..row.right() {
+            let cell = &mut buf[(x, row.y)];
+            cell.reset();
+            cell.set_symbol(rule).set_fg(line);
+        }
+        let name = Style::new().fg(text);
+        let bold = if title.focused {
+            name.add_modifier(Modifier::BOLD)
+        } else {
+            name
+        };
+        (Style::new(), name, bold)
+    };
+    let secondary = base.fg(muted);
+    // The bordered look's texts sit over the rule, with a blank on either side.
+    let blank = |buf: &mut Buffer, from: u16, to: u16| {
+        if !surface.filled {
+            for x in from..to.min(row.width) {
+                let cell = &mut buf[(row.x + x, row.y)];
+                cell.reset();
+            }
+        }
+    };
+
+    let number = title.number.to_string();
+    let icon_x = TITLE_NUMBER_X + width(&number) + 1;
+    let name_x = icon_x + sidebar::ICON_CELLS + 1;
+    // The status mark's slot ends `TITLE_END` columns before the row's end; it shows when
+    // the row has room for a name cell and a blank before it.
+    let mark = agent::terminal_icon(view, theme)
+        .zip(row.width.checked_sub(sidebar::ICON_CELLS + TITLE_END))
+        .filter(|(_, x)| *x >= name_x + 2);
+    let name_end = match mark {
+        Some((_, x)) => x - 1,
+        None => row.width.saturating_sub(TITLE_END),
+    };
+    let room = name_end.saturating_sub(name_x);
+    let kind = agent::title_mark(view, theme).map(|(_, _, kind)| kind);
+    let suffix = view
+        .exit_status
+        .map(|code| format!(" · exited {code}"))
+        .unwrap_or_default();
+    let label = truncate(
+        &terminal_label(view, kind),
+        room.saturating_sub(width(&suffix)),
+    );
+    let suffix = truncate(&suffix, room.saturating_sub(width(&label)));
+
+    blank(buf, 1, name_x + width(&label) + width(&suffix) + 1);
+    title_text(buf, row, TITLE_NUMBER_X, &number, secondary);
+    let (slot, slot_style) =
+        sidebar::icon_slot(app, Icon::Kind(sidebar::terminal_icon_kind(view)), icon);
+    title_text(buf, row, icon_x, &slot, slot_style);
+    let x = title_text(buf, row, name_x, &label, name);
+    title_text(buf, row, x, &suffix, secondary);
+    if let Some(((mark, style), x)) = mark {
+        // A mark in the `muted` role follows the look's muted colour.
+        let style = if style.fg == Some(color(theme.muted)) {
+            base.patch(style).fg(muted)
+        } else {
+            base.patch(style)
+        };
+        blank(buf, x - 1, x + sidebar::ICON_CELLS);
+        let (slot, slot_style) = sidebar::icon_slot(app, mark, style);
+        title_text(buf, row, x, &slot, slot_style);
+    }
+}
+
+/// `symbol` in `fg` on every cell of `line` (a gap column or a gap row), over what is there
+/// and keeping its background.
+fn draw_line(buf: &mut Buffer, line: Rect, symbol: &str, fg: Color) {
+    for y in line.top()..line.bottom() {
+        for x in line.left()..line.right() {
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_symbol(symbol).set_fg(fg);
+            }
+        }
+    }
+}
+
+/// The gap lines of a grid of two or more. Filled look: the gaps are blank, on the
+/// terminal's background (written as a colour by `draw_panel`), like the gap beside the
+/// sidebar. Bordered look: the first
+/// column of every pair of gap columns is `│` in `border` over its whole height, through
+/// the gap rows, which are blank. While a boundary is dragged its gap columns are [`crate::surface::BAR`] in
+/// `accent` in both looks, and its gap rows `━` in `accent` in the filled look (the
+/// bordered look marks the title rules below it); the dragged line wins a crossing cell.
+fn draw_gaps(buf: &mut Buffer, grid: &Grid, app: &App) {
+    let surface = app.surface();
+    // A line takes the first column of its gap columns.
+    let to_rect = |r: deck_core::layout::Rect| Rect::new(r.x, r.y, r.width, r.height);
+    let first = |r: deck_core::layout::Rect| Rect::new(r.x, r.y, r.width.min(1), r.height);
+    if !surface.filled {
+        let line = border_type(app.theme.border_style)
+            .to_border_set()
+            .vertical_left;
+        for gap in (0..grid.rects.len()).filter_map(|i| grid.gap(i)) {
+            draw_line(buf, first(gap), line, color(app.theme.border));
+        }
+    }
+    let Some(drag) = &app.drag else { return };
+    let symbol = match drag.boundary {
+        Boundary::Row(_) if !surface.filled => return,
+        Boundary::Row(_) => "━",
+        Boundary::Main | Boundary::Col(_) => crate::surface::BAR,
+    };
+    for rect in grid.boundary_rects(drag.boundary) {
+        let rect = match drag.boundary {
+            Boundary::Row(_) => to_rect(rect),
+            Boundary::Main | Boundary::Col(_) => first(rect),
+        };
+        draw_line(buf, rect, symbol, surface.accent());
+    }
+}
+
+/// Every terminal of the active panel in its block: its title row when it has several, and
+/// its screen in the inner rect (`layout::inner`, what the daemon sized its PTY from); in
+/// the filled look the inner rect on the `panel` shade. Then the gap lines ([`draw_gaps`]).
+/// The gaps beside the sidebar and between the blocks are left blank, on the terminal's
+/// background (`draw_panel` paints it).
+/// Returns where the focused terminal's cursor is, when visible.
 fn draw_grid(buf: &mut Buffer, grid: &Grid, app: &App) -> Option<Position> {
-    let theme = &app.theme;
     let panel = app.mirror.active_panel()?;
+    let surface = app.surface();
+    let to_rect = |r: deck_core::layout::Rect| Rect::new(r.x, r.y, r.width, r.height);
+    // The terminals below a row boundary being dragged: the bordered look marks their
+    // title rules.
+    let below = app
+        .drag
+        .as_ref()
+        .filter(|drag| matches!(drag.boundary, Boundary::Row(_)))
+        .map(|drag| grid.sides(drag.boundary).1)
+        .unwrap_or_default();
+    let shade = surface.filled.then(|| surface.shade(Shade::Panel));
     let mut cursor = None;
     for (i, rect) in grid.rects.iter().enumerate() {
-        if rect.width < 2 || rect.height < 2 {
+        if rect.width == 0 || rect.height == 0 {
             continue;
         }
         let focused = grid.focused == Some(i);
         let Some(view) = panel.terminals.get(i) else {
             continue;
         };
-        // An exited kept terminal is drawn muted, focused or not.
-        let (border, title_color) = if view.exit_status.is_some() {
-            (theme.muted, theme.muted)
-        } else if focused {
-            (theme.border_focused, theme.accent)
-        } else {
-            (theme.border, theme.title)
-        };
-        let name = terminal_label(view);
-        let area = Rect::new(rect.x, rect.y, rect.width, rect.height);
-        Block::bordered()
-            .border_type(border_type(theme.border_style))
-            .border_style(Style::new().fg(color(border)))
-            .render(area, buf);
-        let title_style = Style::new().fg(color(title_color));
-        let room = rect.width.saturating_sub(3);
-        match agent::title_mark(view, theme) {
-            // An agent's status slot and name take the place of the number:
-            // `╭─ <status slot> <kind> · title ─╮`.
-            Some((icon, icon_style, kind)) => {
-                let (x, _) =
-                    buf.set_stringn(rect.x + 2, rect.y, " ", usize::from(room), title_style);
-                let (slot, slot_style) = sidebar::icon_slot(app, icon, icon_style);
-                let (x, _) = buf.set_stringn(x, rect.y, &slot, usize::from(room), slot_style);
-                let used = x.saturating_sub(rect.x + 2);
-                let label = truncate(
-                    &format!("{kind} · {name}"),
-                    rect.width.saturating_sub(6 + sidebar::ICON_CELLS),
-                );
-                buf.set_stringn(
-                    x,
-                    rect.y,
-                    format!(" {label} "),
-                    usize::from(room.saturating_sub(used)),
-                    title_style,
-                );
-            }
-            // One border cell, then the title: `╭─ 1 · nvim ───╮`.
-            None => {
-                let label = truncate(&format!("{} · {name}", i + 1), rect.width.saturating_sub(6));
-                buf.set_stringn(
-                    rect.x + 2,
-                    rect.y,
-                    format!(" {label} "),
-                    usize::from(room),
-                    title_style,
-                );
-            }
+        if let Some(row) = grid.title(i) {
+            let title = Title {
+                view,
+                number: i + 1,
+                focused,
+                dragged: below.contains(&i),
+            };
+            draw_title(buf, to_rect(row), app, &title);
         }
-        let inner = grid.inner(i);
-        let inner = Rect::new(inner.x, inner.y, inner.width, inner.height);
+        let inner = to_rect(grid.inner(i));
+        if let Some(shade) = shade {
+            // The block under its title row: the screen and the padding around it.
+            let block = grid.block(i);
+            let top = grid.title(i).map_or(block.y, |row| row.y + 1);
+            let body = Rect::new(
+                block.x,
+                top,
+                block.width,
+                (block.y + block.height).saturating_sub(top),
+            );
+            Clear.render(body, buf);
+            buf.set_style(body, Style::new().bg(shade));
+        }
         let term = app.mirror.terminal(view.id);
-        draw_terminal(buf, inner, term);
+        draw_terminal(buf, inner, term, shade);
         draw_images(buf, inner, app, view.id);
         draw_selection(buf, inner, app, view.id);
         {
@@ -419,19 +557,17 @@ fn draw_grid(buf: &mut Buffer, grid: &Grid, app: &App) -> Option<Position> {
             cursor = Some(Position::new(inner.x + c.col, inner.y + c.row));
         }
     }
-    // The border being dragged is drawn in the accent colour.
-    if let Some(drag) = &app.drag {
-        for (x, y) in grid.boundary_cells(drag.boundary) {
-            if let Some(cell) = buf.cell_mut((x, y)) {
-                cell.set_fg(color(theme.accent));
-            }
-        }
+    if grid.several() {
+        draw_gaps(buf, grid, app);
     }
     cursor
 }
 
-/// A terminal's lines, from the top left of `area` and not past it.
-fn draw_terminal(buf: &mut Buffer, area: Rect, term: Option<&TermMirror>) {
+/// A terminal's lines, from the top left of `area` and not past it. With a `shade` (the
+/// filled look), a run on the default background is drawn on it instead; its foreground
+/// stays the default, so a reversed default cell shows the text colour behind shade text.
+/// A run with its own background keeps it.
+fn draw_terminal(buf: &mut Buffer, area: Rect, term: Option<&TermMirror>, shade: Option<Color>) {
     let Some(term) = term else { return };
     for (row, line) in term.lines.iter().enumerate().take(usize::from(area.height)) {
         let y = area.y + u16::try_from(row).unwrap_or(0);
@@ -440,8 +576,15 @@ fn draw_terminal(buf: &mut Buffer, area: Rect, term: Option<&TermMirror>) {
                 break;
             }
             let (x, max) = (area.x + run.col, usize::from(area.width - run.col));
-            if !put_ascii(buf, (x, y), &run.text, max, style(run.style)) {
-                buf.set_stringn(x, y, blank_placeholders(&run.text), max, style(run.style));
+            let mut cell = style(run.style);
+            let default: deck_core::protocol::Color = Default::default();
+            if let Some(shade) = shade
+                && run.style.bg == default
+            {
+                cell = cell.bg(shade);
+            }
+            if !put_ascii(buf, (x, y), &run.text, max, cell) {
+                buf.set_stringn(x, y, blank_placeholders(&run.text), max, cell);
             }
         }
     }
@@ -819,136 +962,6 @@ fn draw_selection(buf: &mut Buffer, area: Rect, app: &App, id: TerminalId) {
     }
 }
 
-/// The colour of the flash message.
-pub(crate) fn flash_color(app: &App, theme: &Theme) -> deck_core::protocol::Color {
-    match app.flash_level {
-        Some(NoticeLevel::Info) => theme.muted,
-        Some(NoticeLevel::Warning) => theme.warning,
-        Some(NoticeLevel::Error) => theme.error,
-        None if app.flash_error => theme.error,
-        None => theme.warning,
-    }
-}
-
-/// Rows of a dialog, borders included.
-const DIALOG_ROWS: u16 = 5;
-/// The least columns of a dialog.
-const DIALOG_MIN_COLS: u16 = 40;
-
-/// The prompt or confirmation dialog, centered in `area`; nothing when there is none or the
-/// window is too small for it.
-pub(crate) fn draw_dialog(buf: &mut Buffer, area: Rect, app: &App, theme: &Theme) {
-    let (title, hint) = match &app.modal {
-        Some(Modal::Prompt(p)) => (Some(p.label().trim_end_matches(':')), "⏎ save  esc cancel"),
-        Some(Modal::Confirm(_)) => (None, "y yes  n no"),
-        _ => return,
-    };
-    let question = match &app.modal {
-        Some(Modal::Confirm(c)) => c.question.as_str(),
-        _ => "",
-    };
-    if area.height < DIALOG_ROWS || area.width < 3 {
-        return;
-    }
-    let flash = app.flash.as_ref().map_or(0, |(text, _)| width(text));
-    let content = width(title.unwrap_or(question)).max(width(hint)).max(flash);
-    let w = (content.saturating_add(4))
-        .max(DIALOG_MIN_COLS)
-        .min(area.width.saturating_sub(2).max(1));
-    let rect = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - DIALOG_ROWS) / 2,
-        w,
-        DIALOG_ROWS,
-    );
-    Clear.render(rect, buf);
-    let base = Style::new().bg(color(theme.overlay_bg));
-    buf.set_style(rect, base);
-    let border = base.fg(color(theme.border));
-    Block::bordered()
-        .border_type(border_type(theme.border_style))
-        .border_style(border)
-        .render(rect, buf);
-    let inner_w = w.saturating_sub(4);
-    let x = rect.x + 2;
-    if let Some(title) = title {
-        let text = format!(" {} ", truncate(title, w.saturating_sub(4)));
-        buf.set_stringn(
-            rect.x + 1,
-            rect.y,
-            &text,
-            usize::from(w.saturating_sub(2)),
-            base.fg(color(theme.accent)).add_modifier(Modifier::BOLD),
-        );
-    }
-    match &app.modal {
-        Some(Modal::Prompt(prompt)) => {
-            draw_editor(buf, x, rect.y + 1, inner_w, prompt, base, theme)
-        }
-        _ => {
-            buf.set_stringn(
-                x,
-                rect.y + 1,
-                truncate(question, inner_w),
-                usize::from(inner_w),
-                base.fg(color(theme.warning)),
-            );
-        }
-    }
-    let (text, style) = match &app.flash {
-        Some((text, _)) => (
-            text.as_str(),
-            Style::new().fg(color(flash_color(app, theme))),
-        ),
-        None => (hint, Style::new().fg(color(theme.muted))),
-    };
-    buf.set_stringn(
-        x,
-        rect.y + 3,
-        truncate(text, inner_w),
-        usize::from(inner_w),
-        base.patch(style),
-    );
-}
-
-/// The one-line editor of a prompt in `avail` columns from `x`.
-fn draw_editor(
-    buf: &mut Buffer,
-    x: u16,
-    y: u16,
-    avail: u16,
-    prompt: &Prompt,
-    base: Style,
-    theme: &Theme,
-) {
-    let (before, after) = prompt.editor.split();
-    // The text keeps the cursor in sight: the start is cut when it does not fit.
-    let mut before: Vec<char> = before.chars().collect();
-    while width(&before.iter().collect::<String>()) + 1 > avail && !before.is_empty() {
-        before.remove(0);
-    }
-    let before: String = before.into_iter().collect();
-    let (x, _) = buf.set_stringn(x, y, &before, usize::from(avail), base);
-    let left = avail.saturating_sub(width(&before));
-    let mut rest = after.chars();
-    match rest.next() {
-        None => {
-            buf.set_stringn(x, y, "█", usize::from(left), base.fg(color(theme.accent)));
-        }
-        Some(c) => {
-            let (cx, _) = buf.set_stringn(
-                x,
-                y,
-                c.to_string(),
-                usize::from(left),
-                base.add_modifier(Modifier::REVERSED),
-            );
-            let left = left.saturating_sub(cx - x);
-            buf.set_stringn(cx, y, rest.as_str(), usize::from(left), base);
-        }
-    }
-}
-
 /// The outer terminal's cursor style for a terminal cursor shape and its blinking. A shape
 /// the program never chose stays the outer terminal's own, blinking or not.
 pub fn cursor_style(shape: CursorShape, blink: bool) -> ratatui::crossterm::cursor::SetCursorStyle {
@@ -967,7 +980,7 @@ pub fn cursor_style(shape: CursorShape, blink: bool) -> ratatui::crossterm::curs
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mirror::tests::{frame, line, no_sidebar, view};
+    use crate::mirror::tests::{X0, frame, line, no_sidebar, view};
     use deck_core::protocol::{self, Cursor, Line, Run, ServerMsg};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1043,13 +1056,14 @@ mod tests {
             ],
         );
         let (mut t, text) = render(&a);
-        // The terminal fills the whole window: no border, no title, no status row.
-        assert_eq!(text[0], format!("$ echo hello{}", " ".repeat(68)));
-        assert_eq!(text[1], format!("hello{}", " ".repeat(75)));
+        // The terminal fills the window but for the two gap columns on its left: no border,
+        // no title, no status row.
+        assert_eq!(text[0], format!("  $ echo hello{}", " ".repeat(66)));
+        assert_eq!(text[1], format!("  hello{}", " ".repeat(73)));
         assert!(!text.iter().any(|r| r.contains('╭') || r.contains('│')));
         assert_eq!(text[23].trim(), "");
-        // The cursor frame has it at row 0, col 1.
-        assert_eq!(t.get_cursor_position().unwrap(), Position::new(1, 0));
+        // The cursor frame has it at row 0, col 1 of the terminal: column 2 of the window.
+        assert_eq!(t.get_cursor_position().unwrap(), Position::new(X0 + 1, 0));
     }
 
     #[test]
@@ -1085,11 +1099,11 @@ mod tests {
         put(&mut a, (20, 6), vec![(0, l)]);
         let (t, _) = render(&a);
         let buf = t.backend().buffer();
-        assert_eq!(buf[(0, 0)].symbol(), "日");
-        assert_eq!(buf[(2, 0)].symbol(), "本");
-        assert_eq!(buf[(5, 0)].symbol(), "🙂");
-        assert_eq!(buf[(8, 0)].symbol(), "e\u{301}");
-        assert_eq!(buf[(9, 0)].symbol(), "x");
+        assert_eq!(buf[(X0, 0)].symbol(), "日");
+        assert_eq!(buf[(X0 + 2, 0)].symbol(), "本");
+        assert_eq!(buf[(X0 + 5, 0)].symbol(), "🙂");
+        assert_eq!(buf[(X0 + 8, 0)].symbol(), "e\u{301}");
+        assert_eq!(buf[(X0 + 9, 0)].symbol(), "x");
     }
 
     #[test]
@@ -1114,7 +1128,7 @@ mod tests {
         };
         put(&mut a, (20, 6), vec![(0, l)]);
         let (t, _) = render(&a);
-        let cell = &t.backend().buffer()[(0, 0)];
+        let cell = &t.backend().buffer()[(X0, 0)];
         assert_eq!(cell.fg, Color::Red);
         assert_eq!(cell.bg, Color::Rgb(1, 2, 3));
         assert!(
@@ -1152,7 +1166,7 @@ mod tests {
         put(&mut a, (60, 19), vec![(0, line("0123456789"))]);
         let (mut t, text) = render(&a);
         assert_eq!(text[0].chars().count(), 30);
-        assert!(text[0].starts_with("0123456789"));
+        assert!(text[0].starts_with("  0123456789"));
         // The cursor is in the visible part.
         assert!(t.get_cursor_position().is_ok());
     }
@@ -1162,7 +1176,7 @@ mod tests {
         let mut a = app((40, 10), Some((20, 6)), None);
         put(&mut a, (20, 5), vec![(0, line("hi"))]);
         let (_, text) = render(&a);
-        assert_eq!(text[0].trim_end(), "hi");
+        assert_eq!(text[0].trim_end(), "  hi");
         assert_eq!(text[4].trim(), "");
         assert_eq!(text[6].trim(), "");
     }
@@ -1193,9 +1207,16 @@ mod tests {
         }
     }
 
-    /// The id of the link on screen cell `(x, y)`, `None` without one; a cell in the table
-    /// also carries the link's code.
+    /// An app whose one terminal is `size`: the window is two columns wider, for the padding
+    /// columns on either side of it.
+    fn term_app((cols, rows): (u16, u16)) -> App {
+        app((cols + 2, rows), Some((cols + 2, rows)), None)
+    }
+
+    /// The id of the link on cell `(x, y)` of the terminal's screen (which starts at column
+    /// [`X0`]), `None` without one; a cell in the table also carries the link's code.
     fn link_id(a: &App, t: &Terminal<TestBackend>, x: u16, y: u16) -> Option<String> {
+        let x = X0 + x;
         let links = a.links.borrow();
         let code = crate::backend::link_code(t.backend().buffer()[(x, y)].modifier);
         let link = links.get(x, y);
@@ -1207,7 +1228,7 @@ mod tests {
 
     #[test]
     fn a_linked_run_fills_the_table_for_its_cells_only_cut_at_the_width() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         let l = Line {
             wrapped: false,
             runs: vec![
@@ -1227,12 +1248,12 @@ mod tests {
         assert_ne!(ids[4], ids[16]);
         // Cut at the area's width: 4 + 4 cells in the table.
         assert_eq!(a.links.borrow().len(), 8);
-        assert_eq!(a.links.borrow().get(4, 0).unwrap().uri, URI);
+        assert_eq!(a.links.borrow().get(X0 + 4, 0).unwrap().uri, URI);
     }
 
     #[test]
     fn a_wrapped_link_has_one_id_on_both_rows_in_every_draw() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         let first = Line {
             wrapped: true,
             runs: vec![linked(0, "x", None), linked(17, "abc", Some(URI))],
@@ -1263,7 +1284,7 @@ mod tests {
 
     #[test]
     fn the_first_row_starts_a_link_that_continues_one_above() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         let l = Line {
             wrapped: false,
             runs: vec![linked(0, "tail", Some(URI))],
@@ -1277,7 +1298,7 @@ mod tests {
 
     #[test]
     fn a_plain_url_that_wraps_is_one_link_on_both_rows() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         let first = Line {
             wrapped: true,
             runs: vec![linked(0, "go https://a.com/lon", None)],
@@ -1290,7 +1311,7 @@ mod tests {
         let (t, _) = render(&a);
         let id = link_id(&a, &t, 3, 0).expect("a link");
         assert_eq!(
-            a.links.borrow().get(3, 0).unwrap().uri,
+            a.links.borrow().get(X0 + 3, 0).unwrap().uri,
             "https://a.com/long/path"
         );
         for (x, y) in (4..20).map(|x| (x, 0)).chain((0..6).map(|x| (x, 1))) {
@@ -1303,7 +1324,7 @@ mod tests {
 
     #[test]
     fn a_program_link_wins_over_a_detected_one() {
-        let mut a = app((30, 6), Some((30, 6)), None);
+        let mut a = term_app((30, 6));
         let l = Line {
             wrapped: false,
             runs: vec![
@@ -1314,10 +1335,13 @@ mod tests {
         put(&mut a, (30, 6), vec![(0, l)]);
         let (t, _) = render(&a);
         for x in 0..13 {
-            assert_eq!(a.links.borrow().get(x, 0).unwrap().uri, URI);
+            assert_eq!(a.links.borrow().get(X0 + x, 0).unwrap().uri, URI);
         }
         assert!(link_id(&a, &t, 13, 0).is_none());
-        assert_eq!(a.links.borrow().get(14, 0).unwrap().uri, "https://b.com");
+        assert_eq!(
+            a.links.borrow().get(X0 + 14, 0).unwrap().uri,
+            "https://b.com"
+        );
     }
 
     /// An app whose file checks answer through `check`, with the channel of the answers.
@@ -1327,7 +1351,7 @@ mod tests {
         App,
         tokio::sync::mpsc::UnboundedReceiver<crate::detect::Answers>,
     ) {
-        let mut a = app((30, 6), Some((30, 6)), None);
+        let mut a = term_app((30, 6));
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         a.start_file_checks(check, tx);
         (a, rx)
@@ -1357,7 +1381,7 @@ mod tests {
             assert_eq!(link_id(&a, &t, x, 0).as_ref(), Some(&id), "{x}");
         }
         assert_eq!(
-            a.links.borrow().get(12, 0).unwrap().uri,
+            a.links.borrow().get(X0 + 12, 0).unwrap().uri,
             "file:///etc/x.conf"
         );
         assert!((13..30).all(|x| link_id(&a, &t, x, 0).is_none()));
@@ -1377,7 +1401,7 @@ mod tests {
         put(&mut a, (30, 6), rows);
         for _ in 0..3 {
             let (t, text) = render(&a);
-            assert!(text[0].starts_with("/q/0.rs"));
+            assert!(text[0].starts_with("  /q/0.rs"));
             assert!(link_id(&a, &t, 0, 0).is_none());
         }
         drop(release);
@@ -1404,14 +1428,14 @@ mod tests {
         assert!(links.get(0, 0).is_some() && links.get(2, 0).is_some());
     }
 
-    /// A symbol the help never shows, so a cell that holds it is the terminal's.
+    /// A symbol the command palette never shows, so a cell that holds it is the terminal's.
     const MARK: &str = "▒";
 
     #[test]
     fn an_overlay_over_a_linked_cell_drops_its_link() {
         const W: u16 = 160;
         const H: u16 = 12;
-        let mut a = app((W, H), Some((W, H)), None);
+        let mut a = term_app((W, H));
         let rows = (0..H)
             .map(|r| {
                 let l = Line {
@@ -1424,13 +1448,13 @@ mod tests {
         put(&mut a, (W, H), rows);
         let _ = render(&a);
         assert_eq!(a.links.borrow().len(), usize::from(W * H));
-        // The help overlay, drawn with `Clear`, covers the middle of the screen.
-        a.modal = Some(Modal::Help);
+        // The command palette covers part of the screen.
+        a.open_palette();
         let (t, _) = render(&a);
         let buf = t.backend().buffer();
         let covered = (0..H)
             .flat_map(|y| (0..W).map(move |x| (x, y)))
-            .filter(|&(x, y)| buf[(x, y)].symbol() != MARK)
+            .filter(|&(x, y)| buf[(X0 + x, y)].symbol() != MARK)
             .collect::<Vec<_>>();
         assert!(!covered.is_empty());
         for &(x, y) in &covered {
@@ -1457,28 +1481,28 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let mut a = app((W, H), Some((W, H)), None);
+        let mut a = term_app((W, H));
         assert_eq!(a.theme.overlay_bg, Default::default());
-        a.modal = Some(Modal::Help);
-        // Where the help goes: the cells that do not show the terminal's `MARK`.
+        a.open_palette();
+        // Where the palette goes: the cells that do not show the terminal's `MARK`.
         put(&mut a, (W, H), screen(MARK));
         let (t, _) = render(&a);
         let covered: Vec<(u16, u16)> = (0..H)
             .flat_map(|y| (0..W).map(move |x| (x, y)))
-            .filter(|&(x, y)| t.backend().buffer()[(x, y)].symbol() != MARK)
+            .filter(|&(x, y)| t.backend().buffer()[(X0 + x, y)].symbol() != MARK)
             .collect();
-        // The same screen of default-coloured blanks, which the help's own blanks match.
+        // The same screen of default-coloured blanks, which the palette's own blanks match.
         put(&mut a, (W, H), screen(" "));
         let (t, _) = render(&a);
         let buf = t.backend().buffer();
         let lookalikes = covered
             .iter()
             .filter(|&&(x, y)| {
-                let c = &buf[(x, y)];
+                let c = &buf[(X0 + x, y)];
                 c.symbol() == " " && c.fg == Color::Reset && c.bg == Color::Reset
             })
             .count();
-        assert!(lookalikes > 0, "the help has no blank default cell");
+        assert!(lookalikes > 0, "the palette has no blank default cell");
         for &(x, y) in &covered {
             assert_eq!(link_id(&a, &t, x, y), None, "({x}, {y})");
         }
@@ -1487,7 +1511,7 @@ mod tests {
 
     #[test]
     fn a_selected_linked_cell_keeps_its_link() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         let l = Line {
             wrapped: false,
             runs: vec![linked(0, "linked text", Some(URI))],
@@ -1503,7 +1527,7 @@ mod tests {
         let buf = t.backend().buffer();
         // Drawn in the selection's colours, and still linked.
         let look = |x: u16| {
-            let c = &buf[(x, 0)];
+            let c = &buf[(X0 + x, 0)];
             (c.fg, c.bg, c.modifier - crate::backend::LINK_BITS)
         };
         assert_ne!(look(3), look(9));
@@ -1513,16 +1537,17 @@ mod tests {
         }
     }
 
-    /// Whether screen cell `(x, y)` has the link mark: a dotted underline in `muted`.
+    /// Whether cell `(x, y)` of the terminal's screen has the link mark: a dotted underline
+    /// in `muted`.
     fn marked(t: &Terminal<TestBackend>, (x, y): (u16, u16), muted: Color) -> bool {
-        let c = &t.backend().buffer()[(x, y)];
+        let c = &t.backend().buffer()[(X0 + x, y)];
         crate::backend::kind_bits(c.modifier) == protocol::Underline::Dotted
             && c.underline_color == muted
     }
 
     #[test]
     fn a_linked_plain_cell_is_marked_dotted_in_the_muted_colour() {
-        let mut a = app((40, 6), Some((40, 6)), None);
+        let mut a = term_app((40, 6));
         a.truecolor = true;
         let muted = color(a.theme.muted);
         let l = Line {
@@ -1540,7 +1565,7 @@ mod tests {
         }
         // Text without a link is drawn as before: no underline at all.
         for x in 6..11 {
-            let c = &t.backend().buffer()[(x, 0)];
+            let c = &t.backend().buffer()[(X0 + x, 0)];
             assert_eq!(
                 crate::backend::kind_bits(c.modifier),
                 protocol::Underline::None,
@@ -1552,7 +1577,7 @@ mod tests {
 
     #[test]
     fn a_linked_cell_keeps_the_programs_own_underline() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         a.truecolor = true;
         let l = Line {
             wrapped: false,
@@ -1571,7 +1596,7 @@ mod tests {
         let (t, _) = render(&a);
         assert!(link_id(&a, &t, 0, 0).is_some());
         for x in 0..5 {
-            let c = &t.backend().buffer()[(x, 0)];
+            let c = &t.backend().buffer()[(X0 + x, 0)];
             assert_eq!(
                 crate::backend::kind_bits(c.modifier),
                 protocol::Underline::Curly
@@ -1584,7 +1609,7 @@ mod tests {
     fn an_overlay_over_a_linked_cell_has_no_mark() {
         const W: u16 = 160;
         const H: u16 = 12;
-        let mut a = app((W, H), Some((W, H)), None);
+        let mut a = term_app((W, H));
         a.truecolor = true;
         let muted = color(a.theme.muted);
         let rows = (0..H)
@@ -1597,12 +1622,12 @@ mod tests {
             })
             .collect();
         put(&mut a, (W, H), rows);
-        a.modal = Some(Modal::Help);
+        a.open_palette();
         let (t, _) = render(&a);
         let buf = t.backend().buffer();
         let mut covered = 0;
         for (x, y) in (0..H).flat_map(|y| (0..W).map(move |x| (x, y))) {
-            let ours = buf[(x, y)].symbol() == MARK;
+            let ours = buf[(X0 + x, y)].symbol() == MARK;
             assert_eq!(marked(&t, (x, y), muted), ours, "({x}, {y})");
             covered += usize::from(!ours);
         }
@@ -1611,7 +1636,7 @@ mod tests {
 
     #[test]
     fn the_mark_colour_is_downsampled_without_truecolor() {
-        let mut a = app((20, 6), Some((20, 6)), None);
+        let mut a = term_app((20, 6));
         a.truecolor = false;
         a.theme.muted = protocol::Color::Rgb(255, 0, 0);
         let l = Line {

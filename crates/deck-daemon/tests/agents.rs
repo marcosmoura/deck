@@ -553,3 +553,45 @@ async fn raw_opencode_events_go_through_the_terminals_tracker() {
         .await;
     daemon.stop().await.unwrap();
 }
+
+/// What `stty size` says in a terminal, as (columns, rows).
+async fn stty(c: &mut Client, terminal: TerminalId, tag: &str) -> (u16, u16) {
+    c.send(&ClientMsg::Input {
+        terminal,
+        bytes: format!("echo {tag}=$(stty size)\n").into_bytes(),
+    })
+    .await;
+    let marker = format!("{tag}=");
+    let find = move |c: &Client| -> Option<(u16, u16)> {
+        c.screens.get(&terminal)?.iter().find_map(|row| {
+            let (_, rest) = row.split_once(&marker)?;
+            let (rows, cols) = rest.trim().split_once(' ')?;
+            Some((cols.parse().ok()?, rows.parse().ok()?))
+        })
+    };
+    c.wait(|c| find(c).is_some()).await;
+    find(c).unwrap()
+}
+
+#[tokio::test]
+async fn a_terminal_running_an_agent_has_no_padding() {
+    let (daemon, clock, foreground) = manual(argv(&["-sh"])).await;
+    let mut client = Client::attach(&daemon.paths.socket, Attach::default()).await;
+    let terminal = client.terminal();
+    // A shell: the 80×24 panel area without the two gap columns beside the sidebar, and
+    // the padding (two columns either side, a row above and below).
+    assert_eq!(stty(&mut client, terminal, "shell").await, (74, 22));
+
+    // An agent comes: its terminal gives up its padding.
+    *foreground.lock().unwrap() = argv(&["claude"]);
+    client.wait(|c| agent(c, terminal).is_some()).await;
+    assert_eq!(stty(&mut client, terminal, "agent").await, (78, 24));
+
+    // It leaves: the padding comes back.
+    *foreground.lock().unwrap() = argv(&["-sh"]);
+    pause().await;
+    clock.advance(Duration::from_secs(4));
+    client.wait(|c| agent(c, terminal).is_none()).await;
+    assert_eq!(stty(&mut client, terminal, "back").await, (74, 22));
+    daemon.stop().await.unwrap();
+}

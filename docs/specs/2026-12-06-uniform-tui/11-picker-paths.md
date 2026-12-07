@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 11 — The directory picker: filter, typed paths and recent directories
@@ -100,17 +100,17 @@ The band while browsing:
 
 ## Acceptance criteria
 
-- [ ] `/` filters the current column and `Esc` clears the filter before it closes the dialog.
-- [ ] `Tab` types a path, `Tab` again completes it, and `Enter` creates the space there, `/`
+- [x] `/` filters the current column and `Esc` clears the filter before it closes the dialog.
+- [x] `Tab` types a path, `Tab` again completes it, and `Enter` creates the space there, `/`
       itself included; a path that is not a directory is refused in the dialog.
-- [ ] `Ctrl+r` lists the recent directories, most recent first, and `Enter` creates a space in
+- [x] `Ctrl+r` lists the recent directories, most recent first, and `Enter` creates a space in
       the highlighted one.
-- [ ] The recent directories survive a daemon restart and a `deck upgrade`, hold at most 20,
+- [x] The recent directories survive a daemon restart and a `deck upgrade`, hold at most 20,
       have no repeats, and leave out a directory that is gone.
-- [ ] `docs/features/sidebar.md` (a new space), `docs/features/keys.md`,
+- [x] `docs/features/sidebar.md` (a new space), `docs/features/keys.md`,
       `docs/features/persistence.md` and `docs/architecture.md` (Protocol, Persistence) describe
       the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -135,3 +135,40 @@ The band while browsing:
 - yazi's own keys for filter (`f`) and find (`/`) differ; the picker has one, on `/`.
 - The daemon still validates the directory (`check_dir`); the client's check only saves a round
   trip.
+
+## Decisions taken while building
+
+- **Which spaces count.** The recent roots are those of `add_panel` with a new project
+  (`Action::NewProject` from the picker, `Request::NewProject` from `deck new-space`) and of a new
+  session's first space (`add_session`: a `deck` that creates its session, `deck new`, the session
+  picker). Restoring sessions after a restart adds nothing.
+- **Gone directories** stay in the kept list and are only left out of the answer (`is_dir` on the
+  blocking pool, in a task of the connection's set, answered out of order like
+  `ListAgentSessions`): a folder on a mount that comes back comes back in the list.
+- **State file.** `recent_roots` is saved as text like the other paths of `state.json`; a root
+  that is not UTF-8 is not saved (as text it would name another directory and take a slot). The
+  handoff file and the protocol carry the bytes (`wire::paths`). Reading either drops repeats,
+  relative paths and roots past 20 (`clean_recent_roots`).
+- **Filter.** No match shows `no match` in `muted` (the spec names no text), the highlight is
+  then none and `Enter` creates nothing. `Home` and `End` edit the filter; `Up`, `Down`, `PageUp`,
+  `PageDown` move; `Right` and `Left` go in and up. The filter takes at most half the path row.
+- **Typed path.** A relative path is against the folder the picker shows (yazi's way), not the
+  directory deck was started in. The input starts as `display_dir` of the current folder, so with
+  `~`. Matching is by the start of the name, ignoring case; `.`-folders match when the segment
+  starts with `.` or `.` is on. Completion with several matches takes the longest start they share
+  in the first one's characters. No row is highlighted while typing and a click on the list does
+  nothing; the band's actions work.
+- **`not a directory`** is decided from the listings: the path's own listing came (a directory),
+  or its parent's last listing came, complete, without it (not one). Otherwise the path itself is
+  read (off the input thread, as part 10 reads) and a listing that cannot be read counts as
+  `not a directory`, so an unreadable folder is refused here though `deck new-space` takes it.
+  The refusal stays 4 s, or until the text changes (a key, a completion, a paste).
+- **Recent rows** are full paths cut from the left with `…`, so the folder's name stays. Every
+  recent directory is read when the list comes, for its git mark (a `.git` folder in its listing;
+  a `.git` file, as in a worktree, gives no mark). `q` still closes the picker from the list.
+- **Band.** The seven actions need 90 text columns with the kit's three-column gaps; a
+  100-column window gives 88. `Frame::actions` lays a right group that does not fit out again with
+  two columns between its actions (their hover cells then touch) before it leaves one out, so all
+  seven show down to a 96-column window. Other bands change only where they would have lost an
+  action. While the filter is typed, a click on the band first browses with the filter kept, as
+  `Enter` does, then runs the action's key.

@@ -1,5 +1,6 @@
 //! Resizing a panel's terminals: the resize keys and their repeat, the reset, and dragging a
-//! border with the mouse. Pure, like the rest of the client: it returns what to send.
+//! boundary (a gap column or a gap row) with the mouse. Pure, like the rest of the client:
+//! it returns what to send.
 
 use std::time::{Duration, Instant};
 
@@ -18,14 +19,14 @@ const STEP: i32 = 50;
 /// The least time between two `SetRatios` sent while dragging.
 pub const DRAG_EVERY: Duration = Duration::from_millis(33);
 
-/// A border being dragged.
+/// A boundary being dragged: a gap column, or a gap row.
 #[derive(Debug)]
 pub(crate) struct Drag {
     pub panel: PanelId,
     /// The terminal count the drag started with.
     pub n: usize,
     pub boundary: Boundary,
-    /// Where the pointer grabbed the border, relative to the border's position.
+    /// Where the pointer grabbed the boundary, relative to the boundary's position.
     grab: i32,
     /// The ratios of the last `SetRatios` sent, and when.
     sent: Option<(Ratios, Instant)>,
@@ -39,16 +40,27 @@ pub(crate) struct SidebarDrag {
 }
 
 /// The position of `boundary` along its axis, in cells of the panel area, and where its span
-/// starts.
+/// starts (in the grid inside the padding, `layout::inset`).
 fn edge(grid: &Grid, boundary: Boundary) -> (i32, i32) {
     let shape = layout::shape(grid.ids.len());
     let off = usize::from(shape.main);
+    let inset = grid.inset();
     let at = |i: usize| grid.rects.get(i).copied().unwrap_or_default();
     let right = |i: usize| i32::from(at(i).x) + i32::from(at(i).width);
     match boundary {
-        Boundary::Main => (right(0), 0),
-        Boundary::Col(i) => (right(off + i), if shape.main { right(0) } else { 0 }),
-        Boundary::Row(i) => (i32::from(at(off + (i + 1) * shape.cols).y), 0),
+        Boundary::Main => (right(0), i32::from(inset.x)),
+        Boundary::Col(i) => (
+            right(off + i),
+            if shape.main {
+                right(0)
+            } else {
+                i32::from(inset.x)
+            },
+        ),
+        Boundary::Row(i) => (
+            i32::from(at(off + (i + 1) * shape.cols).y),
+            i32::from(inset.y),
+        ),
     }
 }
 
@@ -56,7 +68,7 @@ impl App {
     /// A resize key, after the prefix or in the repeat: moves the boundary the focused
     /// terminal's edge in that direction is on, and keeps the repeat going.
     pub(crate) fn resize_key(&mut self, dir: Direction, now: Instant) -> Vec<Out> {
-        let Some(grid) = Grid::of(self).filter(Grid::bordered) else {
+        let Some(grid) = Grid::of(self).filter(Grid::several) else {
             return Vec::new();
         };
         // The repeat starts even when nothing moves, so a key held at the limit never
@@ -75,8 +87,8 @@ impl App {
             boundary,
             sign * STEP,
             grid.area,
-            layout::MIN_INNER.0,
-            layout::MIN_INNER.1,
+            layout::MIN_INNER,
+            grid.gaps,
         );
         if next == grid.effective {
             return Vec::new();
@@ -119,6 +131,8 @@ impl App {
                     let outs = self.sidebar_drag_to(event.column, now, true);
                     self.sidebar_drag = None;
                     self.dirty = true;
+                    // The separator moved: the pointer may be on it, or on a row now.
+                    self.refresh_hover();
                     return Some(outs);
                 }
                 // The release was lost: the drag is over, and this event is handled as usual.
@@ -129,11 +143,7 @@ impl App {
                 _ => return Some(Vec::new()),
             }
         }
-        let on_separator = self.sidebar_visible()
-            && !self.sidebar_collapsed
-            && event.column == self.sidebar_width
-            && event.row < self.size.1;
-        if event.kind == Kind::Down(Left) && on_separator {
+        if event.kind == Kind::Down(Left) && self.on_separator(event.column, event.row) {
             self.sidebar_drag = Some(SidebarDrag { applied: None });
             self.dirty = true;
             return Some(Vec::new());
@@ -187,7 +197,7 @@ impl App {
         if event.kind != Kind::Down(Left) {
             return None;
         }
-        let grid = Grid::of(self).filter(Grid::bordered)?;
+        let grid = Grid::of(self).filter(Grid::several)?;
         let x = event.column.checked_sub(self.sidebar_cols())?;
         if event.column >= self.size.0
             || event.row >= self.size.1
@@ -195,8 +205,13 @@ impl App {
         {
             return None;
         }
-        let boundary =
-            layout::hit_boundary(grid.area, grid.ids.len(), &grid.effective, x, event.row)?;
+        let boundary = layout::hit_boundary(
+            grid.area,
+            grid.ids.len(),
+            &grid.effective,
+            grid.gaps,
+            (x, event.row),
+        )?;
         let (at, _) = edge(&grid, boundary);
         let pointer = if matches!(boundary, Boundary::Row(_)) {
             i32::from(event.row)
@@ -214,8 +229,8 @@ impl App {
         Some(Vec::new())
     }
 
-    /// Follows the pointer: the border goes where it is, at most every [`DRAG_EVERY`]
-    /// except on release.
+    /// Follows the pointer: the boundary goes where it is (the gap column or the gap row
+    /// lands on the pointer's cell), at most every [`DRAG_EVERY`] except on release.
     fn drag_to(&mut self, event: ct::MouseEvent, now: Instant, release: bool) -> Vec<Out> {
         let Some(drag) = &self.drag else {
             return Vec::new();
@@ -242,8 +257,8 @@ impl App {
             &grid.effective,
             boundary,
             pos,
-            layout::MIN_INNER.0,
-            layout::MIN_INNER.1,
+            layout::MIN_INNER,
+            grid.gaps,
         );
         let Some(drag) = self.drag.as_mut() else {
             return Vec::new();

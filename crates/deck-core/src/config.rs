@@ -16,7 +16,7 @@ pub use validate::{Finding, Report, Severity, validate};
 /// The documented defaults, printed by `deck config default` (DECK-08).
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("config/default.toml");
 
-/// The help group an action is listed under, in the order the help overlay shows them.
+/// The group an action is listed under in the command palette, in the order it shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpGroup {
     Session,
@@ -53,7 +53,7 @@ pub struct ActionDef {
     pub name: &'static str,
     pub keys: &'static [&'static str],
     pub group: HelpGroup,
-    /// One line for the help overlay.
+    /// The action's row in the command palette, worded as a command.
     pub help: &'static str,
 }
 
@@ -81,28 +81,23 @@ pub const DEFAULT_BINDINGS: &[ActionDef] = &[
     ),
     def(
         "sessions",
-        &["s"],
+        &["S"],
         HelpGroup::Session,
         "Switch, create or kill sessions",
     ),
     def(
         "rename_session",
-        &["$"],
+        &[],
         HelpGroup::Session,
         "Rename the session",
     ),
     def(
         "restore",
-        &["R"],
+        &["u"],
         HelpGroup::Session,
-        "Restore an agent session",
+        "Resume an agent session",
     ),
-    def(
-        "scroll",
-        &["["],
-        HelpGroup::Terminal,
-        "Scroll back through the history",
-    ),
+    def("scroll", &["v"], HelpGroup::Terminal, "View the history"),
     def(
         "new_terminal",
         &["t"],
@@ -183,30 +178,30 @@ pub const DEFAULT_BINDINGS: &[ActionDef] = &[
     def("panel_9", &["9"], HelpGroup::Panels, "Focus panel 9"),
     def(
         "rename_panel",
-        &[","],
+        &["r"],
         HelpGroup::Panels,
         "Rename the panel",
     ),
     def("close_panel", &["X"], HelpGroup::Panels, "Close the panel"),
-    def("new_space", &["P"], HelpGroup::Projects, "New space"),
+    def(
+        "new_space",
+        &["o"],
+        HelpGroup::Projects,
+        "Open a folder as a new space",
+    ),
     def(
         "new_menu",
-        &["N"],
+        &["s"],
         HelpGroup::Projects,
-        "New panel menu: shell or agent",
+        "New session: terminal or agent",
     ),
     def(
         "rename_space",
-        &["."],
+        &["R"],
         HelpGroup::Projects,
         "Rename the space",
     ),
-    def(
-        "close_space",
-        &["Q"],
-        HelpGroup::Projects,
-        "Close the space",
-    ),
+    def("close_space", &[], HelpGroup::Projects, "Close the space"),
     def(
         "toggle_sidebar",
         &["b"],
@@ -215,7 +210,7 @@ pub const DEFAULT_BINDINGS: &[ActionDef] = &[
     ),
     def(
         "collapse_sidebar",
-        &[],
+        &["B"],
         HelpGroup::Sidebar,
         "Collapse or expand the sidebar",
     ),
@@ -231,7 +226,7 @@ pub const DEFAULT_BINDINGS: &[ActionDef] = &[
         HelpGroup::Panels,
         "Jump to the next agent that needs you",
     ),
-    def("help", &["?"], HelpGroup::Sidebar, "This help"),
+    def("help", &["?"], HelpGroup::Sidebar, "Show the commands"),
 ];
 
 /// Every key accepted at the top level of `config.toml`.
@@ -244,6 +239,8 @@ pub const TOP_LEVEL_KEYS: &[&str] = &[
     "sidebar_width",
     "sidebar_collapsed",
     "sidebar_space_gap",
+    "gaps",
+    "padding",
     "notify",
     "resume_agents",
     "keys",
@@ -307,6 +304,13 @@ pub struct Config {
     pub keys: BTreeMap<String, Vec<KeySpec>>,
     pub theme: Theme,
     pub agents: AgentsConfig,
+    /// Blank gaps between the terminals of a panel and between the sidebar and them (two
+    /// columns, one row between rows); off, terminals touch. Last, as `Config` travels in a
+    /// positional payload.
+    pub gaps: bool,
+    /// Padding inside each terminal's block: two columns on either side, a row above and
+    /// below its screen. After `gaps`, for the same reason.
+    pub padding: bool,
 }
 
 /// How deck finds one agent.
@@ -406,12 +410,14 @@ impl Default for Config {
             sidebar: true,
             sidebar_width: 28,
             sidebar_collapsed: false,
-            sidebar_space_gap: 0,
+            sidebar_space_gap: 1,
             notify: NotifyMode::default(),
             resume_agents: true,
             keys,
             theme: Theme::default(),
             agents: AgentsConfig::default(),
+            gaps: true,
+            padding: true,
         }
     }
 }
@@ -581,6 +587,16 @@ fn apply(
                 .ok()
                 .filter(|g| SIDEBAR_SPACE_GAP_RANGE.contains(g))
                 .ok_or_else(|| bad(key, format!("must be between {min} and {max}, got {n}")))?;
+        }
+        "gaps" => {
+            config.gaps = value
+                .as_bool()
+                .ok_or_else(|| bad(key, "expected true or false"))?;
+        }
+        "padding" => {
+            config.padding = value
+                .as_bool()
+                .ok_or_else(|| bad(key, "expected true or false"))?;
         }
         "notify" => {
             config.notify = value.as_str().and_then(NotifyMode::parse).ok_or_else(|| {
@@ -766,9 +782,9 @@ mod tests {
         assert_eq!(c.scrollback_lines, 10_000);
         assert!(c.sidebar);
         assert_eq!(c.sidebar_width, 28);
-        assert_eq!(c.sidebar_space_gap, 0);
+        assert_eq!(c.sidebar_space_gap, 1);
         assert_eq!(c.keys["detach"], [spec("d")]);
-        assert_eq!(c.keys["scroll"], [spec("[")]);
+        assert_eq!(c.keys["scroll"], [spec("v")]);
         let parsed = Config::parse("").unwrap();
         assert_eq!(parsed.config, c);
         assert!(parsed.warnings.is_empty());
@@ -814,7 +830,13 @@ mod tests {
 
         let table: toml::Table = DEFAULT_CONFIG_TOML.parse().unwrap();
         // Every key of the defaults, serialized, and the keys that have no default value.
-        let defaults = Value::try_from(Config::default()).unwrap();
+        let mut defaults = Value::try_from(Config::default()).unwrap();
+        // Not a key: it records whether `muted` is set.
+        defaults["theme"]
+            .as_table_mut()
+            .unwrap()
+            .remove("muted_set")
+            .unwrap();
         assert_documented("", defaults.as_table().unwrap(), &table);
         for key in TOP_LEVEL_KEYS {
             assert!(
@@ -832,9 +854,20 @@ mod tests {
         }
         let theme = table["theme"].as_table().unwrap();
         for role in crate::theme::ROLES {
-            assert!(theme.contains_key(role), "theme.{role} missing");
+            // `muted` is an example only: set, it would replace the filled look's grey.
+            if role == "muted" {
+                assert!(!theme.contains_key(role), "theme.muted must stay unset");
+                assert!(documented(&table, "theme", role), "theme.muted missing");
+            } else {
+                assert!(theme.contains_key(role), "theme.{role} missing");
+            }
         }
         assert!(theme.contains_key("border_style"));
+        assert!(theme.contains_key("look"));
+        for shade in ["panel", "element", "selected"] {
+            assert!(!theme.contains_key(shade), "theme.{shade} must stay unset");
+            assert!(documented(&table, "theme", shade), "theme.{shade} missing");
+        }
         for removed in [
             "icons",
             "icon_images",
@@ -1078,6 +1111,41 @@ mod tests {
     }
 
     #[test]
+    fn gaps_default_to_true_and_parse_and_refuse_a_non_boolean() {
+        assert!(Config::default().gaps);
+        let p = Config::parse("gaps = false").unwrap();
+        assert!(p.warnings.is_empty());
+        assert!(!p.config.gaps);
+        assert!(Config::parse("gaps = true").unwrap().config.gaps);
+        for text in ["gaps = 1", "gaps = \"no\"", "gaps = [true]"] {
+            let err = Config::parse(text).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Value { key, .. } if key == "gaps"),
+                "{text}: {err:?}"
+            );
+            assert!(err.to_string().contains("`gaps`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn padding_defaults_to_true_and_parses_and_refuses_a_non_boolean() {
+        assert!(Config::default().padding);
+        let p = Config::parse("padding = false").unwrap();
+        assert!(p.warnings.is_empty());
+        assert!(!p.config.padding);
+        assert!(p.config.gaps, "the gaps are a setting of their own");
+        assert!(Config::parse("padding = true").unwrap().config.padding);
+        for text in ["padding = 2", "padding = \"yes\"", "padding = [false]"] {
+            let err = Config::parse(text).unwrap_err();
+            assert!(
+                matches!(&err, ConfigError::Value { key, .. } if key == "padding"),
+                "{text}: {err:?}"
+            );
+            assert!(err.to_string().contains("`padding`"), "{err}");
+        }
+    }
+
+    #[test]
     fn sidebar_collapsed_defaults_to_false_and_parses() {
         assert!(!Config::default().sidebar_collapsed);
         let p = Config::parse("sidebar_collapsed = true").unwrap();
@@ -1110,21 +1178,32 @@ mod tests {
             ("prev_panel", "p"),
             ("panel_1", "1"),
             ("panel_9", "9"),
-            ("rename_panel", ","),
+            ("rename_panel", "r"),
             ("close_panel", "X"),
-            ("new_space", "P"),
-            ("new_menu", "N"),
-            ("restore", "R"),
-            ("rename_space", "."),
-            ("close_space", "Q"),
+            ("new_space", "o"),
+            ("new_menu", "s"),
+            ("sessions", "S"),
+            ("restore", "u"),
+            ("scroll", "v"),
+            ("rename_space", "R"),
             ("toggle_sidebar", "b"),
+            ("collapse_sidebar", "B"),
             ("focus_sidebar", "Tab"),
             ("next_attention", "a"),
             ("help", "?"),
         ] {
             assert_eq!(c.keys[action], [spec(key)], "{action}");
         }
-        assert!(c.keys["collapse_sidebar"].is_empty());
+        assert!(c.keys["rename_session"].is_empty());
+        assert!(c.keys["close_space"].is_empty());
+        // No key is bound twice.
+        let mut seen: Vec<&KeySpec> = Vec::new();
+        for (action, keys) in &c.keys {
+            for key in keys {
+                assert!(!seen.contains(&key), "{action}: {key:?} bound twice");
+                seen.push(key);
+            }
+        }
         let def = DEFAULT_BINDINGS
             .iter()
             .find(|d| d.name == "collapse_sidebar")
@@ -1137,26 +1216,78 @@ mod tests {
     }
 
     #[test]
-    fn new_menu_defaults_to_n_in_the_projects_group_and_can_be_overridden() {
+    fn every_action_has_a_group_and_a_help_text_that_reads_as_a_command() {
+        for def in DEFAULT_BINDINGS {
+            assert!(HelpGroup::ALL.contains(&def.group), "{}", def.name);
+            assert!(!def.help.trim().is_empty(), "{} has no help text", def.name);
+            assert!(
+                !def.help.starts_with("This"),
+                "{}: {:?}",
+                def.name,
+                def.help
+            );
+            // The same text is the action's comment in default.toml.
+            let line = DEFAULT_CONFIG_TOML
+                .lines()
+                .find(|l| l.starts_with(&format!("{} = ", def.name)))
+                .unwrap();
+            assert!(line.ends_with(&format!("# {}", def.help)), "{line}");
+        }
+        let help = |name: &str| {
+            DEFAULT_BINDINGS
+                .iter()
+                .find(|d| d.name == name)
+                .unwrap()
+                .help
+        };
+        assert_eq!(help("help"), "Show the commands");
+        assert_eq!(help("new_menu"), "New session: terminal or agent");
+        assert_eq!(help("sessions"), "Switch, create or kill sessions");
+        assert_eq!(help("restore"), "Resume an agent session");
+        assert_eq!(help("new_space"), "Open a folder as a new space");
+        assert_eq!(help("scroll"), "View the history");
+    }
+
+    #[test]
+    fn old_keys_come_back_through_keys() {
+        // Unbound by default: setting the old key warns about nothing.
+        let p = Config::parse("[keys]\nrename_session = \"$\"\nclose_space = \"Q\"").unwrap();
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert_eq!(p.config.keys["rename_session"], [spec("$")]);
+        assert_eq!(p.config.keys["close_space"], [spec("Q")]);
+        // An old key that is another action's default now takes it, with the warning.
+        let p = Config::parse("[keys]\nsessions = \"s\"").unwrap();
+        assert_eq!(p.config.keys["sessions"], [spec("s")]);
+        assert!(p.config.keys["new_menu"].is_empty());
+        assert_eq!(p.warnings, ["key \"s\" of sessions replaces new_menu's"]);
+        let p = Config::parse("[keys]\nrestore = \"R\"\nscroll = \"[\"").unwrap();
+        assert_eq!(p.config.keys["restore"], [spec("R")]);
+        assert_eq!(p.config.keys["scroll"], [spec("[")]);
+        assert!(p.config.keys["rename_space"].is_empty());
+        assert_eq!(p.warnings, ["key \"R\" of restore replaces rename_space's"]);
+    }
+
+    #[test]
+    fn new_menu_defaults_to_s_in_the_projects_group_and_can_be_overridden() {
         let def = DEFAULT_BINDINGS
             .iter()
             .find(|d| d.name == "new_menu")
             .unwrap();
         assert_eq!(def.group, HelpGroup::Projects);
-        assert_eq!(Config::default().keys["new_menu"], [spec("N")]);
+        assert_eq!(Config::default().keys["new_menu"], [spec("s")]);
         let p = Config::parse("[keys]\nnew_menu = \"M\"").unwrap();
         assert_eq!(p.config.keys["new_menu"], [spec("M")]);
         assert!(p.warnings.is_empty());
     }
 
     #[test]
-    fn restore_defaults_to_r_in_the_session_group_and_can_be_overridden() {
+    fn restore_defaults_to_u_in_the_session_group_and_can_be_overridden() {
         let def = DEFAULT_BINDINGS
             .iter()
             .find(|d| d.name == "restore")
             .unwrap();
         assert_eq!(def.group, HelpGroup::Session);
-        assert_eq!(Config::default().keys["restore"], [spec("R")]);
+        assert_eq!(Config::default().keys["restore"], [spec("u")]);
         let p = Config::parse("[keys]\nrestore = \"Z\"").unwrap();
         assert_eq!(p.config.keys["restore"], [spec("Z")]);
         assert!(p.warnings.is_empty());

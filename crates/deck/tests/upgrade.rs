@@ -22,7 +22,7 @@ use deck_core::protocol::{
 };
 use deck_daemon::Marker;
 use serde_json::Value;
-use support::{Harness, Home, TIMEOUT, stderr, stdout, wait_until};
+use support::{Harness, Home, TIMEOUT, screen_row, stderr, stdout, wait_until};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -162,7 +162,12 @@ impl Conn {
 
     /// Sends `KillServer` and waits for the answer.
     fn kill_server(&mut self) -> Response {
-        let request = ClientMsg::Request(Request::KillServer);
+        self.ask(Request::KillServer)
+    }
+
+    /// Sends `request` and waits for the first answer.
+    fn ask(&mut self, request: Request) -> Response {
+        let request = ClientMsg::Request(request);
         self.0.write_all(&encode(&request).unwrap()).unwrap();
         let mut reader = FrameReader::new();
         let mut buf = [0u8; 4096];
@@ -647,6 +652,39 @@ fn a_new_image_with_a_handoff_file_that_is_garbage_starts_over_from_the_saved_st
     starts_over_from_state(r#"exec 5<"$1"; exec "$2" daemon --adopt "$3""#, "5");
 }
 
+/// The recent directories (the roots of the spaces made, most recent first) come over with
+/// the handoff.
+#[test]
+fn the_recent_directories_survive_an_upgrade() {
+    let home = Home::new();
+    started(&home);
+    let dirs: Vec<PathBuf> = ["a", "b"]
+        .iter()
+        .map(|d| {
+            let dir = home.path().join("roots").join(d);
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        })
+        .collect();
+    for (name, dir) in ["a", "b"].iter().zip(&dirs) {
+        ok(&home, &["new-space", name, "--dir", &dir.to_string_lossy()]);
+    }
+    let recent = |home: &Home| match Conn::open(home).ask(Request::RecentRoots) {
+        Response::RecentRoots { roots } => roots,
+        other => panic!("recent roots, not {other:?}"),
+    };
+    // The session's first space, made where `deck new` ran, is the oldest.
+    let start = std::env::current_dir().unwrap();
+    let want = vec![dirs[1].clone(), dirs[0].clone(), start];
+    let canonical = |roots: Vec<PathBuf>| -> Vec<PathBuf> {
+        roots.iter().map(|r| fs::canonicalize(r).unwrap()).collect()
+    };
+    assert_eq!(canonical(recent(&home)), canonical(want.clone()));
+    upgrade_to(&home, &copy_of_deck(&home, "deck-next"));
+    adopted(&home, 1);
+    assert_eq!(canonical(recent(&home)), canonical(want));
+}
+
 #[test]
 fn the_generation_grows_with_each_handoff() {
     let home = Home::new();
@@ -826,7 +864,7 @@ fn deck_upgrade_with_the_same_build_brings_the_attached_client_back_to_its_sessi
     let background: i32 = h
         .screen_text()
         .lines()
-        .find_map(|l| l.strip_prefix("bg="))
+        .find_map(|l| screen_row(l)?.strip_prefix("bg="))
         .unwrap()
         .trim()
         .parse()

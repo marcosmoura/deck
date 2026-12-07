@@ -139,6 +139,34 @@ fn every_image_icon_has_a_mask_of_64_by_64_that_is_not_empty() {
 }
 
 #[test]
+fn the_picker_icons_have_their_own_masks_and_the_git_mark_is_smaller() {
+    let (folder, open, git_mark) = (
+        mask(Icon::Folder).unwrap(),
+        mask(Icon::FolderOpen).unwrap(),
+        mask(Icon::GitMark).unwrap(),
+    );
+    assert_ne!(folder, open);
+    // The bounds of the drawn pixels: (first row, last row, first column, last column).
+    let bounds = |m: &[u8; 4096]| {
+        let rows: Vec<usize> = (0..64)
+            .filter(|y| m[y * 64..(y + 1) * 64].iter().any(|&a| a != 0))
+            .collect();
+        let cols: Vec<usize> = (0..64)
+            .filter(|x| (0..64).any(|y| m[y * 64 + x] != 0))
+            .collect();
+        (rows[0], rows[rows.len() - 1], cols[0], cols[cols.len() - 1])
+    };
+    // The folders fill the mask's width; the git mark is git's drawing at 70%, centred.
+    assert_eq!(bounds(folder).2, 0);
+    assert_eq!(bounds(folder).3, 63);
+    let (top, bottom, left, right) = bounds(git_mark);
+    let (gt, gb, gl, gr) = bounds(mask(Icon::Kind(IconKind::Git)).unwrap());
+    assert!(bottom - top < (gb - gt) * 3 / 4, "{top}..{bottom}");
+    assert!(right - left < (gr - gl) * 3 / 4, "{left}..{right}");
+    assert!(top.abs_diff(63 - bottom) <= 2 && left.abs_diff(63 - right) <= 2);
+}
+
+#[test]
 fn antigravity_is_an_image_in_the_image_tier() {
     // The first panel is active in `titled`; panel 4 makes it a normal row.
     for active in [PanelId(3), PanelId(4)] {
@@ -156,9 +184,9 @@ fn antigravity_is_an_image_in_the_image_tier() {
         a.send_images(&mut sink).unwrap();
         let (buf, _) = render(&a);
         // The program slot is the two-cell image placeholder.
-        placeholder_cell(&buf, 1, 3).expect("the Antigravity icon is an image");
+        placeholder_cell(&buf, 2, FIRST).expect("the Antigravity icon is an image");
         // The status slot is the spinner, which is still an image in this tier.
-        placeholder_cell(&buf, 25, 3).expect("the status spinner is an image");
+        placeholder_cell(&buf, 25, FIRST).expect("the status spinner is an image");
         let pairs: Vec<Pair> = a
             .images
             .as_ref()
@@ -296,6 +324,16 @@ fn ids_run_out_at_24_bits() {
     assert_eq!(i.id(&b), None);
 }
 
+// The rows of `ghostty()` and `titled()`, under the sidebar's padding row, the header, its
+// blank row and the space's row (3): the first panel (Claude, active) and its line, `nvim`,
+// the OpenCode panel and its line, the second Claude panel (panel 6; a shell in `titled()`)
+// and, in `ghostty()` after its line, `api` (git).
+const FIRST: u16 = 4;
+const NVIM: u16 = 6;
+const OPENCODE: u16 = 7;
+const SECOND: u16 = 9;
+const GIT: u16 = 11;
+
 /// An app in Ghostty: images on, 24-bit colour.
 fn ghostty(config: &str) -> App {
     let mut view = titled();
@@ -334,32 +372,32 @@ fn agent_rows_draw_placeholders() {
     a.send_images(&mut sink).unwrap();
     let (buf, _) = render(&a);
     // The Claude row's icon cell: the placeholder with two diacritics, the id as colour.
-    let active = placeholder_cell(&buf, 1, 3).expect("placeholder on the active row");
-    assert_eq!(buf[(1, 3)].symbol(), "\u{10EEEE}\u{0305}\u{0305}");
+    let active = placeholder_cell(&buf, 2, FIRST).expect("placeholder on the active row");
+    assert_eq!(buf[(2, FIRST)].symbol(), "\u{10EEEE}\u{0305}\u{0305}");
     // No attribute but the colours is left on an image cell, bold included.
-    assert!(buf[(1, 3)].modifier.is_empty());
+    assert!(buf[(2, FIRST)].modifier.is_empty());
     // The second Claude row (inactive: `sidebar_fg`) has the same image: Claude's logo is
     // drawn in its own colour on every row.
-    let inactive = placeholder_cell(&buf, 1, 8).expect("placeholder on the second row");
+    let inactive = placeholder_cell(&buf, 2, SECOND).expect("placeholder on the second row");
     assert_eq!(active, inactive);
     // Every program icon is an image of its own: OpenCode, the editor, git.
-    let opencode = placeholder_cell(&buf, 1, 6).expect("OpenCode");
-    let editor = placeholder_cell(&buf, 1, 5).expect("editor");
-    let git = placeholder_cell(&buf, 1, 10).expect("git");
+    let opencode = placeholder_cell(&buf, 2, OPENCODE).expect("OpenCode");
+    let editor = placeholder_cell(&buf, 2, NVIM).expect("editor");
+    let git = placeholder_cell(&buf, 2, GIT).expect("git");
     assert!(opencode != editor && editor != git && opencode != git);
     // The status marks: the spinner is an image of its own (frame 0), the waiting mark is an
     // image and not the row's icon; the space's caret is an image too.
-    let spinner = placeholder_cell(&buf, 25, 3).expect("spinner");
+    let spinner = placeholder_cell(&buf, 25, FIRST).expect("spinner");
     assert!(spinner != opencode && spinner != active);
-    let waiting = placeholder_cell(&buf, 25, 6).expect("waiting mark");
+    let waiting = placeholder_cell(&buf, 25, OPENCODE).expect("waiting mark");
     assert!(waiting != opencode && waiting != active);
     // The idle mark of the sixth row is an image of its own, not the waiting mark nor the
     // row's icon.
-    let idle = placeholder_cell(&buf, 25, 8).expect("idle mark");
+    let idle = placeholder_cell(&buf, 25, SECOND).expect("idle mark");
     assert!(idle != waiting && idle != inactive);
-    placeholder_cell(&buf, 25, 2).expect("caret");
+    placeholder_cell(&buf, 25, FIRST - 1).expect("caret");
     // The names did not move.
-    assert_eq!(buf[(4, 3)].symbol(), "F");
+    assert_eq!(buf[(5, FIRST)].symbol(), "F");
     // Every id drawn was sent.
     for id in [
         spinner, active, inactive, opencode, editor, git, waiting, idle,
@@ -374,7 +412,7 @@ fn agent_rows_draw_placeholders() {
                 .any(|(i, _)| *i == id)
         );
     }
-    assert_eq!(buf[(1, 3)].fg, image_id_color(active));
+    assert_eq!(buf[(2, FIRST)].fg, image_id_color(active));
 }
 
 #[test]
@@ -382,7 +420,8 @@ fn a_pair_not_sent_is_drawn_as_text() {
     // `send_images` was not called: the draw never shows an image the terminal lacks.
     let a = ghostty("");
     let (_, rows) = render(&a);
-    assert!(rows[3].starts_with(" \u{ec82}  "), "{}", rows[3]);
+    let first = &rows[usize::from(FIRST)];
+    assert!(first.starts_with("  \u{ec82}  "), "{first}");
 }
 
 #[test]
@@ -441,7 +480,7 @@ fn images_are_sent_once_before_the_frame_and_follow_a_reload() {
     let after = a.images.as_ref().unwrap().order.len();
     assert!(after > first && after < 2 * first + 1, "{after}");
     let (buf, _) = render(&a);
-    assert!(placeholder_cell(&buf, 1, 6).is_some());
+    assert!(placeholder_cell(&buf, 2, OPENCODE).is_some());
 
     // Another tier draws text icons from the next frame; what was sent stays registered.
     let sent = out.len();
@@ -449,7 +488,8 @@ fn images_are_sent_once_before_the_frame_and_follow_a_reload() {
     a.send_images(&mut out).unwrap();
     assert_eq!(out.len(), sent);
     let (_, rows) = render(&a);
-    assert!(rows[3].starts_with(" ✻  Fix"), "{}", rows[3]);
+    let first = &rows[usize::from(FIRST)];
+    assert!(first.starts_with("  ✻  Fix"), "{first}");
     a.tier = Tier::Image;
 
     // On exit, one delete per id sent.
@@ -474,10 +514,10 @@ fn a_selected_row_draws_its_visible_colours_without_reverse() {
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let (buf, _) = render(&a);
-    let cell = &buf[(1, 8)];
+    let cell = &buf[(2, SECOND)];
     // The default selection is `REVERSED` over `default` colours: the row shows the outer
     // foreground (10, 20, 30) as its background; Claude's logo keeps its own colour on it.
-    let id = placeholder_cell(&buf, 1, 8).expect("placeholder on the selected row");
+    let id = placeholder_cell(&buf, 2, SECOND).expect("placeholder on the selected row");
     assert!(cell.modifier.is_empty(), "{:?}", cell.modifier);
     assert_eq!(cell.bg, Color::Rgb(10, 20, 30));
     let images = a.images.as_ref().unwrap();
@@ -485,24 +525,68 @@ fn a_selected_row_draws_its_visible_colours_without_reverse() {
     assert_eq!(pair.rgb, (0xd9, 0x77, 0x57));
     // The row's own cells are still reversed.
     assert!(
-        buf[(4, 8)]
+        buf[(5, SECOND)]
             .modifier
             .contains(ratatui::style::Modifier::REVERSED)
     );
     // Its activity line is part of the band.
-    assert_eq!(buf[(4, 9)].bg, buf[(4, 8)].bg);
+    assert_eq!(buf[(5, SECOND + 1)].bg, buf[(5, SECOND)].bg);
     assert!(
-        buf[(4, 9)]
+        buf[(5, SECOND + 1)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+    // The row under the line (`api`) is not.
+    assert!(
+        !buf[(5, GIT)]
             .modifier
             .contains(ratatui::style::Modifier::REVERSED)
     );
 }
 
 #[test]
+fn in_the_filled_look_an_image_cell_shows_the_shade_of_its_row() {
+    use crate::sidebar::{Hover, Sel};
+    use deck_core::model::{PanelId, ProjectId};
+    let mut a = ghostty("");
+    a.outer = crate::surface::Outer::new(
+        Some((0xcd, 0xd6, 0xf4)),
+        Some((0x1e, 0x1e, 0x2e)),
+        [None; 16],
+    );
+    assert!(a.filled());
+    // The pointer is on the OpenCode panel's row.
+    a.hover = Some(Hover::Row(Sel::Panel(ProjectId(1), PanelId(5))));
+    let mut sink = Vec::new();
+    a.send_images(&mut sink).unwrap();
+    let (buf, rows) = render(&a);
+    let images = a.images.as_ref().unwrap();
+    let tint = |x: u16, y: u16| {
+        let id = placeholder_cell(&buf, x, y)
+            .unwrap_or_else(|| panic!("no image at {x},{y}: {}", rows[usize::from(y)]));
+        images.order.iter().find(|(i, _)| *i == id).unwrap().1.rgb
+    };
+    // The active row: Claude's logo in its own colour on the `selected` shade, after the bar.
+    assert_eq!(buf[(0, FIRST)].symbol(), crate::surface::BAR);
+    assert_eq!(tint(2, FIRST), (0xd9, 0x77, 0x57));
+    assert_eq!(buf[(2, FIRST)].bg, Color::Rgb(0x36, 0x37, 0x49));
+    assert_eq!(buf[(25, FIRST)].bg, Color::Rgb(0x36, 0x37, 0x49));
+    // The row under the pointer: the logo in the text colour and the status mark in its
+    // own, both on the `element` shade.
+    assert_eq!(tint(2, OPENCODE), (10, 20, 30));
+    assert_eq!(buf[(2, OPENCODE)].bg, Color::Rgb(0x2d, 0x2e, 0x3f));
+    placeholder_cell(&buf, 25, OPENCODE).expect("the status mark is an image");
+    assert_eq!(buf[(25, OPENCODE)].bg, Color::Rgb(0x2d, 0x2e, 0x3f));
+    // A chip: its icon in the chips' colour, on the `panel` shade.
+    assert_eq!(tint(15, 1), (0x93, 0x99, 0xb2));
+    assert_eq!(buf[(14, 1)].bg, Color::Rgb(0x25, 0x25, 0x36));
+}
+
+#[test]
 fn names_start_at_the_same_column_with_logos_and_with_text_icons() {
     let name_column = |rows: &[String]| {
         // Panel rows of the first project: Claude, nvim, OpenCode, shell, git.
-        (3..11)
+        (usize::from(FIRST)..=usize::from(GIT))
             .map(|y| {
                 rows[y]
                     .chars()
@@ -514,14 +598,14 @@ fn names_start_at_the_same_column_with_logos_and_with_text_icons() {
     text_icons.tier = Tier::Nerd;
     let (_, text) = render(&text_icons);
     let columns = name_column(&text);
-    assert!(columns.iter().all(|c| *c == Some(4)), "{columns:?}");
+    assert!(columns.iter().all(|c| *c == Some(5)), "{columns:?}");
     let mut a = ghostty("");
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let (buf, _) = render(&a);
-    // Logo rows and glyph rows: the first letter of each name is at column 4.
-    for (y, first) in [(3, "F"), (5, "n"), (6, "R"), (10, "a")] {
-        assert_eq!(buf[(4, y)].symbol(), first, "row {y}");
+    // Logo rows and glyph rows: the first letter of each name is at column 5.
+    for (y, first) in [(FIRST, "F"), (NVIM, "n"), (OPENCODE, "R"), (GIT, "a")] {
+        assert_eq!(buf[(5, y)].symbol(), first, "row {y}");
     }
 }
 
@@ -530,7 +614,8 @@ fn the_logos_of_the_dragged_and_target_rows_are_sent_in_their_colours() {
     use crate::sidebar::{RowDrag, Sel};
     use deck_core::model::{PanelId, ProjectId};
     let mut a = ghostty("");
-    // Panel 6 (row 8) is dragged to the place of the first panel (row 3, the active one).
+    // Panel 6 (the second Claude row) is dragged to the place of the first panel (the active
+    // one).
     a.row_drag = Some(RowDrag {
         item: Sel::Panel(ProjectId(1), PanelId(6)),
         to: 0,
@@ -539,17 +624,15 @@ fn the_logos_of_the_dragged_and_target_rows_are_sent_in_their_colours() {
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let (buf, _) = render(&a);
-    let base = crate::sidebar::base_style(&a.theme);
+    use crate::surface::RowState;
+    let surface = a.surface();
+    let base = surface.sidebar();
     let images = a.images.as_ref().unwrap();
     // The dragged row is dimmed in place; the target's logo moved two columns right and has
     // its normal (band, active) colours.
     for (column, row, style) in [
-        (1, 8, crate::sidebar::dimmed_style(&a.theme, base)),
-        (
-            3,
-            3,
-            crate::sidebar::panel_style(&a.theme, base, true, true),
-        ),
+        (2, SECOND, surface.row(base, RowState::Dimmed).name(false)),
+        (4, FIRST, surface.row(base, RowState::Selected).name(true)),
     ] {
         let id = placeholder_cell(&buf, column, row).expect("the logo is drawn");
         let pair = images.order.iter().find(|(i, _)| *i == id).unwrap().1;
@@ -573,9 +656,10 @@ fn the_unseen_marker_after_the_name_is_an_image_with_a_sent_id() {
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let (buf, rows) = render(&a);
-    // ` nvim` then a space: the name starts at column 4.
-    let x = 4 + u16::try_from("nvim".len()).unwrap() + 1;
-    let id = placeholder_cell(&buf, x, 5).unwrap_or_else(|| panic!("no unseen image: {}", rows[5]));
+    // ` nvim` then a space: the name starts at column 5.
+    let x = 5 + u16::try_from("nvim".len()).unwrap() + 1;
+    let id = placeholder_cell(&buf, x, NVIM)
+        .unwrap_or_else(|| panic!("no unseen image: {}", rows[usize::from(NVIM)]));
     let images = a.images.as_ref().unwrap();
     let (_, pair) = *images
         .order
@@ -904,7 +988,7 @@ fn the_glyph_fallback_of_the_loader_steps_with_the_frame_in_the_image_tier() {
     a.truecolor = true;
     let glyph = |a: &mut App, frame: u8| {
         a.spin_frame = frame;
-        render(a).0[(25, 3)].symbol().to_string()
+        render(a).0[(25, FIRST)].symbol().to_string()
     };
     let first = glyph(&mut a, 0);
     assert_ne!(glyph(&mut a, 1), first);
@@ -916,12 +1000,13 @@ fn the_sidebar_chips_draw_images_in_the_image_tier() {
     let mut sink = Vec::new();
     a.send_images(&mut sink).unwrap();
     let (buf, rows) = render(&a);
-    // Header ` +  New space `: the slot at columns 14 and 15 (the sidebar is 28 wide).
-    let new_space = placeholder_cell(&buf, 14, 0).unwrap_or_else(|| panic!("{}", rows[0]));
-    // Bottom bar: `New` at column 2, `Resume` at 17.
-    let bar = usize::from(a.size.1) - 1;
+    // Header ` +  New space `, on row 1 under the padding row: the slot at columns 15 and 16
+    // (the sidebar is 28 wide).
+    let new_space = placeholder_cell(&buf, 15, 1).unwrap_or_else(|| panic!("{}", rows[1]));
+    // Bottom bar, on the row before the padding row: `New` at column 2, `Resume` at 18.
+    let bar = usize::from(a.size.1) - 2;
     let new = placeholder_cell(&buf, 2, u16::try_from(bar).unwrap()).expect("New chip");
-    let resume = placeholder_cell(&buf, 17, u16::try_from(bar).unwrap()).expect("Resume chip");
+    let resume = placeholder_cell(&buf, 18, u16::try_from(bar).unwrap()).expect("Resume chip");
     assert_eq!(new_space, new, "the same icon in the same colour");
     assert_ne!(new, resume);
     assert!(

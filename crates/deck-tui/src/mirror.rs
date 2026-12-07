@@ -185,10 +185,18 @@ pub(crate) mod tests {
     };
     use deck_core::protocol::{Run, Style};
 
-    /// The default config with the sidebar off, for tests of the panel area alone.
+    /// The column of the panel area a single terminal's screen starts in: after the two gap
+    /// columns beside the sidebar (`layout::inset`). Its screen is the panel area two columns
+    /// narrower, and reaches the area's right edge.
+    pub const X0: u16 = 2;
+
+    /// The default config with the sidebar off and no padding inside the blocks, for tests
+    /// of what the panel area shows rather than of its spacing: a single terminal's screen
+    /// starts at ([`X0`], 0). The grid's tests keep the padding (`grid_tests::defaults`).
     pub fn no_sidebar() -> deck_core::config::Config {
         deck_core::config::Config {
             sidebar: false,
+            padding: false,
             ..deck_core::config::Config::default()
         }
     }

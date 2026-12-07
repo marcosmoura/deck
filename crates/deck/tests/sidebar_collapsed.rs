@@ -16,6 +16,13 @@ use support::{Harness, TIMEOUT, wait_until};
 
 const SIZE: (u16, u16) = (100, 24);
 const PREFIX: &[u8] = b"\x1b ";
+/// The header's row, under the sidebar's padding row; the same row for a click.
+const HEAD: usize = 1;
+const CHIP_ROW: u16 = 1;
+/// The first row of the list: the first entry of the collapsed strip, or the first space.
+const LIST: usize = 3;
+/// The bottom bar's row in the 24-row window: the row before the padding row.
+const BAR: usize = 22;
 
 fn attached_with(config: &[(&str, &str)]) -> Harness {
     let mut builder = Harness::builder(SIZE).config_unset("sidebar");
@@ -23,7 +30,7 @@ fn attached_with(config: &[(&str, &str)]) -> Harness {
         builder = builder.config(key, value);
     }
     let h = builder.deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h
 }
 
@@ -33,11 +40,18 @@ fn prefixed(h: &mut Harness, key: &str) {
 }
 
 fn rows(h: &Harness) -> Vec<String> {
-    h.screen_text().lines().map(str::to_string).collect()
+    h.rows()
 }
 
 fn row(h: &Harness, y: usize) -> String {
     rows(h).get(y).cloned().unwrap_or_default()
+}
+
+/// The collapsed strip's eight columns on row `y`, without the blanks at their end. The
+/// separator column after them is blank in the filled look.
+fn strip(h: &Harness, y: usize) -> String {
+    let cells: String = row(h, y).chars().take(9).collect();
+    cells.trim_end().to_string()
 }
 
 fn click_at(h: &mut Harness, column: u16, row: u16) {
@@ -95,29 +109,47 @@ fn wait_stty(h: &mut Harness, want: &str) {
 fn the_chips_collapse_and_expand_the_sidebar_and_the_terminals_follow() {
     let mut h = attached_with(&[]);
     wait_until("the header chip", TIMEOUT, || {
-        row(&h, 0).starts_with(" «  main")
+        row(&h, HEAD).starts_with("  «  main")
     });
-    wait_stty(&mut h, "24 71");
+    wait_stty(&mut h, "24 69");
     h.capture("expanded");
 
-    click_at(&mut h, 1, 0);
+    click_at(&mut h, 1, CHIP_ROW);
     wait_until("the collapsed sidebar", TIMEOUT, || {
-        row(&h, 0).starts_with("   »    │")
+        strip(&h, HEAD) == "    »"
     });
-    wait_until("the entry", TIMEOUT, || row(&h, 2).starts_with(" ❯  1   │"));
-    wait_until("the New chip", TIMEOUT, || {
-        row(&h, 23).starts_with("   +    │")
+    // The focused terminal of the active panel is the selected entry: the accent bar in
+    // its first cell.
+    wait_until("the entry", TIMEOUT, || strip(&h, LIST) == "   ❯  1");
+    assert_eq!(h.cell(LIST, 0).ch, '┃');
+    wait_until("the New chip", TIMEOUT, || strip(&h, BAR) == "    +");
+    // The padding rows and the blank rows next to the chips are empty.
+    for y in [HEAD - 1, HEAD + 1, BAR - 1, BAR + 1] {
+        assert_eq!(strip(&h, y), "", "row {y}: {}", row(&h, y));
+    }
+    // The strip and its separator column have the sidebar's shade, the selected entry a
+    // lighter one across the strip.
+    let (shade, selected) = (h.cell(HEAD, 6).bg, h.cell(LIST, 6).bg);
+    // The padding column right of the separator has the terminal's background.
+    wait_until("the padding beside the strip", TIMEOUT, || {
+        shade != h.cell(HEAD, 10).bg
     });
-    // The focused terminal of the active panel has the band.
-    assert!((0..8).all(|x| h.cell(2, x).inverse()));
-    wait_stty(&mut h, "24 91");
+    assert_ne!(selected, shade);
+    assert!((0..10).all(|x| h.cell(LIST, x).bg == selected));
+    for y in 0..24 {
+        assert_eq!(h.separator_column(y), Some(9), "row {y}");
+        let edge = if y == LIST { selected } else { shade };
+        assert_eq!((h.cell(y, 9).ch, h.cell(y, 9).bg), (' ', edge), "row {y}");
+    }
+    assert!(h.is_active_row(LIST));
+    wait_stty(&mut h, "24 88");
     h.capture("collapsed");
 
-    click_at(&mut h, 3, 0);
+    click_at(&mut h, 3, CHIP_ROW);
     wait_until("the full sidebar", TIMEOUT, || {
-        row(&h, 0).starts_with(" «  main")
+        row(&h, HEAD).starts_with("  «  main")
     });
-    wait_stty(&mut h, "24 71");
+    wait_stty(&mut h, "24 69");
     h.capture("expanded-again");
 }
 
@@ -127,22 +159,29 @@ fn a_click_on_an_entry_activates_its_panel() {
     h.wait_for_text("▾", TIMEOUT);
     prefixed(&mut h, "c");
     // Two panels, the second active: its row has the band.
-    wait_until("two panels", TIMEOUT, || h.is_active_row(4));
-    click_at(&mut h, 1, 0);
+    // Expanded: the space on the list's first row, its two panels under it.
+    wait_until("two panels", TIMEOUT, || h.is_active_row(LIST + 2));
+    click_at(&mut h, 1, CHIP_ROW);
     wait_until("two entries", TIMEOUT, || {
-        row(&h, 3).starts_with(" ❯  2   │") && row(&h, 2).starts_with(" ❯  1   │")
+        strip(&h, LIST + 1).ends_with("❯  2") && strip(&h, LIST).ends_with("❯  1")
     });
     wait_until("the band on entry 2", TIMEOUT, || {
-        h.is_active_row(3) && !h.is_active_row(2)
+        h.is_active_row(LIST + 1) && !h.is_active_row(LIST)
     });
     h.capture("collapsed-two-panels");
-    click_at(&mut h, 2, 2);
+    // A click on the padding row and on the blank row under the chip changes nothing.
+    click_at(&mut h, 2, CHIP_ROW - 1);
+    click_at(&mut h, 2, CHIP_ROW + 1);
+    click_at(&mut h, 2, CHIP_ROW + 2);
     wait_until("the band on entry 1", TIMEOUT, || {
-        h.is_active_row(2) && !h.is_active_row(3)
+        h.is_active_row(LIST) && !h.is_active_row(LIST + 1)
     });
+    assert_eq!(strip(&h, HEAD), "    »", "still collapsed");
     h.capture("collapsed-first-entry-clicked");
-    click_at(&mut h, 3, 0);
-    wait_until("the first panel active", TIMEOUT, || h.is_active_row(3));
+    click_at(&mut h, 3, CHIP_ROW);
+    wait_until("the first panel active", TIMEOUT, || {
+        h.is_active_row(LIST + 1)
+    });
 }
 
 #[test]
@@ -151,19 +190,15 @@ fn it_starts_collapsed_and_the_bound_key_expands_it() {
         ("sidebar_collapsed", "true"),
         ("keys", "{ collapse_sidebar = \"B\" }"),
     ]);
-    wait_until("collapsed at start", TIMEOUT, || {
-        row(&h, 0).starts_with("   »    │")
-    });
+    wait_until("collapsed at start", TIMEOUT, || strip(&h, HEAD) == "    »");
     // The daemon sized the terminal for the strip: no reflow after attach.
-    wait_stty(&mut h, "24 91");
+    wait_stty(&mut h, "24 88");
     prefixed(&mut h, "B");
     wait_until("the full sidebar", TIMEOUT, || {
-        row(&h, 0).starts_with(" «  main")
+        row(&h, HEAD).starts_with("  «  main")
     });
-    wait_stty(&mut h, "24 71");
+    wait_stty(&mut h, "24 69");
     prefixed(&mut h, "B");
-    wait_until("collapsed again", TIMEOUT, || {
-        row(&h, 0).starts_with("   »    │")
-    });
-    wait_stty(&mut h, "24 91");
+    wait_until("collapsed again", TIMEOUT, || strip(&h, HEAD) == "    »");
+    wait_stty(&mut h, "24 88");
 }

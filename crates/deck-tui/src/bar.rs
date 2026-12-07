@@ -1,18 +1,17 @@
 //! The floating bar: one row over the bottom of the panel area that shows the modes (prefix,
-//! resize, scroll, sidebar) with their hints, and the flashes, only while there is something
-//! to show.
+//! resize, scroll, sidebar, the search prompt) with their hints, only while one is on. It
+//! never shows a message: those are toasts ([`crate::toast`]). The positions are those of
+//! the spec's reference (`floating` in `docs/specs/2026-12-06-uniform-tui/reference/mock.py`).
 
-use deck_core::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Clear, Widget};
 
 use crate::app::{App, too_small};
-use crate::draw::{color, flash_color, truncate, width};
+use crate::draw::{color, truncate, width};
 use crate::input::Action;
-use crate::modal::Modal;
 use crate::sidebar::SIDEBAR_HINTS;
+use crate::surface::Shade;
 
 /// The hints while scroll mode is on, as key and label pairs.
 pub const SCROLL_HINTS: &[(&str, &str)] = &[
@@ -25,8 +24,10 @@ pub const SCROLL_HINTS: &[(&str, &str)] = &[
 /// The hints while a selection is on in scroll mode.
 pub const SELECT_HINTS: &[(&str, &str)] = &[("y", "copy"), ("o", "other end"), ("Esc", "clear")];
 
-/// The least columns of the search prompt, so it does not jump while typing.
+/// The least columns of the search prompt's bar, so it does not jump while typing.
 const SEARCH_WIDTH: u16 = 30;
+/// Blank columns at each end of the bar, and between two of its parts.
+const GAP: &str = "  ";
 
 /// The bar as it is on screen: its cells and the text in each.
 pub(crate) struct Bar {
@@ -34,12 +35,13 @@ pub(crate) struct Bar {
     segments: Vec<(String, Style)>,
 }
 
-/// What a mode puts on the bar after its badge.
+/// What a mode puts on the bar.
 #[derive(Default)]
 struct Mode {
-    badge: String,
-    /// `[offset/history]` of a scrolled-back terminal in scroll mode.
-    indicator: Option<String>,
+    name: String,
+    /// What follows the name, muted: `offset/history` of a scrolled-back terminal in scroll
+    /// mode, or the size of the selection.
+    note: Option<String>,
     hints: Vec<(String, String)>,
 }
 
@@ -51,20 +53,20 @@ fn pairs(hints: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 impl App {
-    /// The mode the bar shows a badge for, by the table's precedence; none while an overlay
-    /// has the screen.
+    /// The mode the bar shows, by the table's precedence.
     fn bar_mode(&self) -> Option<Mode> {
-        let resizing = self.resize_until.is_some() || self.drag.is_some();
+        let dragging = self.drag.is_some();
+        let resizing = self.resize_until.is_some() || dragging;
         let plain = self.scroll_mode.is_none() && !self.sidebar_focus;
         if self.sidebar_drag.is_some() {
             return Some(Mode {
-                badge: format!(" SIDEBAR {} ", self.sidebar_width),
+                name: format!("SIDEBAR {}", self.sidebar_width),
                 ..Mode::default()
             });
         }
         if self.row_drag.is_some() {
             return Some(Mode {
-                badge: " MOVE ".into(),
+                name: "MOVE".into(),
                 hints: vec![("esc".to_string(), "cancel".to_string())],
                 ..Mode::default()
             });
@@ -72,23 +74,23 @@ impl App {
         if self.armed {
             let mut hints = vec![("esc".to_string(), "cancel".to_string())];
             if let Some(key) = self.bindings.first_key(Action::Help) {
-                hints.push((key, "help".to_string()));
+                hints.push((key, "commands".to_string()));
             }
             return Some(Mode {
-                badge: " PREFIX ".into(),
+                name: "PREFIX".into(),
                 hints,
                 ..Mode::default()
             });
         }
         if resizing && plain {
-            // A key repeat shows its keys; a border drag shows none.
+            // A key repeat shows its keys; a boundary drag shows none.
             let hints = if self.resize_until.is_some() {
                 self.bindings.resize_hints()
             } else {
                 Vec::new()
             };
             return Some(Mode {
-                badge: " RESIZE ".into(),
+                name: "RESIZE".into(),
                 hints,
                 ..Mode::default()
             });
@@ -98,26 +100,26 @@ impl App {
                 let (first, last) = sel.rows();
                 let n = last - first + 1;
                 return Some(Mode {
-                    badge: " SELECT ".into(),
-                    indicator: Some(format!("{n} {}", if n == 1 { "line" } else { "lines" })),
+                    name: "SELECT".into(),
+                    note: Some(format!("{n} {}", if n == 1 { "line" } else { "lines" })),
                     hints: pairs(SELECT_HINTS),
                 });
             }
-            let indicator = self
+            let note = self
                 .mirror
                 .focused_id()
                 .and_then(|id| self.mirror.terminal(id))
                 .filter(|t| t.display_offset > 0)
-                .map(|t| format!("[{}/{}]", t.display_offset, t.history));
+                .map(|t| format!("{}/{}", t.display_offset, t.history));
             return Some(Mode {
-                badge: " SCROLL ".into(),
-                indicator,
+                name: "SCROLL".into(),
+                note,
                 hints: pairs(SCROLL_HINTS),
             });
         }
         if self.sidebar_focus {
             return Some(Mode {
-                badge: " SIDEBAR ".into(),
+                name: "SIDEBAR".into(),
                 // Left and right fold spaces, which the collapsed sidebar does not show.
                 hints: pairs(SIDEBAR_HINTS)
                     .into_iter()
@@ -129,85 +131,93 @@ impl App {
         None
     }
 
-    /// The bar for this frame, when it shows.
+    /// The style of the bar's cells: the text colour on the `element` shade in the filled
+    /// look, `status_fg` on `status_bg` in the bordered look.
+    fn bar_style(&self) -> Style {
+        let surface = self.surface();
+        if surface.filled {
+            Style::new().bg(surface.shade(Shade::Element))
+        } else {
+            Style::new()
+                .fg(color(self.theme.status_fg))
+                .bg(color(self.theme.status_bg))
+        }
+    }
+
+    /// The bar for this frame, when it shows: while a mode is on, in a window large enough
+    /// for deck, with no overlay open. Two blank columns, the mode's name, two columns, its
+    /// note in `muted` and its hints (each in [`crate::surface::Surface::hint`]'s format)
+    /// two columns apart, two blank columns. Filled look: the name bold in `accent` with no
+    /// fill. Bordered look: the same cells, with the name in `warning`, reversed, through
+    /// the column on each of its sides. Hints that do not fit are cut with `…`.
     pub(crate) fn bar(&self) -> Option<Bar> {
-        if too_small(self.size) || matches!(self.modal, Some(Modal::Prompt(_) | Modal::Confirm(_)))
-        {
+        if too_small(self.size) {
             return None;
         }
         if let Some(bar) = self.prompt_bar() {
             return Some(bar);
         }
-        let theme = &self.theme;
-        let mode = if self.overlay_open() {
-            None
-        } else {
-            self.bar_mode()
-        };
-        let flash = self.flash.as_ref().map(|(text, _)| text.as_str());
-        if mode.is_none() && flash.is_none() {
+        if self.overlay_open() {
             return None;
         }
+        let mode = self.bar_mode()?;
         let side = self.sidebar_cols();
         let room = self.size.0.saturating_sub(side);
         if room == 0 || self.size.1 == 0 {
             return None;
         }
-        let base = Style::new()
-            .fg(color(theme.status_fg))
-            .bg(color(theme.status_bg));
-        let pad = (" ".to_string(), base);
-        let mut tail: Vec<(String, Style)> = Vec::new();
-        let mut head = vec![pad.clone()];
-        let mut badge_w = 0;
-        if let Some(mode) = &mode {
-            badge_w = width(&mode.badge);
-            let badge = base
-                .fg(color(theme.warning))
+        let surface = self.surface();
+        let base = self.bar_style();
+        // A name that does not fit with its padding is cut and nothing follows it
+        // (unreachable at `MIN_SIZE`, kept for safety).
+        let name_w = width(&mode.name).min(room.saturating_sub(4));
+        let name = truncate(&mode.name, name_w);
+        // The blank column on each side of the name is part of the bordered look's badge.
+        let (lead, name, name_style, gap) = if surface.filled {
+            let style = base.fg(surface.accent()).add_modifier(Modifier::BOLD);
+            (GAP, name, style, GAP)
+        } else {
+            let style = base
+                .fg(color(self.theme.warning))
                 .add_modifier(Modifier::REVERSED);
-            // A badge that does not fit with its padding is cut and nothing follows it
-            // (unreachable at `MIN_SIZE`, kept for safety).
-            let text = if badge_w + 2 > room {
-                truncate(&mode.badge, room.saturating_sub(2))
-            } else {
-                mode.badge.clone()
-            };
-            head.push((text, badge));
-            if let Some(indicator) = &mode.indicator {
-                tail.push((" ".into(), base));
-                tail.push((indicator.clone(), base.fg(color(theme.warning))));
+            (" ", format!(" {name} "), style, " ")
+        };
+        let mut tail: Vec<(String, Style)> = Vec::new();
+        if let Some(note) = &mode.note {
+            tail.push((note.clone(), base.fg(surface.muted())));
+        }
+        for (key, label) in &mode.hints {
+            if !tail.is_empty() {
+                tail.push((GAP.into(), base));
             }
-            let hinted = flash.is_none() && !mode.hints.is_empty();
-            if hinted || flash.is_some() {
-                tail.push((
-                    if mode.indicator.is_some() { "  " } else { " " }.into(),
-                    base,
-                ));
-            }
-            if hinted {
-                for (i, (key, label)) in mode.hints.iter().enumerate() {
-                    if i > 0 {
-                        tail.push(("  ".into(), base));
-                    }
-                    tail.push((key.clone(), base.add_modifier(Modifier::BOLD)));
-                    tail.push((format!(" {label}"), base.fg(color(theme.muted))));
-                }
+            for span in surface.hint(key, label) {
+                tail.push((span.content.into_owned(), base.patch(span.style)));
             }
         }
-        if let Some(text) = flash {
-            tail.push((text.to_string(), base.fg(color(flash_color(self, theme)))));
+        let tail = cut(tail, room.saturating_sub(name_w + 6));
+        let mut segments = vec![(lead.to_string(), base), (name, name_style)];
+        if tail.is_empty() {
+            segments.push((gap.to_string(), base));
+        } else {
+            segments.push((gap.to_string(), base));
+            segments.extend(tail);
+            segments.push((GAP.to_string(), base));
         }
-        let tail_room = room.saturating_sub(2 + badge_w);
-        let mut segments = head;
-        segments.extend(cut(tail, tail_room));
-        segments.push(pad);
+        Some(self.place(segments, room, side))
+    }
+
+    /// `segments` as a bar centred in the `room` columns after the sidebar's `side`, on the
+    /// window's last row.
+    fn place(&self, segments: Vec<(String, Style)>, room: u16, side: u16) -> Bar {
         let w: u16 = segments.iter().map(|(t, _)| width(t)).sum();
         let w = w.min(room);
         let rect = Rect::new(side + (room - w) / 2, self.size.1 - 1, w, 1);
-        Some(Bar { rect, segments })
+        Bar { rect, segments }
     }
 
-    /// The bar while the search prompt is open: `/` or `?`, the query and its cursor.
+    /// The bar while the search prompt is open: two blank columns, `/` or `?` in `muted`,
+    /// the query in the text colour and its cursor, and two blank columns, at least
+    /// [`SEARCH_WIDTH`] columns in all.
     fn prompt_bar(&self) -> Option<Bar> {
         let prompt = self.search.prompt.as_ref()?;
         if self.scroll_mode.is_none() || self.overlay_open() {
@@ -215,17 +225,15 @@ impl App {
         }
         let side = self.sidebar_cols();
         let room = self.size.0.saturating_sub(side);
-        // Two pads, the sign and the cursor.
-        if room < 5 || self.size.1 == 0 {
+        // The pads, the sign and the cursor.
+        if room < 6 || self.size.1 == 0 {
             return None;
         }
-        let theme = &self.theme;
-        let base = Style::new()
-            .fg(color(theme.status_fg))
-            .bg(color(theme.status_bg));
+        let surface = self.surface();
+        let base = self.bar_style();
         let (before, after) = prompt.editor.split();
         let sign = if prompt.up { "?" } else { "/" };
-        let inner = room - 2;
+        let inner = room - 4;
         // The text keeps the cursor in sight: the start is cut when it does not fit.
         let mut before: Vec<char> = before.chars().collect();
         while width(&before.iter().collect::<String>()) + 2 > inner && !before.is_empty() {
@@ -235,24 +243,21 @@ impl App {
         let mut rest = after.chars();
         let (cursor, cursor_style) = match rest.next() {
             Some(c) => (c.to_string(), base.add_modifier(Modifier::REVERSED)),
-            None => ("█".to_string(), base.fg(color(theme.accent))),
+            None => ("█".to_string(), base.fg(surface.accent())),
         };
         let left = inner.saturating_sub(1 + width(&before) + width(&cursor));
         let tail = truncate(rest.as_str(), left);
         let used = 1 + width(&before) + width(&cursor) + width(&tail);
-        let fill = SEARCH_WIDTH.min(inner).saturating_sub(used);
+        let fill = (SEARCH_WIDTH - 4).min(inner).saturating_sub(used);
         let segments = vec![
-            (" ".to_string(), base),
-            (sign.to_string(), base.add_modifier(Modifier::BOLD)),
+            (GAP.to_string(), base),
+            (sign.to_string(), base.fg(surface.muted())),
             (before, base),
             (cursor, cursor_style),
             (tail, base),
-            (" ".repeat(usize::from(fill) + 1), base),
+            (" ".repeat(usize::from(fill) + 2), base),
         ];
-        let w: u16 = segments.iter().map(|(t, _)| width(t)).sum();
-        let w = w.min(room);
-        let rect = Rect::new(side + (room - w) / 2, self.size.1 - 1, w, 1);
-        Some(Bar { rect, segments })
+        Some(self.place(segments, room, side))
     }
 
     /// Whether a cell of the window is under the bar.
@@ -290,16 +295,13 @@ pub(crate) fn cut(segments: Vec<(String, Style)>, room: u16) -> Vec<(String, Sty
     out
 }
 
-/// Draws the bar, when it shows.
-pub(crate) fn draw(buf: &mut Buffer, app: &App, theme: &Theme) {
+/// Draws the bar, when it shows: on the `element` shade in the filled look, on `status_bg`
+/// in the bordered look.
+pub(crate) fn draw(buf: &mut Buffer, app: &App) {
     let Some(bar) = app.bar() else { return };
-    Clear.render(bar.rect, buf);
-    buf.set_style(
-        bar.rect,
-        Style::new()
-            .fg(color(theme.status_fg))
-            .bg(color(theme.status_bg)),
-    );
+    app.surface()
+        .fill(buf, bar.rect, Shade::Element, app.theme.status_bg);
+    buf.set_style(bar.rect, app.bar_style());
     let mut x = bar.rect.x;
     let end = bar.rect.x + bar.rect.width;
     for (text, style) in &bar.segments {

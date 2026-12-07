@@ -29,28 +29,30 @@ use crate::input::{Action, Bindings, convert, event_label, keys_from_bytes, kind
 use crate::menu::NewMenu;
 use crate::mirror::Mirror;
 use crate::modal::{Modal, PromptKind, Retry};
+use crate::palette::Palette;
 use crate::picker::{Picker, Req};
 use crate::resize::{Drag, SidebarDrag};
 use crate::restore::Restore;
 use crate::select::{self, MULTI_CLICK_MS, TextSel, Unit};
 use crate::sidebar::{Hover, Reorder, RowDrag, Sel};
 use crate::tier::Tier;
+use crate::toast::Toasts;
 
 /// How long the pointer rests on a sidebar row before its cut texts are shown in full.
 pub(crate) const TIP_DELAY: Duration = Duration::from_millis(750);
 
 /// Below this many columns or rows the client shows only a message.
 pub const MIN_SIZE: (u16, u16) = (20, 5);
-/// How long a flash message replaces the hints.
+/// How long a message of the client's own shows, as a toast.
 pub const FLASH_FOR: Duration = Duration::from_secs(2);
-/// How long an error from the daemon stays.
+/// How long an error does: a refusal from the daemon, or the client's own.
 pub const ERROR_FLASH_FOR: Duration = Duration::from_secs(4);
 
 pub fn too_small((cols, rows): (u16, u16)) -> bool {
     cols < MIN_SIZE.0 || rows < MIN_SIZE.1
 }
 
-/// How long a notice stays in the floating bar, by level.
+/// How long a notice from the daemon shows, as a toast, by level.
 pub fn notice_span(level: NoticeLevel) -> Duration {
     Duration::from_secs(match level {
         NoticeLevel::Info => 2,
@@ -61,8 +63,6 @@ pub fn notice_span(level: NoticeLevel) -> Duration {
 
 /// Lines the wheel scrolls per notch.
 const WHEEL_LINES: i32 = 3;
-/// The flash when the bottom `+ New` button has no project to open the menu for.
-const NO_PROJECT_FOR_NEW: &str = "no space";
 /// The flash for a ctrl+click on a link whose URI has no scheme, which deck does not open.
 const LINK_WITHOUT_SCHEME: &str = "not opening a link without a scheme";
 
@@ -96,6 +96,12 @@ pub struct App {
     pub config: Config,
     /// The outer terminal does truecolor; if not, RGB colours are drawn as palette colours.
     pub truecolor: bool,
+    /// The outer terminal's own colours, as far as it told them: the surfaces are mixed
+    /// from them (see [`crate::surface`]).
+    pub(crate) outer: crate::surface::Outer,
+    /// The colours the daemon was last told to give programs (`Hello.colors`, then
+    /// `ClientMsg::Colors`); see [`App::told_colors`].
+    pub(crate) told: Option<deck_core::protocol::OuterColors>,
     /// The form the icons are drawn in (see [`crate::tier`]).
     pub(crate) tier: Tier,
     /// The font check answered (it answers once; later answers change nothing).
@@ -108,13 +114,10 @@ pub struct App {
     /// The outer terminal's cell size in pixels; `None` when it does not say.
     pub cell: Option<CellPx>,
     pub armed: bool,
-    pub flash: Option<(String, Instant)>,
-    /// The flash is an error, drawn in the error colour.
-    pub flash_error: bool,
-    /// The level of the notice the flash shows; `None` for a message of the client's own.
-    pub flash_level: Option<NoticeLevel>,
-    /// Notices that arrived while one was showing, oldest first.
-    notices: VecDeque<(NoticeLevel, String)>,
+    /// The messages: the client's own flash and the daemon's notices, shown as toasts.
+    pub(crate) toasts: Toasts,
+    /// A press dismissed a toast; the rest of that click (drags, the release) reaches nothing.
+    pub(crate) toast_press: bool,
     /// The terminal scroll mode was entered for.
     pub scroll_mode: Option<TerminalId>,
     /// A scroll of ours is on its way that brings the terminal to the bottom, which must
@@ -139,19 +142,25 @@ pub struct App {
     /// releases are sent on, to the terminal that got the press.
     held: Vec<(TerminalId, KeyCode)>,
     pub(crate) dirty: bool,
-    /// The prompt, confirmation or help overlay that has the keyboard.
+    /// The prompt or confirmation that has the keyboard.
     pub modal: Option<Modal>,
     /// What to reopen for each action sent whose answer is still to come, oldest first.
     /// The second field: a refusal is not shown.
     pub(crate) pending: VecDeque<(Option<Retry>, bool)>,
     /// The session picker, open over everything but the prompts it starts.
     pub picker: Option<Picker>,
-    /// The New menu, open over the sidebar.
+    /// The new-panel dialog.
     pub menu: Option<NewMenu>,
+    /// The command palette, `prefix ?`.
+    pub palette: Option<Palette>,
     /// The context menu of a right click, open over everything but the dialogs.
     pub context: Option<ContextMenu>,
     /// The Restore dialog.
     pub restore: Option<Restore>,
+    /// The directory picker of a new space.
+    pub dirs: Option<crate::navigator::DirPicker>,
+    /// The directory picker's reads.
+    pub(crate) dir_reads: crate::listing::Reads,
     /// How many answers come before the one of the launch the menu sent; its success ends
     /// the sidebar focus.
     pub(crate) launch_result: Option<usize>,
@@ -161,7 +170,7 @@ pub struct App {
     pub(crate) swallow_release: bool,
     /// Until when the resize keys act without the prefix.
     pub(crate) resize_until: Option<Instant>,
-    /// The border being dragged with the mouse.
+    /// The boundary being dragged with the mouse: a gap column or a gap row.
     pub(crate) drag: Option<Drag>,
     /// The user hid the sidebar (it also hides when the window is narrow).
     pub sidebar_hidden: bool,
@@ -206,6 +215,11 @@ pub struct App {
     /// The last draw showed a spinner (true until one has drawn): while none shows, no timer
     /// runs and nothing is redrawn for it.
     pub(crate) spinner_seen: std::cell::Cell<bool>,
+    /// What is being drawn goes under a dialog's backdrop: set for everything drawn under
+    /// the dialog and cleared for the dialog itself. An icon's image, which the backdrop
+    /// cannot darken, is asked for in its darkened colour while it is set (see
+    /// [`crate::sidebar::icon_slot`]).
+    pub(crate) under_backdrop: std::cell::Cell<bool>,
     /// The client can show deck's own notifications (a notifier was found at start).
     pub(crate) own_notifications: bool,
     /// The texts of the sidebar's rows as the last draw put them, for the hover tooltip.
@@ -220,8 +234,6 @@ pub struct App {
     tip_up: bool,
     /// The outer terminal has focus, as far as its focus events told.
     focused: bool,
-    /// The first line of the help overlay shown.
-    pub help_scroll: usize,
     /// A focus event came: the focus is re-reported on every attach.
     focus_seen: bool,
     /// Text selected with the mouse in a terminal; client-local.
@@ -239,7 +251,7 @@ struct Hit {
     /// The terminal's index in the grid.
     i: usize,
     grid: Grid,
-    /// The 0-based cell of its screen, `None` on its border.
+    /// The 0-based cell of its screen, `None` on its title row.
     cell: Option<(u16, u16)>,
 }
 
@@ -258,16 +270,16 @@ impl App {
             theme: config.theme.clone(),
             config: config.clone(),
             truecolor: true,
+            outer: crate::surface::Outer::default(),
+            told: None,
             tier: Tier::Unicode,
             font_answered: false,
             images: None,
             size,
             cell: None,
             armed: false,
-            flash: None,
-            flash_error: false,
-            flash_level: None,
-            notices: VecDeque::new(),
+            toasts: Toasts::default(),
+            toast_press: false,
             scroll_mode: None,
             bottom_expected: false,
             copy: None,
@@ -283,8 +295,11 @@ impl App {
             pending: VecDeque::new(),
             picker: None,
             menu: None,
+            palette: None,
             context: None,
             restore: None,
+            dirs: None,
+            dir_reads: crate::listing::Reads::default(),
             launch_result: None,
             requests: VecDeque::new(),
             swallow_release: false,
@@ -311,6 +326,7 @@ impl App {
             started: Instant::now(),
             spin_frame: 0,
             spinner_seen: std::cell::Cell::new(true),
+            under_backdrop: std::cell::Cell::new(false),
             own_notifications: false,
             sidebar_texts: std::cell::RefCell::default(),
             links: crate::links::SharedLinks::default(),
@@ -318,7 +334,6 @@ impl App {
             tip: None,
             tip_up: false,
             focused: true,
-            help_scroll: 0,
             focus_seen: false,
             text_sel: None,
             last_click: None,
@@ -415,20 +430,11 @@ impl App {
         })]
     }
 
-    /// A message from the daemon for the floating bar: at once when nothing of the daemon's
-    /// is showing, else after the ones before it.
-    fn push_notice(&mut self, level: NoticeLevel, text: String, now: Instant) {
-        if self.flash.is_some() && self.flash_level.is_some() {
-            self.notices.push_back((level, text));
-        } else {
-            self.show_notice(level, text, now);
-        }
-    }
-
-    fn show_notice(&mut self, level: NoticeLevel, text: String, now: Instant) {
-        self.flash = Some((text, now + notice_span(level)));
-        self.flash_error = level == NoticeLevel::Error;
-        self.flash_level = Some(level);
+    /// A message from the daemon: a toast of its own, after the ones that are there. One
+    /// that repeats a notice that is there only restarts that one's time.
+    pub(crate) fn push_notice(&mut self, level: NoticeLevel, text: String, now: Instant) {
+        self.toasts.notice(level, text, now);
+        self.settle_toasts(now);
         self.dirty = true;
     }
 
@@ -474,8 +480,10 @@ impl App {
         self.modal.is_some()
             || self.picker.is_some()
             || self.menu.is_some()
+            || self.palette.is_some()
             || self.context.is_some()
             || self.restore.is_some()
+            || self.dirs.is_some()
     }
 
     /// Forgets everything that belongs to the session the client was attached to, for the
@@ -489,8 +497,11 @@ impl App {
         self.modal = None;
         self.picker = None;
         self.menu = None;
+        self.palette = None;
         self.context = None;
         self.restore = None;
+        self.dirs = None;
+        self.dir_reads.clear_queue();
         self.pending.clear();
         self.launch_result = None;
         self.requests.clear();
@@ -517,12 +528,11 @@ impl App {
         self.dirty = true;
     }
 
-    /// Shows a message in the floating bar for a while.
+    /// Shows a message of the client's own for a while, as a toast: `info`, or `error`. It
+    /// replaces the one before it and never waits behind the daemon's notices.
     pub(crate) fn set_flash(&mut self, text: String, now: Instant, error: bool) {
-        let span = if error { ERROR_FLASH_FOR } else { FLASH_FOR };
-        self.flash = Some((text, now + span));
-        self.flash_error = error;
-        self.flash_level = None;
+        self.toasts.flash(text, error, now);
+        self.settle_toasts(now);
         self.dirty = true;
     }
 
@@ -534,7 +544,9 @@ impl App {
     /// Runs what was typed ahead through the key path, as if it came just now.
     pub fn start(&mut self, now: Instant) -> Vec<Out> {
         let keys = std::mem::take(&mut self.typeahead);
-        keys.into_iter().flat_map(|k| self.on_key(k, now)).collect()
+        let outs = keys.into_iter().flat_map(|k| self.on_key(k, now)).collect();
+        self.settle_confirm(now);
+        outs
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -547,22 +559,18 @@ impl App {
         self.configured = false;
     }
 
-    /// When the flash message ends.
-    pub fn flash_deadline(&self) -> Option<Instant> {
-        self.flash.as_ref().map(|(_, until)| *until)
-    }
-
-    /// The next moment `tick` has something to do: a flash ends, the resize repeat does or
+    /// The next moment `tick` has something to do: a toast goes, the resize repeat ends or
     /// the spinner moves.
     pub fn wake_deadline(&self) -> Option<Instant> {
         let edge = self.edge.as_ref().map(|e| e.next);
         let tip = self.tip.filter(|_| !self.tip_up).map(|(_, at)| at);
         [
-            self.flash_deadline(),
+            self.toasts.deadline(),
             self.resize_until,
             self.spin_at,
             edge,
             tip,
+            self.dirs_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -582,13 +590,20 @@ impl App {
     }
 
     /// Colours of the outer terminal that came after the probe gave up: the images are
-    /// tinted with them from the next draw on.
-    pub fn on_late_colors(&mut self, answers: &crate::colors::Answers) {
-        if let Some(images) = &mut self.images
-            && images.learn_colors(answers.fg, answers.bg, &answers.palette)
-        {
+    /// tinted with them from the next draw on, and the look becomes filled once both the
+    /// background and the text colour are in (a redraw; no size changes). The daemon is told
+    /// the colours programs get when they changed ([`App::colors_changed`]).
+    pub fn on_late_colors(&mut self, answers: &crate::colors::Answers) -> Vec<Out> {
+        let learned = self.outer.learn(answers.fg, answers.bg, &answers.palette);
+        let tinted = self
+            .images
+            .as_mut()
+            .is_some_and(|i| i.learn_colors(answers.fg, answers.bg, &answers.palette));
+        // The surfaces take these colours in the filled look only.
+        if tinted || (learned && self.filled()) {
             self.dirty = true;
         }
+        self.colors_changed().into_iter().collect()
     }
 
     /// Starts the thread of the file checks: `check` tells whether a printed path exists, and
@@ -671,8 +686,9 @@ impl App {
         self.tip = row.map(|sel| (sel, now + TIP_DELAY));
     }
 
-    /// Moves the spinner and drops an expired flash message.
+    /// Moves the spinner and drops the toasts whose time is over.
     pub fn tick(&mut self, now: Instant) -> Vec<Out> {
+        self.dirs_tick(now);
         if let Some((sel, at)) = self.tip
             && !self.tip_up
             && now >= at
@@ -698,15 +714,10 @@ impl App {
             self.resize_until = None;
             self.dirty = true;
         }
-        if self.flash.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.flash = None;
-            self.flash_error = false;
-            self.flash_level = None;
+        if self.toasts.expire(now) {
             self.dirty = true;
-            if let Some((level, text)) = self.notices.pop_front() {
-                self.show_notice(level, text, now);
-            }
         }
+        self.settle_toasts(now);
         self.edge_tick(now)
     }
 
@@ -723,6 +734,13 @@ impl App {
             ct::Event::Mouse(m) if m.kind == ct::MouseEventKind::Moved
         );
         let outs = self.handle_event(event, now);
+        // A confirmation this event opened counts its `Enter` delay from now.
+        self.settle_confirm(now);
+        // The directory picker's highlight rests from now.
+        self.settle_dirs(now);
+        // What the event changed (a toast that went, the window's size, a dialog) can bring
+        // a toast on screen, and the pointer can now rest under one.
+        self.settle_toasts(now);
         self.follow_tip(moved && !self.overlay_open(), now);
         // A prompt or an overlay that opened ends the hover.
         if self.overlay_open() {
@@ -756,6 +774,9 @@ impl App {
                 }
                 self.ensure_visible();
                 self.restore_fit();
+                self.picker_fit();
+                self.palette_fit();
+                self.dirs_fit();
                 self.refresh_hover();
                 if too_small(self.size) {
                     return Vec::new();
@@ -768,8 +789,9 @@ impl App {
         }
     }
 
-    /// The terminal under a cell of the outer window, its index in the grid, and the
-    /// 0-based cell of its screen when the cell is on it (not on a border).
+    /// The terminal whose block holds a cell of the outer window, its index in the grid, and
+    /// the 0-based cell of its screen when the cell is on it (not on its title row). The
+    /// padding, the gap columns and the gap rows belong to no terminal.
     fn terminal_at(&self, column: u16, row: u16) -> Option<Hit> {
         let (panel_cols, panel_rows) = self.size;
         let x = column.checked_sub(self.sidebar_cols())?;
@@ -810,6 +832,10 @@ impl App {
             self.swallow_release = false;
         }
         self.pointer = Some((event.column, event.row));
+        // The toasts are over everything: a click on one is theirs and goes no further.
+        if self.toast_mouse(event) {
+            return Vec::new();
+        }
         let released = matches!(event.kind, ct::MouseEventKind::Up(_));
         if let Some(outs) = self.select_mouse(event, now) {
             return outs;
@@ -828,19 +854,33 @@ impl App {
                 None
             }
         };
-        // The Restore dialog has the mouse before everything else.
+        // A confirmation or a one-line input is over everything: it has the mouse first.
+        if matches!(self.modal, Some(Modal::Prompt(_) | Modal::Confirm(_))) && !too_small(self.size)
+        {
+            self.drag = None;
+            self.end_sidebar_drag();
+            self.end_row_gesture(!released);
+            return self.dialog_mouse(event);
+        }
+        // The directory picker is over every other dialog.
+        if self.dirs.is_some() && !too_small(self.size) {
+            self.drag = None;
+            self.end_sidebar_drag();
+            self.end_row_gesture(!released);
+            return self.dirs_mouse(event);
+        }
+        // The Restore dialog and the session picker have the mouse before every other overlay.
         if self.restore.is_some() && !too_small(self.size) {
             self.drag = None;
             self.end_sidebar_drag();
             self.end_row_gesture(!released);
             return self.restore_mouse(event);
         }
-        // The context menu and the New menu have the mouse before the sidebar.
-        if self.context.is_some() && !too_small(self.size) {
+        if self.picker.is_some() && !too_small(self.size) {
             self.drag = None;
             self.end_sidebar_drag();
             self.end_row_gesture(!released);
-            return self.context_mouse(event);
+            return self.picker_mouse(event);
         }
         if self.menu.is_some() && !too_small(self.size) {
             self.drag = None;
@@ -848,13 +888,26 @@ impl App {
             self.end_row_gesture(!released);
             return self.menu_mouse(event);
         }
+        if self.palette.is_some() && !too_small(self.size) {
+            self.drag = None;
+            self.end_sidebar_drag();
+            self.end_row_gesture(!released);
+            return self.palette_mouse(event, now);
+        }
+        // The context menu has the mouse before the sidebar.
+        if self.context.is_some() && !too_small(self.size) {
+            self.drag = None;
+            self.end_sidebar_drag();
+            self.end_row_gesture(!released);
+            return self.context_mouse(event);
+        }
         if self.overlay_open() || too_small(self.size) {
             self.drag = None;
             self.end_sidebar_drag();
             self.end_row_gesture(!released);
             return Vec::new();
         }
-        // The sidebar's separator drag and a border drag are ours from their press to their
+        // The sidebar's separator drag and a boundary drag are ours from their press to their
         // release, never a program's.
         if let Some(outs) = self.sidebar_drag_mouse(event, now) {
             return outs;
@@ -863,7 +916,9 @@ impl App {
         if let Some(outs) = self.row_drag_mouse(event) {
             return outs;
         }
-        // A border drag is ours from its press to its release, never a program's.
+        // A drag of a gap column or a gap row is ours from the press to the release, never a
+        // program's. (A click on a title row goes through `terminal_at` below: it focuses
+        // its terminal and reaches no program.)
         if let Some(outs) = self.drag_mouse(event, now) {
             return outs;
         }
@@ -886,10 +941,7 @@ impl App {
                         Some(Hover::CollapseSidebar | Hover::ExpandSidebar) => {
                             return self.toggle_sidebar_collapsed(now);
                         }
-                        Some(Hover::New) => match self.new_target() {
-                            Some(project) => self.open_new_menu(project),
-                            None => self.set_flash(NO_PROJECT_FOR_NEW.into(), now, false),
-                        },
+                        Some(Hover::New) => self.open_new_menu(self.new_target(), now),
                         _ => self.open_new_project(),
                     }
                     Vec::new()
@@ -1126,8 +1178,8 @@ impl App {
         let grid = Grid::of(self)?;
         let i = grid.ids.iter().position(|t| *t == terminal)?;
         let inner = grid.inner(i);
-        // A screen row at the window's edge counts as the edge; one with a border row
-        // beyond it only past it.
+        // A screen row at the window's edge counts as the edge; one with a title row
+        // beyond it (its own above, or the next terminal's below) only past it.
         let last = inner.y + inner.height;
         if row < inner.y || (row == inner.y && inner.y == 0) {
             Some(true)
@@ -1477,7 +1529,10 @@ impl App {
             }
         }
         if self.modal.is_some() {
-            return self.modal_key(key);
+            return self.modal_key(key, kind, now);
+        }
+        if self.dirs.is_some() {
+            return self.dirs_key(key, kind, now);
         }
         if self.picker.is_some() {
             return self.picker_key(key);
@@ -1487,6 +1542,9 @@ impl App {
         }
         if self.menu.is_some() {
             return self.menu_key(key);
+        }
+        if self.palette.is_some() {
+            return self.palette_key(key, now);
         }
         if self.restore.is_some() {
             return self.restore_key(key, now);
@@ -1533,20 +1591,24 @@ impl App {
             return Vec::new();
         }
         match self.bindings.lookup(&key) {
-            Some(action) => {
-                let outs = self.run_action(action, now);
-                self.ensure_visible();
-                if self.overlay_open() {
-                    self.drag = None;
-                }
-                outs
-            }
+            Some(action) => self.run_bound(action, now),
             None => {
                 let text = format!("no binding for {}", event_label(&key));
                 self.set_flash(text, now, false);
                 Vec::new()
             }
         }
+    }
+
+    /// Runs a bound action as its key after the prefix does: from the key and from the
+    /// command palette.
+    pub(crate) fn run_bound(&mut self, action: Action, now: Instant) -> Vec<Out> {
+        let outs = self.run_action(action, now);
+        self.ensure_visible();
+        if self.overlay_open() {
+            self.drag = None;
+        }
+        outs
     }
 
     /// What a binding does after the prefix.
@@ -1643,9 +1705,7 @@ impl App {
                 Vec::new()
             }
             Action::NewMenu => {
-                if let Some(project) = active_project {
-                    self.open_new_menu(project);
-                }
+                self.open_new_menu(active_project, now);
                 Vec::new()
             }
             Action::RenameProject => {
@@ -1692,8 +1752,7 @@ impl App {
                 }
             },
             Action::Help => {
-                self.modal = Some(Modal::Help);
-                self.help_scroll = 0;
+                self.open_palette();
                 Vec::new()
             }
         }
@@ -1712,7 +1771,15 @@ impl App {
         }
         if let Some(restore) = &mut self.restore {
             restore.paste(&text);
-            self.restore_settle(true, None);
+            self.restore_fit();
+            return Vec::new();
+        }
+        if self.palette.is_some() {
+            self.palette_paste(&text);
+            return Vec::new();
+        }
+        if self.dirs.is_some() {
+            self.dirs_paste(&text);
             return Vec::new();
         }
         if self.menu.is_some() || self.context.is_some() {
@@ -1820,6 +1887,8 @@ impl App {
         if self.overlay_open() {
             self.set_hover(None);
         }
+        // A dialog that opened or closed, or rows that moved under the pointer.
+        self.settle_toasts(Instant::now());
         outs
     }
 
@@ -1828,6 +1897,9 @@ impl App {
         match msg {
             ServerMsg::Welcome { config, .. } => {
                 let mut outs = self.apply_config(*config);
+                // The daemon's config may change the look or the shades `Hello.colors` was
+                // worked out with.
+                outs.extend(self.colors_changed());
                 if self.focus_seen {
                     outs.push(Out::Send(ClientMsg::Focus(self.focused)));
                 }
@@ -1837,7 +1909,11 @@ impl App {
                 }
                 outs
             }
-            ServerMsg::Config(config) => self.apply_config(*config),
+            ServerMsg::Config(config) => {
+                let mut outs = self.apply_config(*config);
+                outs.extend(self.colors_changed());
+                outs
+            }
             ServerMsg::AgentAlert {
                 kind,
                 status,
@@ -2047,7 +2123,7 @@ fn key_mods(mods: ct::KeyModifiers) -> Modifiers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mirror::tests::{frame, no_sidebar, view};
+    use crate::mirror::tests::{X0, frame, no_sidebar, view};
     use deck_core::model::TerminalId;
 
     fn app() -> App {
@@ -2120,12 +2196,12 @@ mod tests {
         let now = Instant::now();
         a.on_event(prefix(), now);
         assert!(a.on_event(ch('z'), now).is_empty());
-        assert_eq!(a.flash.as_ref().unwrap().0, "no binding for z");
+        assert_eq!(a.flash().unwrap().text, "no binding for z");
         a.tick(now + Duration::from_millis(1999));
-        assert!(a.flash.is_some());
+        assert!(a.flash().is_some());
         a.take_dirty();
         a.tick(now + FLASH_FOR);
-        assert!(a.flash.is_none());
+        assert!(a.flash().is_none());
         assert!(a.take_dirty());
     }
 
@@ -2138,10 +2214,10 @@ mod tests {
             a.on_event(key(ct::KeyCode::Esc, ct::KeyModifiers::NONE), now)
                 .is_empty()
         );
-        assert!(!a.armed && a.flash.is_none());
+        assert!(!a.armed && a.flash().is_none());
         a.on_event(prefix(), now);
-        assert!(a.on_event(ch('['), now).is_empty());
-        assert!(!a.armed && a.flash.is_none());
+        assert!(a.on_event(ch('v'), now).is_empty());
+        assert!(!a.armed && a.flash().is_none());
     }
 
     #[test]
@@ -2320,16 +2396,17 @@ mod tests {
         show(&mut a, 0, 0, 100);
         let now = Instant::now();
         a.on_event(prefix(), now);
-        assert!(a.on_event(ch('['), now).is_empty());
+        assert!(a.on_event(ch('v'), now).is_empty());
         assert_eq!(a.scroll_mode, Some(TerminalId(4)));
         assert!(!a.armed);
         a
     }
 
-    /// A mouse event at the 1-based cell `column`, `row` of the panel area, as a program
-    /// sees it; the panel area starts at the window's top left in these tests.
+    /// A mouse event at the 1-based cell `column`, `row` of the terminal's screen, as a
+    /// program sees it; the panel area starts at the window's top left in these tests, and
+    /// the screen after its padding column ([`X0`]).
     fn mouse(kind: ct::MouseEventKind, column: u16, row: u16) -> ct::Event {
-        mouse0(kind, column - 1, row - 1)
+        mouse0(kind, X0 + column - 1, row - 1)
     }
 
     /// A mouse event at a 0-based cell of the window.
@@ -2344,12 +2421,13 @@ mod tests {
 
     const SGR_CLICK: u16 = Modes::MOUSE_CLICK | Modes::SGR_MOUSE;
 
-    /// Puts a link on the 0-based window cell `at`, as a draw would leave it.
-    fn put_link(a: &App, at: (u16, u16), uri: &str) {
+    /// Puts a link on the 0-based cell `at` of the terminal's screen, as a draw would leave
+    /// it.
+    fn put_link(a: &App, (x, y): (u16, u16), uri: &str) {
         let link = std::rc::Rc::new(crate::links::Link::new(TerminalId(4), uri, (0, 0)));
         let mut buf = ratatui::buffer::Buffer::empty(ratatui::layout::Rect::new(0, 0, 80, 24));
         let mut table = a.links.borrow_mut();
-        table.propose(at, &link);
+        table.propose((X0 + x, y), &link);
         table.mark(0, &mut buf);
         table.settle(&mut buf, ratatui::style::Color::Reset);
     }
@@ -2417,7 +2495,7 @@ mod tests {
         );
         assert!(a.on_event(down, now).is_empty());
         assert_eq!(
-            a.flash.as_ref().map(|(text, _)| text.as_str()),
+            a.flash().map(|flash| flash.text.as_str()),
             Some(LINK_WITHOUT_SCHEME)
         );
         // The release is swallowed: the program never had the press.
@@ -2545,7 +2623,7 @@ mod tests {
         let mut a = in_scroll_mode();
         a.on_event(prefix(), now);
         assert!(a.on_event(ch('z'), now).is_empty());
-        assert_eq!(a.flash.as_ref().unwrap().0, "no binding for z");
+        assert_eq!(a.flash().unwrap().text, "no binding for z");
         assert_eq!(a.scroll_mode, Some(TerminalId(4)));
 
         // The prefix twice sends the prefix key itself, which leaves the mode.
@@ -2557,7 +2635,7 @@ mod tests {
         // Scroll again inside scroll mode changes nothing.
         let mut a = in_scroll_mode();
         a.on_event(prefix(), now);
-        assert!(a.on_event(ch('['), now).is_empty());
+        assert!(a.on_event(ch('v'), now).is_empty());
         assert_eq!(a.scroll_mode, Some(TerminalId(4)));
     }
 
@@ -2680,7 +2758,7 @@ mod tests {
         // Modifiers: ctrl adds 16.
         let ctrl_click = ct::Event::Mouse(ct::MouseEvent {
             kind: ct::MouseEventKind::Down(Left),
-            column: 4,
+            column: X0 + 4,
             row: 2,
             modifiers: ct::KeyModifiers::CONTROL,
         });
@@ -2694,9 +2772,18 @@ mod tests {
         let now = Instant::now();
         let mut a = app();
         show(&mut a, SGR_CLICK | Modes::MOUSE_MOTION, 0, 50);
-        // The panel area is the whole window: columns 0 to 79, rows 0 to 23; the terminal fills
-        // 78x21 of it.
-        for (column, row) in [(78, 3), (5, 21), (5, 22), (5, 23), (79, 3), (200, 200)] {
+        // The panel area is the whole window: columns 0 to 79, rows 0 to 23; the terminal's
+        // screen is columns 2 to 79 (after the gap columns 0 and 1 beside the sidebar), and
+        // its 78x21 screen fills rows 0 to 20 of that.
+        for (column, row) in [
+            (0, 3),
+            (1, 3),
+            (6, 21),
+            (6, 22),
+            (6, 23),
+            (0, 0),
+            (200, 200),
+        ] {
             for kind in [
                 ct::MouseEventKind::Down(Left),
                 ct::MouseEventKind::Moved,
@@ -2710,20 +2797,20 @@ mod tests {
         }
         // The corners of the terminal are in.
         assert_eq!(
-            a.on_event(mouse0(ct::MouseEventKind::Down(Left), 0, 0), now),
+            a.on_event(mouse0(ct::MouseEventKind::Down(Left), 2, 0), now),
             [input(b"\x1b[<0;1;1M")]
         );
         assert_eq!(
-            a.on_event(mouse0(ct::MouseEventKind::Down(Left), 77, 20), now),
+            a.on_event(mouse0(ct::MouseEventKind::Down(Left), 79, 20), now),
             [input(b"\x1b[<0;78;21M")]
         );
 
-        // A terminal larger than the window (another client sized it): the rows and the columns
-        // past the window send nothing.
+        // A terminal larger than its inner rect (another client sized it): the rows and the
+        // columns past the inner rect send nothing.
         let mut f = frame(true, (100, 30), vec![]);
         f.modes = Modes(SGR_CLICK | Modes::MOUSE_MOTION);
         a.on_server(ServerMsg::Frame(f));
-        for (column, row) in [(5, 24), (79, 24), (80, 3), (200, 23)] {
+        for (column, row) in [(5, 24), (1, 23), (80, 3), (200, 23)] {
             assert!(
                 a.on_event(mouse0(ct::MouseEventKind::Down(Left), column, row), now)
                     .is_empty(),
@@ -2732,7 +2819,7 @@ mod tests {
         }
         assert_eq!(
             a.on_event(mouse0(ct::MouseEventKind::Down(Left), 79, 23), now),
-            [input(b"\x1b[<0;80;24M")]
+            [input(b"\x1b[<0;78;24M")]
         );
     }
 
@@ -3146,7 +3233,7 @@ mod tests {
         use deck_core::agents::AgentStatus;
         let (mut a, _) = jump_app("osc9");
         unfocus_and_alert(&mut a, 4, AgentStatus::Waiting);
-        a.modal = Some(Modal::Help);
+        a.open_palette();
         let outs = a.on_event(ct::Event::FocusGained, Instant::now());
         assert_eq!(
             logged(&outs),
@@ -3155,7 +3242,7 @@ mod tests {
             ]
         );
         assert_eq!(shown(outs), [focus(true)]);
-        a.modal = None;
+        a.palette = None;
         a.on_event(ct::Event::FocusLost, Instant::now());
         assert_eq!(
             a.on_event(ct::Event::FocusGained, Instant::now()),
@@ -3256,7 +3343,7 @@ mod tests {
         v.projects[3].panels[0].unseen = false;
         a.on_server(ServerMsg::SessionView(v));
         assert!(jump(&mut a).is_empty());
-        assert_eq!(a.flash.as_ref().unwrap().0, "no agent needs you");
+        assert_eq!(a.flash().unwrap().text, "no agent needs you");
     }
 
     #[test]

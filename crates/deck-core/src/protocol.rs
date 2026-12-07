@@ -14,7 +14,7 @@ use crate::config::Config;
 use crate::keys::KeySpec;
 use crate::model::{LaunchSpec, PanelId, SessionId, SessionView, TerminalId};
 
-pub const PROTOCOL_VERSION: u32 = 33;
+pub const PROTOCOL_VERSION: u32 = 34;
 
 /// Largest accepted payload.
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
@@ -63,6 +63,9 @@ pub enum ClientMsg {
     /// What the client did with an alert (how it showed it, what a return to the terminal or
     /// a raise did), for the daemon's log. Ids only, never a name.
     AlertLog(String),
+    /// The colours programs are told (OSC 10 and 11) changed since `Hello.colors`: late probe
+    /// answers, or a config reload that changed the look or the shades. `None` when unknown.
+    Colors(Option<OuterColors>),
 }
 
 /// Where to scroll a terminal's display. Positive counts go back into the history (up),
@@ -269,7 +272,7 @@ pub enum Request {
         activity: Activity,
         at_ms: u64,
     },
-    /// Lists an agent's recent sessions, newest first, at most `limit` (clamped to 1 to 100).
+    /// Lists an agent's recent sessions, newest first, at most `limit` (clamped to 1 to 500).
     /// Needs an attached session. Answered by `Response::AgentSessions`, which is not in
     /// order with the other answers: the client routes it by `kind`.
     ListAgentSessions {
@@ -295,6 +298,10 @@ pub enum Request {
         to: Pos,
         lines: bool,
     },
+    /// The roots of the last spaces created, most recent first. Needs no session. Answered by
+    /// `Response::RecentRoots`, which is not in order with the other answers: the daemon
+    /// checks each root off the connection, and the client routes the answer by its variant.
+    RecentRoots,
 }
 
 /// What a `Request::Wait` waits for.
@@ -351,7 +358,9 @@ impl Target {
     }
 }
 
-/// The outer terminal's colours as the client found them.
+/// The colours a client tells programs (OSC 10 and 11): in the filled look its text colour
+/// on the `panel` shade its terminals are drawn on, in the bordered look the outer
+/// terminal's own colours.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OuterColors {
     pub fg: (u8, u8, u8),
@@ -489,6 +498,12 @@ pub enum Response {
     Text {
         text: String,
         truncated: bool,
+    },
+    /// The answer to `Request::RecentRoots`: the roots that are still directories, most
+    /// recent first. Sent when the check is done, out of order with other answers.
+    RecentRoots {
+        #[serde(with = "crate::wire::paths")]
+        roots: Vec<PathBuf>,
     },
 }
 
@@ -986,6 +1001,8 @@ mod tests {
             ClientMsg::Focus(false),
             ClientMsg::Focus(true),
             ClientMsg::AlertLog("alert 9: shown".into()),
+            ClientMsg::Colors(Some(colors)),
+            ClientMsg::Colors(None),
             ClientMsg::Detach,
             ClientMsg::Request(Request::ListSessions),
             ClientMsg::Request(Request::KillServer),
@@ -1141,6 +1158,7 @@ mod tests {
                 to: Pos { row: 2, col: 79 },
                 lines: false,
             }),
+            ClientMsg::Request(Request::RecentRoots),
             ClientMsg::Action(Action::KillSession),
             ClientMsg::Action(Action::NewPanelWith {
                 project: crate::model::ProjectId(2),
@@ -1321,6 +1339,14 @@ mod tests {
                 text: "a\nb".into(),
                 truncated: false,
             }),
+            ServerMsg::Response(Response::RecentRoots {
+                roots: vec![
+                    PathBuf::from("/w/deck ✓"),
+                    PathBuf::from(OsString::from_vec(b"/w/\xff\xfe".to_vec())),
+                    PathBuf::from("/"),
+                ],
+            }),
+            ServerMsg::Response(Response::RecentRoots { roots: Vec::new() }),
             ServerMsg::ActionResult(Err(ActionError::InvalidSessionId)),
         ]
     }

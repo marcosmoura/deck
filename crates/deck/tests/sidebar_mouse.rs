@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use support::{ACCENT, Harness, TIMEOUT, stdout, wait_until};
+use support::{Harness, TIMEOUT, stdout, wait_until};
 
 const SIZE: (u16, u16) = (100, 24);
 const PREFIX: &[u8] = b"\x1b ";
@@ -26,7 +26,7 @@ fn attached_with(size: (u16, u16), config: &[(&str, &str)]) -> Harness {
         builder = builder.config(key, value);
     }
     let h = builder.deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h
 }
 
@@ -40,7 +40,7 @@ fn prefixed(h: &mut Harness, key: &str) {
 }
 
 fn rows(h: &Harness) -> Vec<String> {
-    h.screen_text().lines().map(str::to_string).collect()
+    h.rows()
 }
 
 /// What the shell reports for `stty size`, once it answers. Every ask has its own tag, so an
@@ -123,8 +123,10 @@ fn wait_gone(h: &Harness, text: &str) {
 }
 
 fn switch_to(h: &mut Harness, name: &str) {
-    prefixed(h, "s");
-    h.wait_for_text("Sessions", TIMEOUT);
+    prefixed(h, "S");
+    h.wait_for_list("the session picker's band", TIMEOUT, |list| {
+        list.band.starts_with("switch enter")
+    });
     h.send_keys(name);
     h.send_keys(ENTER);
     // The client is attached to the session (the sidebar may be hidden).
@@ -138,40 +140,43 @@ fn switch_to(h: &mut Harness, name: &str) {
 #[test]
 fn dragging_the_separator_resizes_the_shell_and_back() {
     let mut h = attached();
-    assert_eq!(stty(&mut h), "24 71");
+    assert_eq!(stty(&mut h), "24 69");
     press(&mut h, 28);
     sleep(Duration::from_millis(50));
     motion(&mut h, 40);
     h.wait_for_text("SIDEBAR 40", TIMEOUT);
-    let accent = h.cell(0, 5).fg;
+    // The session name in the header, on row 1.
+    let accent = h.cell(1, 5).fg;
     wait_until("the accent separator", TIMEOUT, || {
         h.cell(5, 40).ch == '┃' && h.cell(5, 40).fg == accent
     });
     h.capture("sidebar-dragged");
     release(&mut h, 40);
     wait_gone(&h, "SIDEBAR 40");
-    wait_stty(&mut h, "24 59");
-    assert_eq!(h.cell(5, 40).ch, '│');
+    wait_stty(&mut h, "24 57");
+    // The pointer is still on it: the heavy line, not in the accent colour.
+    assert_eq!(h.cell(5, 40).ch, '┃');
     assert_ne!(h.cell(5, 40).fg, accent);
 
     drag(&mut h, 40, 28);
-    wait_stty(&mut h, "24 71");
+    wait_stty(&mut h, "24 69");
 }
 
 #[test]
 fn the_width_stops_at_the_limits() {
     let mut h = attached();
     drag(&mut h, 28, 80);
-    wait_stty(&mut h, "24 39");
+    wait_stty(&mut h, "24 37");
     drag(&mut h, 60, 3);
-    wait_stty(&mut h, "24 79");
+    wait_stty(&mut h, "24 77");
 }
 
 #[test]
 fn the_panel_area_keeps_twenty_columns_in_a_narrow_window() {
     let mut h = attached_with((60, 24), &[]);
     drag(&mut h, 28, 58);
-    wait_stty(&mut h, "24 20");
+    // The panel area's 20 columns, without the padding column on either side.
+    wait_stty(&mut h, "24 18");
 }
 
 #[test]
@@ -180,14 +185,14 @@ fn a_switch_keeps_the_dragged_width_and_a_hidden_sidebar() {
     let out = h.run_deck(&["new", "other", "-d"]);
     assert!(out.status.success());
     drag(&mut h, 28, 40);
-    wait_stty(&mut h, "24 59");
+    wait_stty(&mut h, "24 57");
     switch_to(&mut h, "other");
-    wait_stty(&mut h, "24 59");
+    wait_stty(&mut h, "24 57");
     // Hidden before the switch: the other session's shell has the full width.
     prefixed(&mut h, "b");
-    wait_stty(&mut h, "24 100");
+    wait_stty(&mut h, "24 98");
     switch_to(&mut h, "main");
-    wait_stty(&mut h, "24 100");
+    wait_stty(&mut h, "24 98");
 }
 
 #[test]
@@ -195,15 +200,11 @@ fn a_shrinking_window_shrinks_a_wide_sidebar_and_a_growing_one_does_not_widen_it
     let mut h = attached_with((81, 24), &[("sidebar_width", "60")]);
     h.wait_for_text("▾", TIMEOUT);
     h.resize(80, 24);
-    let separator = |h: &Harness| {
-        rows(h)
-            .get(5)
-            .and_then(|r| r.chars().position(|c| c == '│'))
-    };
+    let separator = |h: &Harness| h.separator_column(5);
     wait_until("the sidebar at 59", TIMEOUT, || separator(&h) == Some(59));
-    wait_stty(&mut h, "24 20");
+    wait_stty(&mut h, "24 18");
     h.resize(100, 24);
-    wait_stty(&mut h, "24 40");
+    wait_stty(&mut h, "24 38");
     assert_eq!(separator(&h), Some(59));
 }
 
@@ -219,8 +220,9 @@ fn the_drag_never_reaches_a_program_that_asked_for_the_mouse() {
     drag(&mut h, 28, 40);
     sleep(Duration::from_millis(300));
     assert!(!h.screen_text().contains("GOT:1b"), "{}", h.screen_text());
-    // A click inside the terminal (now at column 41) still reaches it: cell (4, 3).
-    h.send_keys("\x1b[<0;46;4M");
+    // A click inside the terminal (now at column 43, after the two gap columns) still
+    // reaches it: cell (4, 3).
+    h.send_keys("\x1b[<0;48;4M");
     h.wait_for_text("GOT:1b5b3c303b353b344d", TIMEOUT);
 }
 
@@ -228,45 +230,42 @@ fn the_drag_never_reaches_a_program_that_asked_for_the_mouse() {
 fn the_dragged_width_survives_hiding_and_showing_the_sidebar() {
     let mut h = attached();
     drag(&mut h, 28, 40);
-    wait_stty(&mut h, "24 59");
+    wait_stty(&mut h, "24 57");
     prefixed(&mut h, "b");
-    wait_stty(&mut h, "24 100");
+    wait_stty(&mut h, "24 98");
     prefixed(&mut h, "b");
-    wait_stty(&mut h, "24 59");
+    wait_stty(&mut h, "24 57");
 }
 
 #[test]
 fn a_press_on_the_separator_with_the_sidebar_hidden_does_nothing() {
     let mut h = attached();
     prefixed(&mut h, "b");
-    wait_stty(&mut h, "24 100");
+    wait_stty(&mut h, "24 98");
     drag(&mut h, 28, 40);
     sleep(Duration::from_millis(200));
     assert!(!h.screen_text().contains("SIDEBAR"));
     prefixed(&mut h, "b");
-    wait_stty(&mut h, "24 71");
+    wait_stty(&mut h, "24 69");
 }
 
 #[test]
 fn a_press_on_a_sidebar_row_still_focuses_it() {
     let mut h = attached();
-    h.wait_for_active_row(" ❯  sh", TIMEOUT);
-    // The project row (row 3, 1-based 3): folding it hides its panel.
-    h.send_keys("\x1b[<0;5;3M");
-    h.send_keys("\x1b[<0;5;3m");
-    wait_gone(&h, " ❯  sh");
+    h.wait_for_active_row("  ❯  sh", TIMEOUT);
+    // The project row (row 3, 1-based 4): folding it hides its panel.
+    h.send_keys("\x1b[<0;5;4M");
+    h.send_keys("\x1b[<0;5;4m");
+    wait_gone(&h, "  ❯  sh");
 }
 
 #[test]
 fn a_drag_keeps_the_ratios_of_the_terminals() {
     let mut h = attached();
     prefixed(&mut h, "t");
-    let corner = |h: &Harness| {
-        rows(h)
-            .iter()
-            .find_map(|row| row.find("╭─ 2 · sh").map(|i| row[..i].chars().count()))
-    };
-    wait_until("two boxes", TIMEOUT, || corner(&h).is_some());
+    // The first column of terminal 2's rect: its title row's.
+    let corner = |h: &Harness| h.tile(2).map(|t| t.col);
+    wait_until("two terminals", TIMEOUT, || corner(&h).is_some());
     // Terminal 2 is focused; grow it to the right side's 60%: the left one to 40%.
     prefixed(&mut h, "\x1b[D");
     prefixed(&mut h, "L");
@@ -308,14 +307,22 @@ fn a_resize_during_typing_is_never_lost() {
         h.resize(if i % 2 == 0 { 90 } else { 100 }, 24);
     }
     h.resize(100, 24);
-    wait_stty(&mut h, "24 71");
+    wait_stty(&mut h, "24 69");
     h.resize(90, 24);
     h.send_keys("echo hi\r");
-    wait_stty(&mut h, "24 61");
+    wait_stty(&mut h, "24 59");
 }
 
-/// The bar row of the 24-row window: 0-based row 23.
-const BAR_ROW: usize = 23;
+/// The bar row of the 24-row window: 0-based row 22, above the sidebar's padding row.
+const BAR_ROW: usize = 22;
+/// The same row for a click or a hover.
+const BAR_Y: u16 = 22;
+/// The header's row, under the padding row.
+const HEAD: usize = 1;
+/// The first space's row, under the header's blank row, and its first panel's row.
+const SPACE_Y: u16 = 3;
+const PANEL: usize = 4;
+const PANEL_Y: u16 = 4;
 
 /// Pointer motion with no button held, at the 0-based `column` and `row`.
 fn hover_at(h: &mut Harness, column: u16, row: u16) {
@@ -335,24 +342,42 @@ fn a_panel_row_under_the_pointer_has_the_hover_background_and_a_click_moves_the_
     let mut h = attached();
     prefixed(&mut h, "c");
     wait_until("two panels, the second active", TIMEOUT, || {
-        panels_in_sidebar(&h) == 2 && h.is_active_row(4)
+        panels_in_sidebar(&h) == 2 && h.is_active_row(PANEL + 1)
     });
     // The pointer over the inactive first panel's row: the hover background across it.
-    hover_at(&mut h, 10, 3);
+    hover_at(&mut h, 10, PANEL_Y);
     wait_until("the hover background", TIMEOUT, || {
-        h.cell(3, 10).bg != h.cell(5, 10).bg
+        h.cell(PANEL, 10).bg != h.cell(PANEL + 3, 10).bg
     });
-    let hover = h.cell(3, 10).bg;
-    assert!((0..28).all(|x| h.cell(3, x).bg == hover));
-    assert!(!h.is_active_row(3));
+    let hover = h.cell(PANEL, 10).bg;
+    // To the surface's edge: the sidebar's 28 columns and its separator column.
+    assert!((0..29).all(|x| h.cell(PANEL, x).bg == hover));
+    assert_ne!(h.cell(PANEL, 29).bg, hover);
+    assert!(!h.is_active_row(PANEL));
     h.capture("sidebar-hover");
     // A click focuses it: the band moves there and the hover is gone.
-    click_at(&mut h, 10, 3);
+    click_at(&mut h, 10, PANEL_Y);
     wait_until("the band on the first panel", TIMEOUT, || {
-        h.is_active_row(3) && !h.is_active_row(4)
+        h.is_active_row(PANEL) && !h.is_active_row(PANEL + 1)
     });
-    assert!((0..28).all(|x| h.cell(3, x).inverse()));
-    assert_eq!(h.cell(3, 10).bg, h.cell(5, 10).bg);
+    // The selected row: its own shade across the sidebar, lighter than the hover's, and the
+    // accent bar in its first cell.
+    let selected = h.cell(PANEL, 10).bg;
+    assert!((0..29).all(|x| h.cell(PANEL, x).bg == selected));
+    assert_ne!(h.cell(PANEL, 29).bg, selected);
+    assert_ne!(selected, hover);
+    assert_ne!(selected, h.cell(PANEL + 3, 10).bg);
+    assert_eq!(h.cell(PANEL, 0).ch, '┃');
+    assert_eq!(
+        h.cell(PANEL, 0).fg,
+        h.cell(1, 5).fg,
+        "the bar is the accent"
+    );
+    assert_eq!(
+        h.cell(PANEL, 28).ch,
+        ' ',
+        "the separator column stays blank"
+    );
     h.capture("sidebar-band");
 }
 
@@ -363,8 +388,11 @@ fn the_bottom_bar_shows_the_new_chip_and_the_resume_chip_at_the_right() {
     let screen = rows(&h);
     let bar = &screen[BAR_ROW];
     let sidebar: String = bar.chars().take(28).collect();
-    assert_eq!(sidebar.trim_end(), "  +  New         ↻  Resume", "{bar:?}");
+    assert_eq!(sidebar.trim_end(), "  +  New          ↻  Resume", "{bar:?}");
+    // The blank row above the bar, and the padding row under it: the window's last row.
     assert!(screen[BAR_ROW - 1].chars().take(28).all(|c| c == ' '));
+    assert!(screen[BAR_ROW + 1].chars().take(28).all(|c| c == ' '));
+    assert_eq!(BAR_ROW + 1, usize::from(SIZE.1) - 1);
     h.capture("bottom-bar");
 }
 
@@ -372,40 +400,70 @@ fn the_bottom_bar_shows_the_new_chip_and_the_resume_chip_at_the_right() {
 fn the_header_reads_the_session_name_and_holds_the_new_space_chip() {
     let h = attached();
     wait_bar(&h);
-    let header = rows(&h)[0].clone();
+    let header = rows(&h)[HEAD].clone();
     let sidebar: String = header.chars().take(28).collect();
-    assert_eq!(sidebar, " «  main      +  New space  ", "{header:?}");
+    assert_eq!(
+        sidebar.trim_end(),
+        "  «  main      +  New space",
+        "{header:?}"
+    );
+    // The padding row above it and the row under it are blank.
+    for y in [HEAD - 1, HEAD + 1] {
+        assert_eq!(side(&h)[y], "", "row {y}");
+    }
     h.capture("header");
+}
+
+/// `deck` with the sidebar, started in `work/space/barchip` under its temp home, so the
+/// directory picker lists only the test's own tree.
+fn in_tree() -> Harness {
+    let h = Harness::builder(SIZE)
+        .config_unset("sidebar")
+        .start_in("work/space/barchip")
+        .deck();
+    h.wait_for_shell(TIMEOUT);
+    h
 }
 
 #[test]
 fn clicking_the_header_chip_adds_a_project_like_the_prefix_flow() {
-    let mut h = attached();
+    let mut h = in_tree();
     wait_bar(&h);
+    // The padding row above the chip (1-based row 1) is not the chip.
     h.send_keys("\x1b[<0;15;1M");
     h.send_keys("\x1b[<0;15;1m");
-    h.wait_for_text("Directory", TIMEOUT);
-    h.send_keys("\x15/tmp");
+    sleep(Duration::from_millis(300));
+    assert!(h.dialog("New space").is_none(), "{}", h.screen_text());
+    // The chip is on the header's row, 1-based row 2: the directory picker, on the start
+    // directory; Enter makes the space there.
+    h.send_keys("\x1b[<0;15;2M");
+    h.send_keys("\x1b[<0;15;2m");
+    h.wait_for_dialog("New space", TIMEOUT);
+    h.wait_for_text("space/barchip  ", TIMEOUT);
     h.send_keys(ENTER);
-    h.wait_for_text("Space name", TIMEOUT);
-    h.send_keys("\x15barchip");
-    h.send_keys(ENTER);
-    h.wait_for_text("barchip", TIMEOUT);
+    h.wait_for_no_dialog("New space", TIMEOUT);
+    // The session's first space is `barchip`, the start directory's: the new one is `barchip 2`.
+    wait_until("the barchip 2 space", TIMEOUT, || {
+        side(&h).iter().any(|r| r.starts_with("  barchip 2"))
+    });
     wait_bar(&h);
 }
 
 #[test]
-fn clicking_the_header_chip_with_a_prompt_open_does_nothing() {
-    let mut h = attached();
+fn a_press_outside_the_directory_picker_closes_it_and_opens_no_other() {
+    let mut h = in_tree();
     wait_bar(&h);
-    prefixed(&mut h, "P");
-    h.wait_for_text("Directory", TIMEOUT);
-    h.send_keys("\x1b[<0;15;1M");
-    h.send_keys("\x1b[<0;15;1m");
+    prefixed(&mut h, "o");
+    h.wait_for_dialog("New space", TIMEOUT);
+    // In 100 by 24 the picker covers all but the two outer columns, the chip too: a press
+    // in the first column is outside it, closes it and goes no further.
+    h.send_keys("\x1b[<0;1;2M");
+    h.send_keys("\x1b[<0;1;2m");
+    h.wait_for_no_dialog("New space", TIMEOUT);
     sleep(Duration::from_millis(300));
     let screen = h.screen_text();
-    assert_eq!(screen.matches("Directory").count(), 1, "{screen}");
-    assert!(!screen.contains("Space name"), "{screen}");
+    assert!(h.dialog("New space").is_none(), "{screen}");
+    assert!(h.dialog("Rename space").is_none(), "{screen}");
 }
 
 #[test]
@@ -413,7 +471,7 @@ fn the_chip_is_drawn_in_the_selection_colours_under_the_pointer() {
     let mut h = attached();
     wait_bar(&h);
     let idle = h.cell(BAR_ROW, 3);
-    hover_at(&mut h, 5, 23);
+    hover_at(&mut h, 5, BAR_Y);
     wait_until("the chip to highlight", TIMEOUT, || {
         let c = h.cell(BAR_ROW, 3);
         c.fg != idle.fg || c.bg != idle.bg || c.flags != idle.flags
@@ -431,7 +489,7 @@ fn motion_that_keeps_the_hover_target_draws_nothing() {
     let mut h = attached();
     wait_bar(&h);
     let idle = h.cell(BAR_ROW, 3);
-    hover_at(&mut h, 3, 23);
+    hover_at(&mut h, 3, BAR_Y);
     wait_until("the chip to highlight", TIMEOUT, || {
         let c = h.cell(BAR_ROW, 3);
         c.fg != idle.fg || c.bg != idle.bg || c.flags != idle.flags
@@ -439,7 +497,7 @@ fn motion_that_keeps_the_hover_target_draws_nothing() {
     sleep(Duration::from_millis(300));
     let settled = h.raw_output().len();
     for i in 1..100u16 {
-        hover_at(&mut h, 1 + i % 7, 23);
+        hover_at(&mut h, 1 + i % 7, BAR_Y);
     }
     sleep(Duration::from_millis(500));
     assert_eq!(h.raw_output().len(), settled, "the screen was redrawn");
@@ -455,19 +513,48 @@ fn motion_over_the_sidebar_never_reaches_a_program() {
     );
     h.wait_for_text("READY", TIMEOUT);
     hover_at(&mut h, 5, 4);
-    hover_at(&mut h, 3, 23);
+    hover_at(&mut h, 3, BAR_Y);
     sleep(Duration::from_millis(300));
     assert!(!h.screen_text().contains("GOT:1b"), "{}", h.screen_text());
-    // Motion over its terminal (cell 4,3 at column 33, row 4) is delivered: `ESC [ < 3 5 ; 5 ; 4`, the first nine bytes.
-    hover_at(&mut h, 33, 3);
+    // Motion over its terminal (cell 4,3 at column 35, after the two gap columns, row 4) is
+    // delivered: `ESC [ < 3 5 ; 5 ; 4`, the first nine bytes.
+    hover_at(&mut h, 35, 3);
     h.wait_for_text("GOT:1b5b3c33353b353b34", TIMEOUT);
 }
 
 #[test]
-fn a_seven_row_window_has_no_bar() {
-    let h = attached_with((100, 7), &[]);
-    sleep(Duration::from_millis(300));
-    assert!(!h.screen_text().contains("Resume"), "{}", h.screen_text());
+fn a_window_under_ten_rows_has_no_bar_and_no_padding() {
+    for height in [7, 9] {
+        let h = attached_with((100, height), &[]);
+        // The header is on the first row and the list starts on the third.
+        wait_until("the header on row 0", TIMEOUT, || {
+            side(&h)[0].starts_with("  «  main") && side(&h)[3].starts_with("  ❯  sh")
+        });
+        sleep(Duration::from_millis(300));
+        assert!(!h.screen_text().contains("Resume"), "{}", h.screen_text());
+        assert_eq!(side(&h)[1], "", "{}", h.screen_text());
+        h.capture(&format!("short-{height}"));
+    }
+    // Ten rows: the padding rows, the header on row 1 and the bar on row 8.
+    let mut h = attached_with((100, 10), &[]);
+    wait_until("the bar on row 8", TIMEOUT, || {
+        side(&h)[8].starts_with("  +  New")
+    });
+    let rows = side(&h);
+    assert_eq!(rows[0], "", "{rows:?}");
+    assert!(rows[1].starts_with("  «  main"), "{rows:?}");
+    assert_eq!(rows[2], "", "{rows:?}");
+    assert!(rows[4].starts_with("  ❯  sh"), "{rows:?}");
+    assert_eq!(rows[7], "", "{rows:?}");
+    assert_eq!(rows[9], "", "{rows:?}");
+    h.capture("short-10");
+    // A click on the padding row under the bar opens nothing; one on the bar opens the
+    // new-panel dialog.
+    click_at(&mut h, 3, 9);
+    sleep(Duration::from_millis(200));
+    assert!(new_dialog(&h).is_none(), "{}", h.screen_text());
+    click_at(&mut h, 3, 8);
+    wait_new_dialog(&h, NEW_TITLE);
 }
 
 // The New button and menu.
@@ -500,7 +587,7 @@ fn with_agents(bin: &tempfile::TempDir, size: (u16, u16), config: &[(&str, &str)
         builder = builder.config(key, value);
     }
     let h = builder.deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h
 }
 
@@ -532,16 +619,65 @@ fn click_at(h: &mut Harness, column: u16, row: u16) {
     h.send_keys(&format!("\x1b[<0;{};{}m", column + 1, row + 1));
 }
 
-/// Clicks the `+ New` chip of the bottom bar: the menu opens for the active project.
-fn open_menu(h: &mut Harness) {
-    click_at(h, 3, 23);
-    h.wait_for_text("New in", TIMEOUT);
+/// What the new-panel dialog's title starts with.
+const NEW_TITLE: &str = "New panel in ";
+
+/// `count` cells of row `row` from column `from`, as text (a wide character's second cell is
+/// left out).
+fn cells(h: &Harness, row: usize, from: usize, count: usize) -> String {
+    (from..from + count)
+        .map(|col| h.cell(row, col).ch)
+        .collect()
 }
 
-/// Clicks the menu item `index` of a menu opened above the bar of a 24-row window: the menu's
-/// top border is on row 16, the items follow.
+/// The new-panel dialog's title when it is open: a `medium` dialog (60 columns, or the window
+/// less 2) centred, its top a quarter of the way down and its header the row under it, the
+/// title four columns in and `esc` four columns from the right.
+fn new_dialog(h: &Harness) -> Option<String> {
+    let screen = rows(h);
+    let size = h.size();
+    let (cols, lines) = (usize::from(size.0), usize::from(size.1));
+    let width = cols.checked_sub(2)?.min(60);
+    let x = (cols - width) / 2;
+    // Its eight rows start a quarter of the way down, or higher, centred, when they would
+    // leave less room under them than above.
+    let header = (lines / 4).max(1).min(lines.checked_sub(8)?.div_ceil(2)) + 1;
+    screen.get(header)?;
+    let text = cells(h, header, x + 4, width - 8);
+    let title = text.strip_suffix("esc")?.trim_end();
+    title.starts_with(NEW_TITLE).then(|| title.to_string())
+}
+
+/// Waits for the new-panel dialog whose title starts with `title`, and gives its title.
+fn wait_new_dialog(h: &Harness, title: &str) -> String {
+    wait_until(&format!("the dialog {title:?}"), TIMEOUT, || {
+        new_dialog(h).is_some_and(|t| t.starts_with(title))
+    });
+    new_dialog(h).unwrap()
+}
+
+/// Waits until the new-panel dialog is closed.
+fn wait_no_new_dialog(h: &Harness) {
+    wait_until("the new-panel dialog to close", TIMEOUT, || {
+        new_dialog(h).is_none()
+    });
+}
+
+/// Clicks the `+ New` chip of the bottom bar: the dialog opens for the active space.
+fn open_menu(h: &mut Harness) {
+    click_at(h, 3, BAR_Y);
+    wait_new_dialog(h, NEW_TITLE);
+}
+
+/// The new-panel dialog of a 100 by 24 window: from column 20 and row 6, its title on row 7
+/// at column 24, its rows from row 9 with their names at column 27 and digits at column 75.
+const DIALOG_X: usize = 20;
+const DIALOG_TITLE: usize = 7;
+const DIALOG_ROWS: usize = 9;
+
+/// Clicks row `index` of the new-panel dialog of a 100 by 24 window.
 fn pick(h: &mut Harness, index: u16) {
-    click_at(h, 12, 17 + index);
+    click_at(h, 40, 9 + index);
 }
 
 fn panels_in_sidebar(h: &Harness) -> usize {
@@ -564,31 +700,44 @@ fn project_rows_show_no_new_button_under_the_pointer() {
     let mut h = attached();
     new_project(&h, "api");
     h.wait_for_text("api", TIMEOUT);
-    hover_at(&mut h, 10, 2);
-    hover_at(&mut h, 10, 4);
+    // The first space's row, then `api`'s: its panel and a gap row are between them.
+    let api = row_of(&h, " api").expect("the api space");
+    assert_eq!(api, SPACE_Y + 3, "{:?}", side(&h));
+    hover_at(&mut h, 10, SPACE_Y);
+    hover_at(&mut h, 10, api);
     sleep(Duration::from_millis(300));
     assert!(!h.screen_text().contains("[ New"), "{}", h.screen_text());
 }
 
 #[test]
-fn a_click_on_new_opens_the_menu_above_the_bar_and_a_click_on_the_name_folds() {
+fn a_click_on_new_opens_the_centred_dialog_and_a_click_on_the_name_folds() {
     let mut h = attached();
     open_menu(&mut h);
+    let title = format!("{NEW_TITLE}{}", home_name(&h));
     let items: Vec<&str> = ["Terminal", "Claude", "OpenCode", "Antigravity"].into();
-    for (i, item) in items.iter().enumerate() {
-        let row = rows(&h)[17 + i].clone();
-        assert!(row.starts_with("│ "), "{row:?}");
-        assert!(row.contains(item), "{row:?}");
-        assert!(row.contains(&format!("{} ", i + 1)), "{row:?}");
-    }
-    assert!(rows(&h)[16].contains("╭─ New in"));
-    assert!(rows(&h)[22].starts_with('╰'));
-    h.capture("new-menu");
+    // The whole dialog and the bar under it, in one wait: a partly drawn frame never fails.
+    wait_until("the dialog's title, rows and the bar", TIMEOUT, || {
+        let count = title.chars().count();
+        let rows_drawn = items.iter().enumerate().all(|(i, item)| {
+            let y = DIALOG_ROWS + i;
+            // Its icon, its name three columns on, its digit at the text's right edge.
+            cells(&h, y, DIALOG_X + 4, 1) != " "
+                && cells(&h, y, DIALOG_X + 7, item.len()) == *item
+                && cells(&h, y, DIALOG_X + 55, 1) == (i + 1).to_string()
+        });
+        cells(&h, DIALOG_TITLE, DIALOG_X + 4, count) == title
+            && rows_drawn
+            // The first row is selected: the accent bar at the dialog's left edge.
+            && h.cell(DIALOG_ROWS, DIALOG_X).ch == '┃'
+            // The bar is as it was.
+            && rows(&h)[BAR_ROW].starts_with("  +  New ")
+    });
+    h.capture("new-panel-dialog");
     h.send_keys("\x1b");
-    wait_gone(&h, "New in");
+    wait_no_new_dialog(&h);
     // The name of the project still folds it.
-    click_at(&mut h, 6, 2);
-    wait_gone(&h, " ❯  sh");
+    click_at(&mut h, 6, SPACE_Y);
+    wait_gone(&h, "  ❯  sh");
 }
 
 #[test]
@@ -599,9 +748,10 @@ fn the_terminal_item_adds_a_panel_with_a_shell_in_the_project_root() {
     wait_until("two panels", TIMEOUT, || panels_in_sidebar(&h) == 2);
     let side = side(&h);
     // The old panel keeps one terminal (no count), the new one is active.
-    assert!(side[3].ends_with("sh"), "{side:?}");
-    assert!(h.is_active_row(4), "{side:?}");
-    wait_until("the new shell", TIMEOUT, || h.screen_text().contains("│$"));
+    assert!(side[PANEL].ends_with("sh"), "{side:?}");
+    assert!(side[PANEL + 1].ends_with("sh"), "{side:?}");
+    assert!(h.is_active_row(PANEL + 1), "{side:?}");
+    wait_until("the new shell", TIMEOUT, || h.shell_ready());
     h.send_keys("echo cwd=$(basename $PWD)\r");
     h.wait_for_text(&format!("cwd={}", home_name(&h)), TIMEOUT);
 }
@@ -609,12 +759,12 @@ fn the_terminal_item_adds_a_panel_with_a_shell_in_the_project_root() {
 #[test]
 fn choosing_on_a_folded_project_unfolds_it_and_shows_the_active_new_panel() {
     let mut h = attached();
-    click_at(&mut h, 6, 2);
-    wait_gone(&h, " ❯  sh");
+    click_at(&mut h, 6, SPACE_Y);
+    wait_gone(&h, "  ❯  sh");
     open_menu(&mut h);
     pick(&mut h, 0);
     wait_until("two panels, the new one active", TIMEOUT, || {
-        panels_in_sidebar(&h) == 2 && h.is_active_row(4)
+        panels_in_sidebar(&h) == 2 && h.is_active_row(PANEL + 1)
     });
 }
 
@@ -643,8 +793,8 @@ fn a_missing_program_flashes_closes_the_menu_and_adds_no_panel() {
     let mut h = with_agents(&bin, SIZE, &[]);
     open_menu(&mut h);
     h.send_keys("3");
-    h.wait_for_text("\"opencode\" not found in PATH", TIMEOUT);
-    wait_gone(&h, "New in");
+    h.wait_for_toast("\"opencode\" not found in PATH", TIMEOUT);
+    wait_no_new_dialog(&h);
     sleep(Duration::from_millis(200));
     assert_eq!(panels_in_sidebar(&h), 1, "{}", h.screen_text());
     assert!(!side(&h).iter().any(|r| r.contains("opencode")));
@@ -667,16 +817,22 @@ fn a_configured_agent_command_is_honoured() {
 fn the_keyboard_reaches_the_menu() {
     let bin = fake_agents();
     let mut h = with_agents(&bin, SIZE, &[]);
-    prefixed(&mut h, "N");
-    h.wait_for_text("New in", TIMEOUT);
+    prefixed(&mut h, "s");
+    wait_new_dialog(&h, NEW_TITLE);
     h.send_keys("\x1b");
-    wait_gone(&h, "New in");
-    // Sidebar focus: Tab, j, n.
+    wait_no_new_dialog(&h);
+    // `prefix s` then `2` starts the fake Claude in a new panel.
+    prefixed(&mut h, "s");
+    wait_new_dialog(&h, NEW_TITLE);
+    h.send_keys("2");
+    h.wait_for_text(&format!("FAKE-claude-ready cwd={}", home_name(&h)), TIMEOUT);
+    wait_no_new_dialog(&h);
+    // Sidebar focus: Tab, j, s.
     prefixed(&mut h, "\t");
-    h.wait_for_text("n menu", TIMEOUT);
+    h.wait_for_text("s session", TIMEOUT);
     h.send_keys("j");
-    h.send_keys("n");
-    h.wait_for_text("New in", TIMEOUT);
+    h.send_keys("s");
+    wait_new_dialog(&h, NEW_TITLE);
     h.send_keys("3");
     h.wait_for_text(
         &format!("FAKE-opencode-ready cwd={}", home_name(&h)),
@@ -690,7 +846,7 @@ fn the_sidebar_hints_list_the_menu() {
     let mut h = attached_with((130, 24), &[]);
     prefixed(&mut h, "\t");
     h.wait_for_text(
-        "↑↓ move  ⏎ open  ←→ fold  c new  n menu  r rename  x close  esc back",
+        "↑↓ move  ⏎ open  ←→ fold  s session  c panel  o space  r rename  x close  esc back",
         TIMEOUT,
     );
 }
@@ -700,36 +856,39 @@ fn a_click_outside_closes_the_menu_without_folding_the_row_under_it() {
     let mut h = attached();
     open_menu(&mut h);
     // The project row: a click there would fold the project.
-    click_at(&mut h, 3, 2);
-    wait_gone(&h, "New in");
+    click_at(&mut h, 3, SPACE_Y);
+    wait_no_new_dialog(&h);
     sleep(Duration::from_millis(200));
     assert_eq!(panels_in_sidebar(&h), 1, "{}", h.screen_text());
 }
 
 #[test]
-fn the_menu_sits_right_above_the_bar_in_a_short_window() {
+fn the_dialog_is_centred_in_a_short_window() {
     let mut h = attached_with((100, 12), &[]);
-    click_at(&mut h, 3, 11);
-    h.wait_for_text("New in", TIMEOUT);
-    let screen = rows(&h);
-    let top = screen.iter().position(|r| r.contains("╭─ New in")).unwrap();
-    let bottom = screen.iter().rposition(|r| r.starts_with('╰')).unwrap();
-    assert_eq!((top, bottom), (4, 10), "{}", h.screen_text());
-    assert!(screen[11].starts_with("  +  New"), "{}", h.screen_text());
+    // Twelve rows: the bar is on row 10, above the padding row.
+    click_at(&mut h, 3, 10);
+    wait_new_dialog(&h, NEW_TITLE);
+    // The dialog's eight rows centred from row 2: its rows on 5 to 8.
+    wait_until("the dialog's rows on 5 to 8 and the bar", TIMEOUT, || {
+        cells(&h, 5, 27, 8) == "Terminal"
+            && cells(&h, 8, 27, 11) == "Antigravity"
+            && rows(&h)[10].starts_with("  +  New")
+    });
 }
 
 #[test]
-fn the_menu_stays_inside_a_forty_by_twelve_window() {
-    // The window is too narrow for the sidebar: the menu is at the top right.
+fn the_dialog_stays_inside_a_forty_by_twelve_window() {
+    // The window is too narrow for the sidebar; the dialog is the window less 2 wide.
     let mut h = Harness::builder((40, 12)).config_unset("sidebar").deck();
     h.wait_for_text("$", TIMEOUT);
-    prefixed(&mut h, "N");
-    h.wait_for_text("New in", TIMEOUT);
-    let screen = rows(&h);
-    assert!(screen.iter().any(|r| r.contains('╭')), "{screen:?}");
-    assert!(screen.iter().any(|r| r.contains('╰')), "{screen:?}");
-    assert!(screen.iter().any(|r| r.contains("OpenCode")), "{screen:?}");
-    assert!(screen.iter().any(|r| r.contains("esc close")), "{screen:?}");
+    prefixed(&mut h, "s");
+    let title = wait_new_dialog(&h, NEW_TITLE);
+    // The title has 26 columns: the space's name is cut.
+    assert!(title.chars().count() <= 26, "{title:?}");
+    // From column 1 and row 2: the rows on 5 to 8, names at column 8, digits at column 34.
+    wait_until("the OpenCode row with its digit", TIMEOUT, || {
+        cells(&h, 7, 8, 8) == "OpenCode" && cells(&h, 7, 34, 1) == "3"
+    });
 }
 
 #[test]
@@ -739,51 +898,42 @@ fn a_project_closed_by_another_client_closes_the_menu_with_a_flash() {
     h.wait_for_text("api", TIMEOUT);
     // Sidebar focus on `api`, then the bar's New button.
     prefixed(&mut h, "\t");
-    h.wait_for_text("n menu", TIMEOUT);
+    h.wait_for_text("s session", TIMEOUT);
     h.send_keys("jj");
-    click_at(&mut h, 3, 23);
-    h.wait_for_text("New in api", TIMEOUT);
+    click_at(&mut h, 3, BAR_Y);
+    wait_new_dialog(&h, "New panel in api");
     let out = h.run_deck(&["close", &id]);
     assert!(out.status.success(), "{}", support::stderr(&out));
-    h.wait_for_text("space \"api\" was closed", TIMEOUT);
-    wait_gone(&h, "New in");
+    h.wait_for_toast("space \"api\" was closed", TIMEOUT);
+    wait_no_new_dialog(&h);
 }
 
 #[test]
-fn a_new_menu_key_override_moves_the_binding_and_shows_in_the_help() {
+fn a_new_menu_key_override_moves_the_binding_and_shows_in_the_palette() {
     let mut h = attached_with(SIZE, &[("keys.new_menu", "\"M\"")]);
-    prefixed(&mut h, "N");
+    prefixed(&mut h, "s");
     sleep(Duration::from_millis(300));
-    assert!(!h.screen_text().contains("New in"));
+    assert!(new_dialog(&h).is_none());
     prefixed(&mut h, "M");
-    h.wait_for_text("New in", TIMEOUT);
+    wait_new_dialog(&h, NEW_TITLE);
     h.send_keys("\x1b");
-    wait_gone(&h, "New in");
+    wait_no_new_dialog(&h);
     prefixed(&mut h, "?");
-    h.wait_for_text("Help", TIMEOUT);
-    let found = |h: &Harness| {
-        rows(h)
-            .iter()
-            .any(|r| r.contains("New panel menu") && r.contains(" M "))
-    };
-    for _ in 0..8 {
-        if found(&h) {
-            break;
-        }
-        h.send_keys("\x1b[6~");
-        sleep(Duration::from_millis(100));
-    }
-    wait_until("the help row", TIMEOUT, || found(&h));
+    // The command palette shows the new key.
+    h.wait_for_list("new_menu on M", TIMEOUT, |list| {
+        list.row("New session: terminal or agent")
+            .is_some_and(|r| r.detail.ends_with(" M"))
+    });
 }
 
 #[test]
 fn hovering_within_a_row_draws_no_extra_frames() {
     let mut h = attached();
-    hover_at(&mut h, 3, 2);
+    hover_at(&mut h, 3, SPACE_Y);
     sleep(Duration::from_millis(300));
     let settled = h.raw_output().len();
     for i in 1..100u16 {
-        hover_at(&mut h, 1 + i % 14, 2);
+        hover_at(&mut h, 1 + i % 14, SPACE_Y);
     }
     sleep(Duration::from_millis(500));
     assert_eq!(h.raw_output().len(), settled, "the screen was redrawn");
@@ -796,20 +946,20 @@ fn the_new_button_adds_a_terminal_panel_to_the_selected_project() {
     h.wait_for_text("api", TIMEOUT);
     // Sidebar focus on `api` (rows: project, its panel, api), then `+ New`.
     prefixed(&mut h, "\t");
-    h.wait_for_text("n menu", TIMEOUT);
+    h.wait_for_text("s session", TIMEOUT);
     h.send_keys("jj");
-    click_at(&mut h, 3, 23);
-    h.wait_for_text("New in api", TIMEOUT);
-    // `api` holds its own first panel.
+    // `api` holds its own first panel (read before the dialog covers the sidebar's right).
     let api_panels = |h: &Harness| {
         side(h)
             .iter()
-            .skip_while(|r| !(r.starts_with(" api") && r.ends_with("▾")))
+            .skip_while(|r| !(r.starts_with("  api") && r.ends_with("▾")))
             .skip(1)
             .take_while(|r| r.contains('❯'))
             .count()
     };
-    assert_eq!(api_panels(&h), 1, "{}", h.screen_text());
+    wait_until("api's first panel", TIMEOUT, || api_panels(&h) == 1);
+    click_at(&mut h, 3, BAR_Y);
+    wait_new_dialog(&h, "New panel in api");
     h.send_keys("1");
     wait_until("a second panel in api", TIMEOUT, || api_panels(&h) == 2);
 }
@@ -866,16 +1016,19 @@ fn dragging_a_panel_row_above_its_sibling_reorders_the_panel_numbers() {
     let mut h = attached();
     prefixed(&mut h, "c");
     wait_until("two panels, the second active", TIMEOUT, || {
-        panels_in_sidebar(&h) == 2 && h.is_active_row(4)
+        panels_in_sidebar(&h) == 2 && h.is_active_row(PANEL + 1)
     });
-    drag_row(&mut h, 8, 4, 3);
+    // The second panel's row dragged onto the first's.
+    drag_row(&mut h, 8, PANEL_Y + 1, PANEL_Y);
     // The active panel is the one that moved: it is the first now.
-    wait_until("the moved panel first", TIMEOUT, || h.is_active_row(3));
-    click_at(&mut h, 10, 4);
-    wait_until("the other panel active", TIMEOUT, || h.is_active_row(4));
+    wait_until("the moved panel first", TIMEOUT, || h.is_active_row(PANEL));
+    click_at(&mut h, 10, PANEL_Y + 1);
+    wait_until("the other panel active", TIMEOUT, || {
+        h.is_active_row(PANEL + 1)
+    });
     prefixed(&mut h, "1");
     wait_until("prefix 1 on the moved panel", TIMEOUT, || {
-        h.is_active_row(3)
+        h.is_active_row(PANEL)
     });
 }
 
@@ -883,19 +1036,13 @@ fn dragging_a_panel_row_above_its_sibling_reorders_the_panel_numbers() {
 fn terminal_rows(h: &Harness) -> usize {
     side(h)
         .iter()
-        .filter(|r| r.chars().nth(2).is_some_and(|c| c == '├' || c == '└'))
+        .filter(|r| r.chars().nth(3).is_some_and(|c| c == '├' || c == '└'))
         .count()
 }
 
-/// Whether the grid's box titled with the terminal number `n` has the focused border.
+/// Whether the grid's terminal numbered `n` has the focused title row.
 fn grid_focus_on(h: &Harness, n: usize) -> bool {
-    let title = format!("╭─ {n} · ");
-    rows(h).iter().enumerate().any(|(y, row)| {
-        row.find(&title).is_some_and(|i| {
-            let x = row[..i].chars().count();
-            h.cell(y, x).fg == ACCENT
-        })
-    })
+    h.focused_tile() == Some(n)
 }
 
 #[test]
@@ -905,14 +1052,14 @@ fn a_grid_panel_shows_a_row_per_terminal_and_a_click_focuses_it() {
     prefixed(&mut h, "t");
     wait_until("three terminal rows", TIMEOUT, || terminal_rows(&h) == 3);
     let side_rows = side(&h);
-    assert!(side_rows[4].starts_with("  ├ "), "{side_rows:?}");
-    assert!(side_rows[6].starts_with("  └ "), "{side_rows:?}");
+    assert!(side_rows[PANEL + 1].starts_with("   ├ "), "{side_rows:?}");
+    assert!(side_rows[PANEL + 3].starts_with("   └ "), "{side_rows:?}");
     // The new terminal has focus; its row is not the band, the panel's row is.
     wait_until("focus on 3", TIMEOUT, || grid_focus_on(&h, 3));
-    assert!(h.is_active_row(3));
+    assert!(h.is_active_row(PANEL));
     h.capture("sidebar-terminal-rows");
-    // A click on the first terminal's row moves the grid's focused border to it.
-    click_at(&mut h, 10, 4);
+    // A click on the first terminal's row moves the grid's focused title row to it.
+    click_at(&mut h, 10, PANEL_Y + 1);
     wait_until("focus on 1", TIMEOUT, || grid_focus_on(&h, 1));
     h.capture("sidebar-terminal-row-clicked");
 }
@@ -924,11 +1071,13 @@ fn a_click_on_a_terminal_row_of_another_panel_makes_that_panel_active() {
     wait_until("two terminal rows", TIMEOUT, || terminal_rows(&h) == 2);
     prefixed(&mut h, "c");
     // Rows: the space, the grid panel with its two terminals, the new active panel.
-    wait_until("the second panel active", TIMEOUT, || h.is_active_row(6));
-    assert!(!h.is_active_row(3));
-    click_at(&mut h, 10, 4);
+    wait_until("the second panel active", TIMEOUT, || {
+        h.is_active_row(PANEL + 3)
+    });
+    assert!(!h.is_active_row(PANEL));
+    click_at(&mut h, 10, PANEL_Y + 1);
     wait_until("the grid panel active, terminal 1 focused", TIMEOUT, || {
-        h.is_active_row(3) && grid_focus_on(&h, 1)
+        h.is_active_row(PANEL) && grid_focus_on(&h, 1)
     });
     h.capture("sidebar-terminal-row-other-panel");
 }

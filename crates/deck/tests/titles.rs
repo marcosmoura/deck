@@ -25,6 +25,10 @@ use support::{Harness, TIMEOUT, wait_until};
 
 const SIZE: (u16, u16) = (100, 24);
 const PREFIX: &[u8] = b"\x1b ";
+/// The sidebar's rows: the padding row, the header and a blank row, then the space on row 3
+/// and its first panel on row 4.
+const SPACE: usize = 3;
+const PANEL: usize = 4;
 
 /// A directory with a fake program named `name` that runs `body`.
 fn fake(name: &str, body: &str) -> tempfile::TempDir {
@@ -58,12 +62,12 @@ fn attached_in(bin: &tempfile::TempDir, env: &[(&str, &str)]) -> Harness {
         builder = builder.env(key, value);
     }
     let h = builder.deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h
 }
 
 fn rows(h: &Harness) -> Vec<String> {
-    h.screen_text().lines().map(str::to_string).collect()
+    h.rows()
 }
 
 fn tree(h: &Harness) -> Value {
@@ -140,10 +144,10 @@ fn an_agents_title_names_its_panel_in_the_sidebar() {
     // Before the agent is detected its title is the name as it is; then the spinner goes.
     wait_name(&h, "Fix login bug");
     wait_until("the sidebar row without the glyph", TIMEOUT, || {
-        let row = &rows(&h)[3];
+        let row = &rows(&h)[PANEL];
         row.contains("Fix login bug") && !row.contains('\u{2733}')
     });
-    let row = rows(&h)[3].clone();
+    let row = rows(&h)[PANEL].clone();
     assert!(row.contains("Fix login bug"), "{row}");
     assert!(!row.contains('\u{2733}'), "{row}");
     assert_eq!(panel_name(&h), "Fix login bug");
@@ -167,7 +171,7 @@ fn an_agent_that_only_has_a_prompt_gets_its_first_line() {
     let terminal = terminal_id(&h);
     prompt_event(&h, terminal, "Review the API changes\nthen the docs");
     wait_name(&h, "Review the API changes");
-    h.wait_for_text("Review the API chan", TIMEOUT);
+    h.wait_for_text("Review the API cha", TIMEOUT);
     h.capture("agent-prompt");
 }
 
@@ -184,7 +188,7 @@ fn a_program_without_a_title_names_the_panel_until_it_exits() {
     h.wait_for_text("nvim-ready", TIMEOUT);
     wait_name(&h, "nvim");
     assert_eq!(panel(&h)["terminals"][0]["program"], "nvim");
-    h.wait_for_active_row(" \u{270e}  nvim", TIMEOUT);
+    h.wait_for_active_row("  \u{270e}  nvim", TIMEOUT);
     h.capture("program-name");
 
     // It exits: the panel is named after the shell again.
@@ -199,7 +203,7 @@ fn a_manual_name_is_locked_until_rename_panel_auto() {
     let bin = fake("nvim", "echo nvim-ready\nread line");
     let mut h = attached(&bin);
     h.send_bytes(PREFIX);
-    h.send_keys(",");
+    h.send_keys("r");
     h.wait_for_text("Rename panel", TIMEOUT);
     h.send_keys("\x15api\r");
     wait_name(&h, "api");
@@ -207,7 +211,7 @@ fn a_manual_name_is_locked_until_rename_panel_auto() {
 
     // A new title does not change it.
     h.send_keys("printf '\\033]2;newtitle\\007'; echo T1\r");
-    h.wait_for_text("│T1", TIMEOUT);
+    h.wait_for_panel_row("T1", TIMEOUT);
     h.send_keys("nvim\r");
     h.wait_for_text("nvim-ready", TIMEOUT);
     wait_until("the program", TIMEOUT, || {
@@ -248,23 +252,32 @@ fn an_agent_has_its_own_icon_and_a_shell_the_terminal_icon() {
         "printf '\\033]2;\u{2733} Fix login bug\\007'\necho agent-ready\nread line",
     );
     let mut h = attached(&bin);
-    wait_row(&h, 3, "the shell icon", |r| r.starts_with(" \u{276f} "));
+    wait_row(&h, PANEL, "the shell icon", |r| {
+        r.starts_with("  \u{276f} ")
+    });
     h.send_keys("claude\r");
     h.wait_for_text("agent-ready", TIMEOUT);
-    wait_row(&h, 3, "the agent icon", |r| {
+    wait_row(&h, PANEL, "the agent icon", |r| {
         r.contains("\u{273b}  Fix login bug")
     });
     // A second panel with a shell: its row starts with the terminal icon.
     h.send_bytes(PREFIX);
     h.send_keys("c");
-    // The agent's row has its activity line under it, so the second panel is on row 5.
-    wait_row(&h, 5, "the second panel", |r| r.starts_with(" \u{276f} "));
-    let first = rows(&h)[3].clone();
+    // The agent's row has its activity line under it, so the second panel is two rows down.
+    wait_row(&h, PANEL + 2, "the second panel", |r| {
+        r.starts_with("  \u{276f} ")
+    });
+    let first = rows(&h)[PANEL].clone();
     // Names start at the same column whatever the icon.
-    assert_eq!(first.chars().nth(4), Some('F'), "{first}");
-    assert_eq!(rows(&h)[5].chars().nth(4), Some('s'), "{}", rows(&h)[5]);
+    assert_eq!(first.chars().nth(5), Some('F'), "{first}");
+    assert_eq!(
+        rows(&h)[PANEL + 2].chars().nth(5),
+        Some('s'),
+        "{}",
+        rows(&h)[PANEL + 2]
+    );
     assert!(
-        first.chars().take(4).collect::<String>() == " \u{273b}  ",
+        first.chars().take(5).collect::<String>() == "  \u{273b}  ",
         "{first}"
     );
     h.capture("icons");
@@ -276,8 +289,8 @@ fn an_agent_has_its_own_icon_and_a_shell_the_terminal_icon() {
 fn a_terminal_that_bundles_nerd_symbols_gets_nerd_glyphs() {
     let bin = fake("unused", "true");
     let h = attached_in(&bin, &[("TERM_PROGRAM", "WezTerm")]);
-    wait_row(&h, 3, "the Nerd terminal icon", |r| {
-        r.starts_with(" \u{f120} ") && !r.contains('\u{276f}')
+    wait_row(&h, PANEL, "the Nerd terminal icon", |r| {
+        r.starts_with("  \u{f120} ") && !r.contains('\u{276f}')
     });
     h.capture("nerd-tier");
 }
@@ -286,15 +299,17 @@ fn a_terminal_that_bundles_nerd_symbols_gets_nerd_glyphs() {
 fn a_program_switches_the_icon_and_the_shell_brings_it_back() {
     let bin = fake("nvim", "echo nvim-ready\nread line");
     let mut h = attached(&bin);
-    wait_row(&h, 3, "the shell icon", |r| r.starts_with(" \u{276f} "));
+    wait_row(&h, PANEL, "the shell icon", |r| {
+        r.starts_with("  \u{276f} ")
+    });
     h.send_keys("nvim\r");
     h.wait_for_text("nvim-ready", TIMEOUT);
-    wait_row(&h, 3, "the editor icon", |r| {
-        r.starts_with(" \u{270e}  nvim")
+    wait_row(&h, PANEL, "the editor icon", |r| {
+        r.starts_with("  \u{270e}  nvim")
     });
     h.send_keys("\r");
-    wait_row(&h, 3, "the shell icon again", |r| {
-        r.starts_with(" \u{276f} ")
+    wait_row(&h, PANEL, "the shell icon again", |r| {
+        r.starts_with("  \u{276f} ")
     });
 }
 
@@ -309,7 +324,7 @@ fn claude_panel(env: &[(&str, &str)]) -> Harness {
     h.send_keys("claude\r");
     h.wait_for_text("agent-ready", TIMEOUT);
     // The shell's icon gives way to the agent's.
-    wait_row(&h, 3, "the agent's icon", |r| {
+    wait_row(&h, PANEL, "the agent's icon", |r| {
         r.contains("Fix login bug") && !r.contains(['\u{276f}', '\u{f120}', '\u{2733}'])
     });
     h
@@ -320,14 +335,14 @@ fn ghostty_shows_every_icon_as_an_image_and_tmux_keeps_the_nerd_glyphs() {
     let image = '\u{10EEEE}';
     let h = claude_panel(&[("TERM_PROGRAM", "ghostty"), ("COLORTERM", "truecolor")]);
     let screen = rows(&h);
-    assert!(h.is_active_row(3), "{}", screen[3]);
-    // The program slot (columns 1 and 2) and the space row's caret slot hold placeholders.
-    assert_eq!(h.cell(3, 1).ch, image, "{}", screen[3]);
-    assert_eq!(h.cell(3, 2).ch, image, "{}", screen[3]);
-    assert_eq!(screen[2].matches(image).count(), 2, "{}", screen[2]);
-    assert!(!screen[3].contains('\u{273b}'), "{}", screen[3]);
-    // The name starts at column 4, as it does after a text icon.
-    assert_eq!(h.cell(3, 4).ch, 'F', "{}", screen[3]);
+    assert!(h.is_active_row(PANEL), "{}", screen[PANEL]);
+    // The program slot (columns 2 and 3) and the space row's caret slot hold placeholders.
+    assert_eq!(h.cell(PANEL, 2).ch, image, "{}", screen[PANEL]);
+    assert_eq!(h.cell(PANEL, 3).ch, image, "{}", screen[PANEL]);
+    assert_eq!(screen[SPACE].matches(image).count(), 2, "{}", screen[SPACE]);
+    assert!(!screen[PANEL].contains('\u{273b}'), "{}", screen[PANEL]);
+    // The name starts at column 5, as it does after a text icon.
+    assert_eq!(h.cell(PANEL, 5).ch, 'F', "{}", screen[PANEL]);
     h.capture("all-icon-images");
 
     // Inside tmux the same terminal gets the Nerd Font glyphs.
@@ -338,14 +353,14 @@ fn ghostty_shows_every_icon_as_an_image_and_tmux_keeps_the_nerd_glyphs() {
     ]);
     let screen = rows(&h);
     assert!(
-        screen[3].contains('\u{ec82}') && !screen[3].contains(image),
+        screen[PANEL].contains('\u{ec82}') && !screen[PANEL].contains(image),
         "{}",
-        screen[3]
+        screen[PANEL]
     );
     assert!(
-        screen[2].contains('\u{eab4}') && !screen[2].contains(image),
+        screen[SPACE].contains('\u{eab4}') && !screen[SPACE].contains(image),
         "{}",
-        screen[2]
+        screen[SPACE]
     );
 }
 
@@ -365,15 +380,15 @@ fn a_working_agent_shows_the_loader_image_in_ghostty() {
     );
     h.send_keys("claude\r");
     h.wait_for_text("agent-ready", TIMEOUT);
-    wait_row(&h, 3, "the loader's image", |r| {
+    wait_row(&h, PANEL, "the loader's image", |r| {
         r.contains("Fix login bug") && r.chars().nth(25) == Some(image)
     });
-    assert_eq!(h.cell(3, 25).ch, image, "{}", rows(&h)[3]);
-    assert_eq!(h.cell(3, 26).ch, image, "{}", rows(&h)[3]);
+    assert_eq!(h.cell(PANEL, 25).ch, image, "{}", rows(&h)[PANEL]);
+    assert_eq!(h.cell(PANEL, 26).ch, image, "{}", rows(&h)[PANEL]);
     // Only the loader changes the image id (the cell's colour) from one sample to the next.
     let mut seen = Vec::new();
     for _ in 0..10 {
-        let fg = format!("{:?}", h.cell(3, 25).fg);
+        let fg = format!("{:?}", h.cell(PANEL, 25).fg);
         if !seen.contains(&fg) {
             seen.push(fg);
         }

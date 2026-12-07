@@ -172,7 +172,15 @@ async fn typed_text_reaches_another_terminal_and_capture_shows_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paste_is_wrapped_only_when_the_terminal_asked_for_it() {
-    let daemon = TestDaemon::start().await;
+    // Without the padding: the echoed markers fit on one row of the narrower terminals.
+    let daemon = TestDaemon::start_with(
+        Config {
+            padding: false,
+            ..config()
+        },
+        Options::default(),
+    )
+    .await;
     let mut c = attach(&daemon).await;
     let on = new_terminal(
         &mut c,

@@ -1,21 +1,45 @@
-//! The session picker: its state, keys, the requests it sends and its drawing.
+//! The session picker: its state, keys, mouse, the requests it sends and its drawing. It is
+//! a list dialog of the list kit ([`crate::list`]): a search field, one row per session and
+//! the action band.
 
 use std::time::Instant;
 
-use deck_core::keys::{KeyCode, KeyEvent};
+use deck_core::keys::{KeyCode, KeyEvent, Modifiers};
 use deck_core::protocol::{ClientMsg, Request, Response, SessionSummary};
-use deck_core::theme::Theme;
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Style;
-use ratatui::widgets::{Block, Clear, Widget};
+use ratatui::crossterm::event as ct;
 
 use crate::app::{App, Out};
-use crate::draw::{border_type, color, selection, width};
+use crate::list::{self, Cursor, Gesture, Header, Items, Layout, Row, Tone, View};
 use crate::modal::{Confirm, Editor, Modal, PromptKind, Retry, Target};
 
-/// The picker's hints, on its bottom row.
-pub const HINTS: &str = "⏎ switch  ^o new  ^r rename  ^x kill  esc close";
+/// What the search field shows while the filter is empty.
+const PLACEHOLDER: &str = "Search sessions";
+/// The line of a list with no session.
+const EMPTY: &str = "No sessions";
+/// The line shown until the first list arrives.
+const LOADING: &str = "loading…";
+/// The mark of the session the client is attached to.
+const CURRENT: &str = "●";
+/// The band's actions and their keys: `switch` at the left, the others at the right.
+pub(crate) const ACTIONS: [(&str, &str); 4] = [
+    ("switch", "enter"),
+    ("new", "ctrl+o"),
+    ("rename", "ctrl+r"),
+    ("kill", "ctrl+x"),
+];
+
+/// The key that runs action `i` of [`ACTIONS`].
+fn action_key(i: usize) -> Option<KeyEvent> {
+    let ctrl = |c| KeyEvent::new(KeyCode::Char(c), Modifiers::CTRL);
+    match i {
+        0 => Some(KeyEvent::new(KeyCode::Enter, Modifiers::NONE)),
+        1 => Some(ctrl('o')),
+        2 => Some(ctrl('r')),
+        3 => Some(ctrl('x')),
+        _ => None,
+    }
+}
 
 /// What a request sent to the daemon was for, so its answer can be used. Answers come back in
 /// the order of the requests.
@@ -42,8 +66,8 @@ pub struct Picker {
     pub filter: Editor,
     /// Most recently attached first.
     sessions: Vec<SessionSummary>,
-    /// Index into [`Picker::visible`].
-    pub selected: usize,
+    /// The selected row, an index into [`Picker::visible`], and the list's scroll.
+    pub cursor: Cursor,
     /// The first list has arrived.
     loaded: bool,
     /// Keys typed before it did, replayed once it has: they act on the list.
@@ -65,7 +89,8 @@ impl Picker {
             let found = keep.and_then(|name| visible.iter().position(|s| s.name == name));
             (found, visible.len())
         };
-        self.selected = found.unwrap_or_else(|| self.selected.min(len.saturating_sub(1)));
+        self.cursor.selected =
+            found.unwrap_or_else(|| self.cursor.selected.min(len.saturating_sub(1)));
     }
 
     /// The sessions the filter lets through (a case-insensitive substring of the name).
@@ -78,12 +103,30 @@ impl Picker {
     }
 
     pub fn selected_session(&self) -> Option<&SessionSummary> {
-        self.visible().get(self.selected).copied()
+        self.visible().get(self.cursor.selected).copied()
     }
 
-    fn move_by(&mut self, delta: isize) {
-        let last = self.visible().len().saturating_sub(1);
-        self.selected = self.selected.saturating_add_signed(delta).min(last);
+    /// The list: one row per session the filter lets through, its name and at the right
+    /// its spaces and terminals; `current`, the session the client is attached to, has the
+    /// mark. Without a session it is one muted line.
+    fn items(&self, current: Option<&str>) -> Items {
+        let mut items = Items::default();
+        for s in self.visible() {
+            items.row(Row {
+                mark: (current == Some(s.name.as_str())).then_some(CURRENT),
+                label: s.name.clone(),
+                detail: format!(
+                    "{} · {}",
+                    count(s.projects, "space", "spaces"),
+                    count(s.terminals, "terminal", "terminals")
+                ),
+                ..Row::default()
+            });
+        }
+        if !self.loaded && items.len() == 0 {
+            items.note(LOADING, Tone::Muted, false);
+        }
+        items.or_empty(EMPTY)
     }
 
     /// Applies an editing key to the filter; the selection returns to the top when the text
@@ -92,13 +135,13 @@ impl Picker {
         let before = self.filter.text();
         self.filter.on_key(key);
         if self.filter.text() != before {
-            self.selected = 0;
+            self.cursor = Cursor::default();
         }
     }
 
     pub(crate) fn paste(&mut self, text: &str) {
         self.filter.insert_str(text);
-        self.selected = 0;
+        self.cursor = Cursor::default();
     }
 }
 
@@ -114,8 +157,71 @@ impl App {
         vec![self.request(Request::ListSessions, Req::List)]
     }
 
+    /// The picker as it is on screen, for the draw and the mouse; `None` when it is closed,
+    /// and in a window too small for its frame, where nothing of it is drawn and only its
+    /// keys work.
+    pub(crate) fn picker_layout(&self) -> Option<Layout> {
+        let picker = self.picker.as_ref()?;
+        Layout::new(
+            self.size,
+            picker.visible().len().max(1),
+            picker.sessions.len().max(1),
+        )
+    }
+
+    /// Scrolls the picker's list to its selection, after the selection, the list or the
+    /// window changed.
+    pub(crate) fn picker_fit(&mut self) {
+        let shown = self.picker_layout().map_or(1, |l| l.shown());
+        if let Some(picker) = &mut self.picker {
+            let items = picker.items(None);
+            picker.cursor.fit(&items, shown);
+        }
+    }
+
+    /// The mouse while the picker is open and nothing is on top of it; nothing reaches what
+    /// is under it. The pointer on a session selects it and a click switches to it; a click
+    /// on an action of the band does what its key does; the wheel scrolls the list; a
+    /// click on `esc` and a press outside close the picker like `Esc`.
+    pub(crate) fn picker_mouse(&mut self, event: ct::MouseEvent) -> Vec<Out> {
+        let (Some(layout), Some(picker)) = (self.picker_layout(), self.picker.as_mut()) else {
+            return Vec::new();
+        };
+        let items = picker.items(None);
+        let gesture = layout.gesture(&items, picker.cursor.offset, &ACTIONS, &event);
+        let key = match gesture {
+            Gesture::None => None,
+            Gesture::Close => {
+                self.picker = None;
+                None
+            }
+            Gesture::Hover(row) | Gesture::Group(row) => {
+                picker.cursor.selected = row;
+                None
+            }
+            Gesture::Press(row) => {
+                picker.cursor.selected = row;
+                action_key(0)
+            }
+            Gesture::Action(i) => action_key(i),
+            Gesture::Scroll(delta) => {
+                picker.cursor.scroll(&items, layout.shown(), delta);
+                None
+            }
+        };
+        if matches!(event.kind, ct::MouseEventKind::Down(_)) {
+            // The rest of the click is the picker's, even once the picker is gone.
+            self.swallow_release = true;
+        }
+        if gesture != Gesture::None {
+            self.dirty = true;
+        }
+        key.map_or_else(Vec::new, |key| self.picker_key(key))
+    }
+
     /// A key while the picker is open and nothing is on top of it.
     pub(crate) fn picker_key(&mut self, key: KeyEvent) -> Vec<Out> {
+        let page = self.picker_layout().map_or(1, |l| l.shown());
         let Some(mut picker) = self.picker.take() else {
             return Vec::new();
         };
@@ -123,7 +229,17 @@ impl App {
         if !picker.loaded && !(key.code == KeyCode::Esc && !ctrl && !alt) {
             // Filter text shows at once; keys that act on the list wait for it, and so does
             // everything typed after them, to keep the order.
-            let action = matches!(key.code, KeyCode::Enter | KeyCode::Up | KeyCode::Down)
+            let moves = matches!(
+                key.code,
+                KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::PageUp
+                    | KeyCode::PageDown
+                    | KeyCode::Home
+                    | KeyCode::End
+            );
+            let action = moves
+                || key.code == KeyCode::Enter
                 || (ctrl && !alt && matches!(key.code, KeyCode::Char('p' | 'n' | 'o' | 'r' | 'x')));
             if action || !picker.held.is_empty() {
                 picker.held.push(key);
@@ -140,10 +256,6 @@ impl App {
         let mut outs = Vec::new();
         match key.code {
             KeyCode::Esc if !ctrl && !alt => return Vec::new(),
-            KeyCode::Up => picker.move_by(-1),
-            KeyCode::Down => picker.move_by(1),
-            KeyCode::Char('p') if ctrl && !alt => picker.move_by(-1),
-            KeyCode::Char('n') if ctrl && !alt => picker.move_by(1),
             KeyCode::Enter => match selected {
                 Some((name, _)) if current.as_deref() == Some(name.as_str()) => return outs,
                 Some((name, _)) => return vec![Out::Switch(name)],
@@ -180,15 +292,22 @@ impl App {
                             "terminals"
                         }
                     );
-                    self.modal = Some(Modal::Confirm(Confirm {
-                        target: Target::Session(name),
+                    self.modal = Some(Modal::Confirm(Confirm::new(
+                        Target::Session(name),
                         question,
-                    }));
+                    )));
                 }
             }
-            _ => picker.edit(&key),
+            // The keys of the list move the selection; every other key edits the filter.
+            _ => {
+                let rows = picker.visible().len();
+                if !picker.cursor.key(rows, &key, page) {
+                    picker.edit(&key);
+                }
+            }
         }
         self.picker = Some(picker);
+        self.picker_fit();
         outs
     }
 
@@ -204,6 +323,11 @@ impl App {
         } = response
         {
             self.restore_response(kind, sessions, error);
+            return Vec::new();
+        }
+        // The recent directories come out of order too: the directory picker takes them.
+        if let Response::RecentRoots { roots } = response {
+            self.on_recent_roots(roots);
             return Vec::new();
         }
         let req = self.requests.pop_front();
@@ -244,13 +368,17 @@ impl App {
                 for key in held {
                     // A key may close the picker or open a dialog; the rest follow the rules.
                     outs.extend(if self.modal.is_some() {
-                        self.modal_key(key)
+                        self.modal_key(key, deck_core::keys::KeyEventKind::Press, now)
                     } else if self.picker.is_some() {
                         self.picker_key(key)
                     } else {
                         Vec::new()
                     });
                 }
+                self.picker_fit();
+                // A confirmation a held key opened: an `Enter` held after it pressed nothing,
+                // and its delay starts now.
+                self.settle_confirm(now);
                 outs
             }
             (Some(Req::Create(_)), Response::Session { name, .. }) => vec![Out::Switch(name)],
@@ -292,132 +420,39 @@ fn count(n: u32, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-/// The picker: a rounded box in the middle of `area`, 60% wide (at least 40 columns) and at
-/// most 70% high.
-pub fn draw(buf: &mut Buffer, area: Rect, app: &App, picker: &Picker, theme: &Theme) {
-    let visible = picker.visible();
-    let current = app.mirror.session_name();
-    // Borders, the filter, a blank row above and below the list, the hints.
-    const CHROME: u16 = 6;
-    let w = (area.width * 6 / 10).max(40).min(area.width);
-    let max_h = (area.height * 7 / 10).max(CHROME + 1).min(area.height);
-    let want = u16::try_from(visible.len().max(1)).unwrap_or(u16::MAX);
-    let list_rows = want.min(max_h.saturating_sub(CHROME)).max(1);
-    let h = (list_rows + CHROME).min(area.height);
-    // Too short for the blank rows and the hints: only the filter and the list stay.
-    let compact = h < CHROME + 1;
-    let top = if compact { 1 } else { 2 };
-    let list_rows = if compact {
-        list_rows
-            .min((h.saturating_sub(2)).saturating_sub(1))
-            .max(1)
-    } else {
-        list_rows
+/// Draws the picker `layout` (see [`App::picker_layout`]) over what is on screen: the search
+/// field, the sessions with the attached one marked, and the band; `top` when no dialog is
+/// over it.
+pub(crate) fn draw(buf: &mut Buffer, app: &App, layout: &Layout, top: bool) {
+    let Some(picker) = &app.picker else {
+        return;
     };
-    let rect = Rect::new(
-        area.x + (area.width - w) / 2,
-        area.y + (area.height - h) / 2,
-        w,
-        h,
-    );
-    Clear.render(rect, buf);
-    let base = Style::new().bg(color(theme.overlay_bg));
-    buf.set_style(rect, base);
-    Block::bordered()
-        .border_type(border_type(theme.border_style))
-        .border_style(base.fg(color(theme.accent)))
-        .title("─ Sessions ")
-        .render(rect, buf);
-    let inner = Rect::new(rect.x + 1, rect.y + 1, w - 2, h.saturating_sub(2));
-    let line = |row: u16| inner.y + row;
-
-    // The filter, with its cursor.
-    let (before, after) = picker.filter.split();
-    let text = format!(" > {before}█{after}");
-    buf.set_stringn(inner.x, line(0), &text, usize::from(inner.width), base);
-
-    // The rows, scrolled so the selection is in sight.
-    let pw = visible
-        .iter()
-        .map(|s| width(&count(s.projects, "space", "spaces")))
-        .max()
-        .unwrap_or(0);
-    let tw = visible
-        .iter()
-        .map(|s| width(&count(s.terminals, "terminal", "terminals")))
-        .max()
-        .unwrap_or(0);
-    let nw = visible.iter().map(|s| width(&s.name)).max().unwrap_or(0);
-    let first = (picker.selected + 1).saturating_sub(usize::from(list_rows));
-    if visible.is_empty() {
-        buf.set_stringn(
-            inner.x,
-            line(top),
-            "   no sessions match",
-            usize::from(inner.width),
-            base.fg(color(theme.muted)),
-        );
-    }
-    for (i, s) in visible
-        .iter()
-        .skip(first)
-        .take(usize::from(list_rows))
-        .enumerate()
-    {
-        let mark = if current == Some(s.name.as_str()) {
-            "●"
-        } else {
-            " "
-        };
-        // Our own client is attached to the current session.
-        let own = u32::from(current == Some(s.name.as_str()));
-        let attached = if s.attached_clients > own {
-            "attached"
-        } else {
-            ""
-        };
-        let pad = |text: String, to: u16| {
-            let fill = usize::from(to.saturating_sub(width(&text)));
-            format!("{text}{}", " ".repeat(fill))
-        };
-        let row = format!(
-            " {mark} {}  {}  {}  {attached}",
-            pad(s.name.clone(), nw),
-            pad(count(s.projects, "space", "spaces"), pw),
-            pad(count(s.terminals, "terminal", "terminals"), tw),
-        );
-        let y = line(top + u16::try_from(i).unwrap_or(0));
-        let selected = first + i == picker.selected;
-        let style = if selected {
-            selection(theme, base)
-        } else {
-            base
-        };
-        let row_rect = Rect::new(inner.x, y, inner.width, 1);
-        buf.set_style(row_rect, style);
-        buf.set_stringn(inner.x, y, &row, usize::from(inner.width), style);
-    }
-    if !compact {
-        buf.set_stringn(
-            inner.x,
-            line(inner.height.saturating_sub(1)),
-            format!(" {HINTS}"),
-            usize::from(inner.width),
-            base.fg(color(theme.muted)),
-        );
-    }
+    let items = picker.items(app.mirror.session_name());
+    let view = View {
+        header: Header::Search {
+            placeholder: PLACEHOLDER,
+            query: &picker.filter,
+        },
+        items: &items,
+        cursor: picker.cursor,
+        actions: &ACTIONS,
+        top,
+    };
+    list::draw(buf, app, layout, &view);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mirror::tests::{frame, no_sidebar, view};
+    use crate::surface::Outer;
     use deck_core::action::Action as Act;
     use deck_core::model::SessionId;
     use deck_core::protocol::ServerMsg;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
-    use ratatui::crossterm::event as ct;
+    use ratatui::layout::Rect;
+    use ratatui::style::{Color, Modifier};
 
     fn summary(
         name: &str,
@@ -480,13 +515,69 @@ mod tests {
         picker.visible().iter().map(|s| s.name.clone()).collect()
     }
 
-    fn render(app: &App) -> Vec<String> {
+    fn buffer(app: &App) -> Buffer {
         let mut t = Terminal::new(TestBackend::new(app.size.0, app.size.1)).unwrap();
         t.draw(|f| crate::draw::draw(f, app)).unwrap();
-        let buf = t.backend().buffer();
+        t.backend().buffer().clone()
+    }
+
+    fn render(app: &App) -> Vec<String> {
+        let buf = buffer(app);
         (0..buf.area.height)
             .map(|y| (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect())
             .collect()
+    }
+
+    /// Columns `from..to` of row `y`.
+    fn text(buf: &Buffer, y: u16, from: u16, to: u16) -> String {
+        (from..to).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    /// In the 100 by 30 window of [`app`] the picker is 88 columns from column 6 and starts
+    /// on row 7: its header is row 8, its text is in columns 10 to 89 and its list starts on
+    /// row 10.
+    const X: u16 = 6;
+    const TEXT_X: u16 = 10;
+    const RIGHT: u16 = 90;
+    const END: u16 = 94;
+    const HEADER: u16 = 8;
+    const LIST: u16 = 10;
+    /// `mock.py`'s `PANEL`, `ELEMENT`, `SELECT` and `MUTED` for its terminal.
+    const PANEL: Color = Color::Rgb(0x25, 0x25, 0x36);
+    const ELEMENT: Color = Color::Rgb(0x2d, 0x2e, 0x3f);
+    const SELECT: Color = Color::Rgb(0x36, 0x37, 0x49);
+    const MUTED: Color = Color::Rgb(0x93, 0x99, 0xb2);
+
+    /// [`app`] in the filled look, on the terminal of `mock.py`.
+    fn filled() -> App {
+        let mut a = app();
+        a.outer = Outer::new(
+            Some((0xcd, 0xd6, 0xf4)),
+            Some((0x1e, 0x1e, 0x2e)),
+            [None; 16],
+        );
+        assert!(a.filled());
+        a
+    }
+
+    fn mouse(app: &mut App, kind: ct::MouseEventKind, column: u16, row: u16) -> Vec<Out> {
+        app.on_event(
+            ct::Event::Mouse(ct::MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: ct::KeyModifiers::NONE,
+            }),
+            Instant::now(),
+        )
+    }
+
+    /// A left click: the press and its release.
+    fn click(app: &mut App, column: u16, row: u16) -> Vec<Out> {
+        let left = ct::MouseButton::Left;
+        let mut outs = mouse(app, ct::MouseEventKind::Down(left), column, row);
+        outs.extend(mouse(app, ct::MouseEventKind::Up(left), column, row));
+        outs
     }
 
     #[test]
@@ -506,20 +597,57 @@ mod tests {
     fn the_selection_moves_with_arrows_and_ctrl_p_n_and_returns_to_the_top_when_filtering() {
         let mut a = app();
         open(&mut a);
-        let sel = |a: &App| a.picker.as_ref().unwrap().selected;
         press(&mut a, ct::KeyCode::Down, ct::KeyModifiers::NONE);
         ctrl(&mut a, 'n');
         assert_eq!(sel(&a), 2);
         ctrl(&mut a, 'p');
         press(&mut a, ct::KeyCode::Up, ct::KeyModifiers::NONE);
-        press(&mut a, ct::KeyCode::Up, ct::KeyModifiers::NONE);
         assert_eq!(sel(&a), 0);
-        for _ in 0..10 {
+        // Around the ends: up from the first session is the last one, and down from it the
+        // first again.
+        press(&mut a, ct::KeyCode::Up, ct::KeyModifiers::NONE);
+        assert_eq!(sel(&a), 3);
+        ctrl(&mut a, 'n');
+        assert_eq!(sel(&a), 0);
+        for _ in 0..3 {
             press(&mut a, ct::KeyCode::Down, ct::KeyModifiers::NONE);
         }
         assert_eq!(sel(&a), 3);
         typed(&mut a, "w");
         assert_eq!(sel(&a), 0);
+    }
+
+    #[test]
+    fn pages_and_the_ends_move_the_selection_and_the_arrows_edit_the_filter() {
+        let mut a = app();
+        open(&mut a);
+        press(&mut a, ct::KeyCode::End, ct::KeyModifiers::NONE);
+        assert_eq!(sel(&a), 3);
+        press(&mut a, ct::KeyCode::Home, ct::KeyModifiers::NONE);
+        assert_eq!(sel(&a), 0);
+        // A page is the lines the list shows, and stops at the ends.
+        press(&mut a, ct::KeyCode::PageDown, ct::KeyModifiers::NONE);
+        assert_eq!(sel(&a), 3);
+        press(&mut a, ct::KeyCode::PageUp, ct::KeyModifiers::NONE);
+        assert_eq!(sel(&a), 0);
+        // `Left`, `Right`, `Backspace`, `Delete` and `Ctrl+w` are the search field's.
+        typed(&mut a, "wrk");
+        press(&mut a, ct::KeyCode::Left, ct::KeyModifiers::NONE);
+        press(&mut a, ct::KeyCode::Left, ct::KeyModifiers::NONE);
+        typed(&mut a, "o");
+        assert_eq!(a.picker.as_ref().unwrap().filter.text(), "work");
+        assert_eq!(names(&a), ["work", "Workshop"]);
+        press(&mut a, ct::KeyCode::Right, ct::KeyModifiers::NONE);
+        press(&mut a, ct::KeyCode::Backspace, ct::KeyModifiers::NONE);
+        press(&mut a, ct::KeyCode::Delete, ct::KeyModifiers::NONE);
+        assert_eq!(a.picker.as_ref().unwrap().filter.text(), "wo");
+        typed(&mut a, " x");
+        ctrl(&mut a, 'w');
+        assert_eq!(a.picker.as_ref().unwrap().filter.text(), "wo ");
+    }
+
+    fn sel(a: &App) -> usize {
+        a.picker.as_ref().unwrap().cursor.selected
     }
 
     #[test]
@@ -594,7 +722,7 @@ mod tests {
             "a session named \"fresh\" already exists".into(),
         )));
         assert!(matches!(a.modal, Some(Modal::Prompt(_))));
-        assert!(a.flash_error && a.flash.is_some());
+        assert!(a.flash_error());
         assert!(a.picker.is_some());
     }
 
@@ -681,82 +809,299 @@ mod tests {
     }
 
     #[test]
-    fn the_overlay_is_drawn_with_the_current_session_marked_and_the_selection_reversed() {
-        let mut a = app();
+    fn the_picker_is_a_list_dialog_with_the_current_session_marked() {
+        let mut a = filled();
         open(&mut a);
-        typed(&mut a, "wo");
-        let text = render(&a);
-        let joined = text.join("\n");
-        assert!(joined.contains("╭─ Sessions"), "{joined}");
-        assert!(joined.contains("> wo█"), "{joined}");
-        assert!(joined.contains(HINTS), "{joined}");
-        assert!(
-            text.iter()
-                .any(|r| r.contains("  work      1 space  2 terminals")),
-            "{joined}"
+        let buf = buffer(&a);
+        // Four sessions: the header's three rows, the list, a blank row and the band.
+        let layout = a.picker_layout().unwrap();
+        assert_eq!(layout.frame.rect, Rect::new(X, 7, 88, 11));
+        assert_eq!(text(&buf, HEADER, TEXT_X, TEXT_X + 16), "Search sessions ");
+        assert_eq!(text(&buf, HEADER, RIGHT - 3, RIGHT), "esc");
+        // One row per session: its name, and at the right its spaces and terminals.
+        assert_eq!(text(&buf, LIST, X, TEXT_X + 5), "┃ ● main ");
+        assert_eq!(
+            text(&buf, LIST, RIGHT - 22, RIGHT),
+            "3 spaces · 7 terminals"
         );
-        assert!(
-            text.iter()
-                .any(|r| r.contains("Workshop") && r.contains("attached")),
-            "{joined}"
+        assert_eq!(text(&buf, LIST + 1, X, TEXT_X + 5), "    work ");
+        assert_eq!(
+            text(&buf, LIST + 1, RIGHT - 22, RIGHT),
+            " 1 space · 2 terminals"
         );
-        // Overlay is 60 columns wide in a 100-column window.
-        let top = text.iter().find(|r| r.contains("Sessions")).unwrap();
-        let start = top.chars().position(|c| c == '╭').unwrap();
-        let end = top.chars().position(|c| c == '╮').unwrap();
-        assert_eq!(end - start + 1, 60);
-
-        let mut a = app();
-        open(&mut a);
-        let mut t = Terminal::new(TestBackend::new(100, 30)).unwrap();
-        t.draw(|f| crate::draw::draw(f, &a)).unwrap();
-        let rows = render(&a);
-        let y = rows.iter().position(|r| r.contains("● main")).unwrap();
-        let x = rows[y].chars().position(|c| c == '●').unwrap();
-        let buf = t.backend().buffer();
-        assert!(
-            buf[(u16::try_from(x).unwrap(), u16::try_from(y).unwrap())]
-                .modifier
-                .contains(ratatui::style::Modifier::REVERSED)
+        assert_eq!(text(&buf, LIST + 2, X, TEXT_X + 9), "    Workshop ");
+        assert_eq!(
+            text(&buf, LIST + 3, RIGHT - 21, RIGHT),
+            " 1 space · 1 terminal"
         );
-        // The cursor of the terminal is hidden while the overlay is up.
+        // The attached session's mark is in accent; the selected row is the lighter one.
+        assert_eq!(buf[(TEXT_X - 2, LIST)].fg, a.surface().accent());
+        assert_eq!(buf[(TEXT_X, LIST)].bg, SELECT);
+        assert_eq!(buf[(TEXT_X, LIST + 1)].bg, PANEL);
+        assert_eq!(buf[(RIGHT - 1, LIST)].fg, MUTED);
+        // The band: `switch` at the left, the others at the right.
+        let band = layout.frame.band().unwrap().y + 1;
+        assert_eq!(text(&buf, band, TEXT_X, TEXT_X + 13), "switch enter ");
+        assert_eq!(
+            text(&buf, band, RIGHT - 41, RIGHT),
+            " new ctrl+o   rename ctrl+r   kill ctrl+x"
+        );
+        assert_eq!(buf[(TEXT_X, band)].bg, ELEMENT);
+        // The screen behind is darkened, and the terminal's cursor is hidden.
+        assert_eq!(buf[(0, 0)].bg, Color::Rgb(0x0c, 0x0c, 0x13));
         assert!(a.overlay_open());
+        // A filter shows in the search field, and narrows the list and the dialog.
+        typed(&mut a, "wo");
+        let buf = buffer(&a);
+        assert_eq!(text(&buf, HEADER, TEXT_X, TEXT_X + 4), "wo  ");
+        assert!(
+            buf[(TEXT_X + 2, HEADER)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        assert_eq!(a.picker_layout().unwrap().frame.rect.height, 9);
+        assert_eq!(text(&buf, LIST, X, TEXT_X + 5), "┃   work ");
     }
 
     #[test]
-    fn a_long_list_scrolls_to_keep_the_selection_in_sight() {
-        let mut a = App::new(&no_sidebar(), (80, 14), &[]);
-        a.on_server(ServerMsg::SessionView(view(None)));
+    fn an_empty_list_says_so_and_a_list_not_yet_here_is_loading() {
+        let mut a = filled();
         a.open_picker();
-        let many: Vec<SessionSummary> = (0..20)
+        assert_eq!(text(&buffer(&a), LIST, TEXT_X, TEXT_X + 9), "loading… ");
+        a.on_server(ServerMsg::Response(Response::Sessions(sessions())));
+        typed(&mut a, "zzz");
+        let buf = buffer(&a);
+        assert_eq!(text(&buf, LIST, X, TEXT_X + 12), "    No sessions ");
+        assert_eq!(buf[(TEXT_X, LIST)].fg, MUTED);
+        assert_eq!(a.picker_layout().unwrap().frame.rect.height, 8);
+        // Nothing is selected: `Enter` and a click on the line do nothing.
+        assert!(press(&mut a, ct::KeyCode::Enter, ct::KeyModifiers::NONE).is_empty());
+        assert!(click(&mut a, TEXT_X, LIST).is_empty());
+        assert!(a.picker.is_some());
+    }
+
+    #[test]
+    fn a_click_on_a_session_switches_to_it_and_the_pointer_selects() {
+        let mut a = filled();
+        open(&mut a);
+        mouse(&mut a, ct::MouseEventKind::Moved, TEXT_X + 30, LIST + 2);
+        assert_eq!(sel(&a), 2);
+        assert!(a.picker.is_some());
+        // Anywhere on the row, its first and last columns too.
+        assert_eq!(
+            click(&mut a, END - 1, LIST + 1),
+            [Out::Switch("work".into())]
+        );
+        assert!(a.picker.is_none());
+        assert!(!a.swallow_release, "the release went nowhere");
+        // A click on the attached session closes the picker, as `Enter` on it does.
+        open(&mut a);
+        assert!(click(&mut a, X, LIST).is_empty());
+        assert!(a.picker.is_none());
+        // The blank row under the list and the header do nothing.
+        open(&mut a);
+        assert!(click(&mut a, TEXT_X, LIST + 4).is_empty());
+        assert!(click(&mut a, TEXT_X, HEADER).is_empty());
+        assert!(a.picker.is_some());
+    }
+
+    #[test]
+    fn a_click_on_esc_and_a_press_outside_close_the_picker_and_go_no_further() {
+        let mut a = filled();
+        open(&mut a);
+        assert!(click(&mut a, RIGHT - 2, HEADER).is_empty());
+        assert!(a.picker.is_none());
+        open(&mut a);
+        // A press on the terminal behind reaches no program and keeps the focus.
+        let focused = a.mirror.focused_id();
+        assert!(click(&mut a, 2, 2).is_empty());
+        assert!(a.picker.is_none());
+        assert_eq!(a.mirror.focused_id(), focused);
+        assert!(!a.swallow_release);
+        // The wheel and the pointer over the dialog never reach what is under it.
+        open(&mut a);
+        for kind in [
+            ct::MouseEventKind::ScrollDown,
+            ct::MouseEventKind::ScrollUp,
+            ct::MouseEventKind::Moved,
+        ] {
+            assert!(mouse(&mut a, kind, TEXT_X, LIST).is_empty());
+            assert!(mouse(&mut a, kind, 2, 2).is_empty());
+        }
+        assert!(a.picker.is_some());
+    }
+
+    #[test]
+    fn a_click_on_an_action_of_the_band_does_what_its_key_does() {
+        let mut a = filled().with_dirs("/work".into(), None);
+        open(&mut a);
+        let band = a.picker_layout().unwrap().frame.band().unwrap().y + 1;
+        press(&mut a, ct::KeyCode::Down, ct::KeyModifiers::NONE);
+        // `kill ctrl+x` ends at the text's right edge, `rename ctrl+r` three columns before.
+        click(&mut a, RIGHT - 1, band);
+        let Some(Modal::Confirm(c)) = &a.modal else {
+            panic!("no confirmation")
+        };
+        assert_eq!(c.question, "Kill session \"work\" and its 2 terminals?");
+        // The confirmation is over the picker: a press outside it, on a row of the picker,
+        // closes the confirmation and does not reach the picker.
+        assert!(click(&mut a, TEXT_X, LIST).is_empty());
+        assert!(a.modal.is_none() && a.picker.is_some());
+        assert_eq!(sel(&a), 1);
+        click(&mut a, RIGHT - 16, band);
+        let Some(Modal::Prompt(p)) = &a.modal else {
+            panic!("no prompt")
+        };
+        assert_eq!(
+            (p.title(), p.editor.text()),
+            ("Rename session", "work".into())
+        );
+        press(&mut a, ct::KeyCode::Esc, ct::KeyModifiers::NONE);
+        // `new ctrl+o` with an empty filter asks for a name.
+        click(&mut a, RIGHT - 31, band);
+        assert!(matches!(&a.modal, Some(Modal::Prompt(p)) if p.title() == "New session"));
+        press(&mut a, ct::KeyCode::Esc, ct::KeyModifiers::NONE);
+        // `switch enter`, at the left.
+        assert_eq!(click(&mut a, TEXT_X, band), [Out::Switch("work".into())]);
+        // The pointer on an action lights it.
+        open(&mut a);
+        mouse(&mut a, ct::MouseEventKind::Moved, TEXT_X, band);
+        let buf = buffer(&a);
+        assert_eq!(buf[(TEXT_X, band)].bg, SELECT);
+        assert_eq!(buf[(TEXT_X + 20, band)].bg, ELEMENT);
+    }
+
+    #[test]
+    fn under_a_confirmation_the_band_has_no_hover() {
+        let mut a = filled();
+        open(&mut a);
+        let band = a.picker_layout().unwrap().frame.band().unwrap().y + 1;
+        ctrl(&mut a, 'x');
+        assert!(matches!(a.modal, Some(Modal::Confirm(_))));
+        // The pointer on `rename ctrl+r`, under the confirmation's rows.
+        let rename = RIGHT - 16;
+        let confirm = a.shown_dialog().unwrap().frame.rect;
+        assert!(band >= confirm.bottom(), "{confirm:?}");
+        mouse(&mut a, ct::MouseEventKind::Moved, rename, band);
+        assert_eq!(a.pointer, Some((rename, band)));
+        let buf = buffer(&a);
+        // The band is darkened with the rest, and the action has the band's shade.
+        assert_ne!(buf[(rename, band)].bg, ELEMENT);
+        assert_eq!(buf[(rename, band)].bg, buf[(TEXT_X + 20, band)].bg);
+        // Once the confirmation is gone the picker is the topmost again, and it lights up.
+        press(&mut a, ct::KeyCode::Esc, ct::KeyModifiers::NONE);
+        mouse(&mut a, ct::MouseEventKind::Moved, rename, band);
+        assert_eq!(buffer(&a)[(rename, band)].bg, SELECT);
+    }
+
+    fn many(a: &mut App, count: u64) {
+        a.open_picker();
+        let list: Vec<SessionSummary> = (0..count)
             .map(|i| summary(&format!("s{i:02}"), 1, 1, 0, 100 - i))
             .collect();
-        a.on_server(ServerMsg::Response(Response::Sessions(many)));
+        a.on_server(ServerMsg::Response(Response::Sessions(list)));
+    }
+
+    #[test]
+    fn a_long_list_scrolls_to_keep_the_selection_in_sight_and_the_wheel_scrolls_it() {
+        // 20 rows: 6 lines, the dialog centred from row 4.
+        let mut a = App::new(&no_sidebar(), (100, 20), &[]);
+        a.on_server(ServerMsg::SessionView(view(None)));
+        many(&mut a, 20);
+        let layout = a.picker_layout().unwrap();
+        assert_eq!(layout.frame.rect, Rect::new(X, 4, 88, 13));
+        assert_eq!(layout.shown(), 6);
+        let list = layout.list().y;
         for _ in 0..12 {
             press(&mut a, ct::KeyCode::Down, ct::KeyModifiers::NONE);
         }
-        let text = render(&a);
-        assert!(text.iter().any(|r| r.contains("s12")), "{text:#?}");
-        assert!(!text.iter().any(|r| r.contains("s00")), "{text:#?}");
-        // At most 70% of the height: 13 rows of panel area give 9.
-        let boxed = text
-            .iter()
-            .filter(|r| r.contains('│') && r.contains("s"))
-            .count();
-        assert!(boxed <= 9);
+        let buf = buffer(&a);
+        assert_eq!(text(&buf, list, TEXT_X, TEXT_X + 4), "s07 ");
+        assert_eq!(text(&buf, list + 5, TEXT_X, TEXT_X + 4), "s12 ");
+        assert!(
+            buf[(TEXT_X, list + 5)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        // A page is those 6 lines.
+        press(&mut a, ct::KeyCode::PageUp, ct::KeyModifiers::NONE);
+        assert_eq!(sel(&a), 6);
+        assert_eq!(text(&buffer(&a), list, TEXT_X, TEXT_X + 4), "s06 ");
+        // The wheel scrolls three lines a notch and leaves the selection where it is.
+        mouse(&mut a, ct::MouseEventKind::ScrollDown, TEXT_X, list);
+        assert_eq!(text(&buffer(&a), list, TEXT_X, TEXT_X + 4), "s09 ");
+        assert_eq!(sel(&a), 6);
+        for _ in 0..10 {
+            mouse(&mut a, ct::MouseEventKind::ScrollDown, TEXT_X, list);
+        }
+        assert_eq!(text(&buffer(&a), list + 5, TEXT_X, TEXT_X + 4), "s19 ");
+        // A click acts on the row under the pointer, scrolled or not.
+        assert_eq!(click(&mut a, TEXT_X, list + 5), [Out::Switch("s19".into())]);
+        // The wheel outside the list does nothing.
+        many(&mut a, 20);
+        mouse(&mut a, ct::MouseEventKind::ScrollDown, TEXT_X, list - 2);
+        mouse(&mut a, ct::MouseEventKind::ScrollDown, 0, 0);
+        assert_eq!(a.picker.as_ref().unwrap().cursor.offset, 0);
+        // A list that shrinks under a scrolled view comes back into it.
+        for _ in 0..3 {
+            mouse(&mut a, ct::MouseEventKind::ScrollDown, TEXT_X, list);
+        }
+        a.on_server(ServerMsg::Response(Response::Sessions(sessions())));
+        assert_eq!(a.picker.as_ref().unwrap().cursor.offset, 0);
     }
 
     #[test]
-    fn a_five_row_window_keeps_the_list_row_and_drops_the_hints() {
-        let mut a = App::new(&no_sidebar(), (40, 5), &[]);
+    fn the_bordered_look_draws_the_picker_with_a_border_and_the_reversed_band() {
+        let mut a = app();
+        open(&mut a);
+        let buf = buffer(&a);
+        assert_eq!(buf[(X, 7)].symbol(), "╭");
+        assert_eq!(text(&buf, LIST, X, TEXT_X + 5), "│ ● main ");
+        assert!(buf[(TEXT_X, LIST)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(X, LIST)].modifier.contains(Modifier::REVERSED));
+        assert!(
+            !buf[(TEXT_X, LIST + 1)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        );
+        // No darkening: the screen behind keeps the default background.
+        assert_eq!(buf[(0, 0)].bg, Color::Reset);
+        // The same cells take the mouse.
+        assert_eq!(
+            click(&mut a, TEXT_X, LIST + 1),
+            [Out::Switch("work".into())]
+        );
+    }
+
+    #[test]
+    fn a_window_too_small_for_the_dialog_draws_nothing_and_the_keys_still_work() {
+        let mut a = App::new(&no_sidebar(), (40, 6), &[]);
         a.on_server(ServerMsg::SessionView(view(None)));
         a.open_picker();
         a.on_server(ServerMsg::Response(Response::Sessions(sessions())));
-        let text = render(&a);
-        let joined = text.join("\n");
-        assert!(joined.contains("● main"), "{joined}");
-        assert!(joined.contains("> █"), "{joined}");
-        assert!(!joined.contains("switch"), "{joined}");
+        assert_eq!(a.picker_layout(), None);
+        let joined = render(&a).join("\n");
+        assert!(
+            !joined.contains("main") && !joined.contains("switch"),
+            "{joined}"
+        );
+        // The pointer does nothing; the keys do what they do.
+        assert!(click(&mut a, 5, 3).is_empty());
+        assert!(a.picker.is_some());
+        press(&mut a, ct::KeyCode::Down, ct::KeyModifiers::NONE);
+        assert_eq!(
+            press(&mut a, ct::KeyCode::Enter, ct::KeyModifiers::NONE),
+            [Out::Switch("work".into())]
+        );
+        // Seven rows are enough: the header, one line and the band.
+        let mut a = App::new(&no_sidebar(), (40, 7), &[]);
+        a.on_server(ServerMsg::SessionView(view(None)));
+        a.open_picker();
+        a.on_server(ServerMsg::Response(Response::Sessions(sessions())));
+        let rows = render(&a);
+        assert!(rows[1].contains("Search sessions") && rows[1].contains("esc"));
+        assert!(rows[3].contains("● main"), "{rows:#?}");
+        assert!(rows[5].contains("switch enter"), "{rows:#?}");
     }
 
     #[test]
@@ -812,7 +1157,7 @@ mod tests {
             error: Some("timed out".into()),
         }));
         assert_eq!(a.requests.len(), 1, "the picker's request is still pending");
-        assert!(!a.flash_error);
+        assert!(!a.flash_error());
         a.on_server(ServerMsg::Response(Response::Sessions(sessions())));
         assert!(a.requests.is_empty());
         assert_eq!(a.picker.as_ref().unwrap().visible().len(), 4);
@@ -824,7 +1169,7 @@ mod tests {
         a.open_picker();
         ctrl(&mut a, 'x');
         a.on_server(ServerMsg::Response(Response::Error("no list".into())));
-        assert!(a.modal.is_none() && a.flash_error);
+        assert!(a.modal.is_none() && a.flash_error());
         typed(&mut a, "w");
         assert_eq!(a.picker.as_ref().unwrap().filter.text(), "w");
     }

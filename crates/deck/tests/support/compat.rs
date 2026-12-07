@@ -204,19 +204,31 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The whole screen of the reference terminal.
     fn of(h: &Harness) -> Self {
+        Self::cropped(h, 0)
+    }
+
+    /// The screen of deck's only terminal: its window without the gap columns on its left
+    /// ([`GAP`]), so the case's size is the terminal's.
+    fn of_deck(h: &Harness) -> Self {
+        Self::cropped(h, GAP)
+    }
+
+    /// The screen without its first `x0` columns.
+    fn cropped(h: &Harness, x0: usize) -> Self {
         let (cols, rows) = h.size();
-        let (cols, rows) = (usize::from(cols), usize::from(rows));
+        let (cols, rows) = (usize::from(cols) - x0, usize::from(rows));
         let cells = (0..rows)
             .flat_map(|r| (0..cols).map(move |c| (r, c)))
-            .map(|(r, c)| h.cell(r, c))
+            .map(|(r, c)| h.cell(r, x0 + c))
             .collect();
         let (row, col, cursor_shown) = h.cursor();
         Self {
             cols,
             rows,
             cells,
-            cursor: (row, col),
+            cursor: (row, col.saturating_sub(x0)),
             cursor_shown,
             cursor_style: h.cursor_style(),
         }
@@ -286,6 +298,17 @@ pub type Tamper<'a> = &'a dyn Fn(&mut Snapshot);
 
 const SCRIPT: &str = "stty raw -echo; cat \"$0\"; exec sleep 100000";
 
+/// The gap columns on the left of a panel's only terminal (`layout::inset`), which reaches
+/// the right edge: deck's window is this much wider than the case, so its terminal has the
+/// case's recorded size.
+const GAP: usize = 2;
+
+/// Deck's window for a terminal of `size`.
+fn deck_window((cols, rows): (u16, u16)) -> (u16, u16) {
+    let gap = u16::try_from(GAP).unwrap_or(2);
+    (cols + gap, rows)
+}
+
 /// Shows the case on both sides and compares them: `Ok` when the screens are equal.
 pub fn compare(case: &Case) -> Result<(), Box<Diff>> {
     capture(case, None).diff(&[]).inspect_err(|d| d.save())
@@ -310,7 +333,13 @@ pub fn capture(case: &Case, tamper: Option<Tamper<'_>>) -> Run {
 
     let mut reference = Harness::spawn(case.size, &["/bin/sh", "-c", SCRIPT, &file]);
     let args = format!("[\"-c\", {SCRIPT:?}, {file:?}]");
-    let mut deck = Harness::builder(case.size)
+    // The bordered look: the filled one draws a terminal's default cells on the `panel`
+    // shade, which the reference terminal has no reason to; what the suite compares is the
+    // emulation. Without the padding inside the block, the terminal has the case's recorded
+    // size in a window only `GAP` wider.
+    let mut deck = Harness::builder(deck_window(case.size))
+        .silent_colors()
+        .config("padding", "false")
         .config("shell", "\"/bin/sh\"")
         .config("shell_args", &args)
         .deck();
@@ -339,7 +368,8 @@ pub fn capture(case: &Case, tamper: Option<Tamper<'_>>) -> Run {
         // reflow alone would compare the reference with itself. Wait for deck to write.
         let before = deck.raw_output().len();
         reference.resize(cols, rows);
-        deck.resize(cols, rows);
+        let (deck_cols, deck_rows) = deck_window((cols, rows));
+        deck.resize(deck_cols, deck_rows);
         let started = Instant::now();
         while deck.raw_output().len() == before && started.elapsed() < SETTLE_LIMIT {
             std::thread::sleep(POLL);
@@ -400,7 +430,7 @@ fn deck_history(deck: &Harness) -> String {
 /// Gives up after [`SETTLE_LIMIT`] and returns what it has.
 fn settle(reference: &Harness, deck: &Harness) -> (Snapshot, Snapshot) {
     let deadline = Instant::now() + SETTLE_LIMIT;
-    let mut last = (Snapshot::of(reference), Snapshot::of(deck));
+    let mut last = (Snapshot::of(reference), Snapshot::of_deck(deck));
     let mut since = Instant::now();
     loop {
         let quiet = since.elapsed();
@@ -412,7 +442,7 @@ fn settle(reference: &Harness, deck: &Harness) -> (Snapshot, Snapshot) {
             return last;
         }
         std::thread::sleep(POLL);
-        let now = (Snapshot::of(reference), Snapshot::of(deck));
+        let now = (Snapshot::of(reference), Snapshot::of_deck(deck));
         if !same(&now.0, &last.0, &[]) || !same(&now.1, &last.1, &[]) {
             since = Instant::now();
             last = now;

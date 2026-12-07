@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 06 — The floating bar's look; messages as toasts
@@ -49,8 +49,13 @@ Start from `deck-tui/src/bar.rs` (`bar_mode`, `App::bar`, `Bar`, `prompt_bar`, `
    from each bar, wrapped at spaces to the width (at most 4 rows, the last cut with `…`), a
    blank row. Filled look: the `element` background.
 10. Up to three toasts show, stacked downward in the order they came with no row between them;
-    more wait their turn, and a waiting toast's time starts when it shows.
-11. A click on a toast dismisses it and goes no further. Toasts take no keys.
+    more wait their turn, and a toast's time starts when it is first drawn (one that waits, or
+    has no room in a short window, loses none of it). A client flash never waits: with three
+    showing it takes the third place and the notice there goes back to waiting. A notice with
+    the level and text of one already in the list restarts that one instead of adding another,
+    and the list keeps at most 20, dropping the oldest that waits.
+11. A click on a toast dismisses it and goes no further; motion and the wheel over a toast
+    reach nothing under it either, as over the floating bar. Toasts take no keys.
 12. Toasts are drawn over everything, a dialog's backdrop included, and are not darkened. They
     are not drawn in a window too small for deck.
 13. A refusal that belongs to an open one-line input shows in that dialog (part 04), not as a
@@ -85,18 +90,18 @@ scroll screens of `reference/compare.html`.
 
 ## Acceptance criteria
 
-- [ ] The bar shows the mode's name in bold `accent` text on the `element` background, and each
+- [x] The bar shows the mode's name in bold `accent` text on the `element` background, and each
       hint with its key in the text colour and its label `muted`.
-- [ ] No message shows in the bar; `no binding for <key>` after the prefix is a toast.
-- [ ] A toast is at the top right with a bar in its level's colour on each side, wraps at 60
+- [x] No message shows in the bar; `no binding for <key>` after the prefix is a toast.
+- [x] A toast is at the top right with a bar in its level's colour on each side, wraps at 60
       columns, and goes after its level's time; three stack and a fourth waits.
-- [ ] A click on a toast dismisses it and reaches nothing under it.
-- [ ] A toast shows undarkened over a dialog's backdrop.
-- [ ] The bordered look draws the bar and the toasts in the same cells, on `status_bg` and
+- [x] A click on a toast dismisses it and reaches nothing under it.
+- [x] A toast shows undarkened over a dialog's backdrop.
+- [x] The bordered look draws the bar and the toasts in the same cells, on `status_bg` and
       `overlay_bg`.
-- [ ] `docs/features/keys.md` (the floating bar) and `docs/features/config.md` (where messages
+- [x] `docs/features/keys.md` (the floating bar) and `docs/features/config.md` (where messages
       show, their timings) describe the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 

@@ -13,7 +13,7 @@ use ratatui::style::Modifier;
 use crate::app::{App, Out};
 use crate::copy::{first_non_blank, last_non_blank, word_back, word_end, word_forward};
 use crate::draw::draw;
-use crate::mirror::tests::{frame, line, no_sidebar, view};
+use crate::mirror::tests::{X0, frame, line, no_sidebar, view};
 use crate::select::{Cell, Unit, cells};
 
 const T: TerminalId = TerminalId(4);
@@ -45,7 +45,7 @@ fn scrolling(lines: &[&str]) -> App {
     a.on_server(ServerMsg::Frame(screen(LIVE, 0, 300, lines)));
     let now = Instant::now();
     a.on_event(prefix(), now);
-    a.on_event(ch('['), now);
+    a.on_event(ch('v'), now);
     assert_eq!(a.scroll_mode, Some(T));
     a
 }
@@ -298,25 +298,25 @@ fn the_answer_to_a_copy_goes_to_the_clipboard_and_the_bar_says_how_much() {
         answer(&mut a, "one\ntwo\nthree", false),
         [clipboard("one\ntwo\nthree")]
     );
-    assert_eq!(a.flash.as_ref().unwrap().0, "Copied 3 lines");
-    assert!(!a.flash_error);
+    assert_eq!(a.flash().unwrap().text, "Copied 3 lines");
+    assert!(!a.flash_error());
     press(&mut a, &[ch('y')]);
     answer(&mut a, "word", false);
-    assert_eq!(a.flash.as_ref().unwrap().0, "Copied 4 characters");
+    assert_eq!(a.flash().unwrap().text, "Copied 4 characters");
     press(&mut a, &[ch('y')]);
     let outs = answer(&mut a, "x", true);
     assert_eq!(outs, [clipboard("x")]);
-    assert_eq!(a.flash.as_ref().unwrap().0, "Copied the first 8 MiB");
+    assert_eq!(a.flash().unwrap().text, "Copied the first 8 MiB");
     // An error is flashed.
     press(&mut a, &[ch('y')]);
     a.on_server(ServerMsg::Response(Response::Error(
         "the selection is no longer in the history".into(),
     )));
     assert_eq!(
-        a.flash.as_ref().unwrap().0,
+        a.flash().unwrap().text,
         "the selection is no longer in the history"
     );
-    assert!(a.flash_error);
+    assert!(a.flash_error());
 }
 
 #[test]
@@ -451,12 +451,13 @@ fn the_cursor_is_drawn_in_the_accent_colour_over_a_selection() {
     t.draw(|f| draw(f, &a)).unwrap();
     let buf = t.backend().buffer();
     let accent = crate::draw::color(a.theme.accent);
-    assert_eq!(buf[(2, 0)].bg, accent);
-    assert!(!buf[(2, 0)].modifier.contains(Modifier::REVERSED));
+    // The terminal's screen starts after the padding column.
+    assert_eq!(buf[(X0 + 2, 0)].bg, accent);
+    assert!(!buf[(X0 + 2, 0)].modifier.contains(Modifier::REVERSED));
     // The rest of the selection is reversed.
-    assert!(buf[(0, 0)].modifier.contains(Modifier::REVERSED));
-    assert!(buf[(1, 0)].modifier.contains(Modifier::REVERSED));
-    assert!(!buf[(3, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(X0, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(X0 + 1, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(X0 + 3, 0)].modifier.contains(Modifier::REVERSED));
 }
 
 #[test]
@@ -471,26 +472,28 @@ fn the_bar_shows_the_select_badge_with_the_size_of_the_selection() {
             .collect::<String>()
     };
     assert!(
-        bar(&a).contains(" SCROLL  q exit  v select  / search  y copy "),
+        bar(&a).contains("  SCROLL  q exit  v select  / search  y copy  "),
         "{}",
         bar(&a)
     );
     press(&mut a, &[ch('H'), ch('v'), ch('j'), ch('j')]);
+    // The size follows the name as scroll mode's position does, two columns after it.
     let b = bar(&a);
     assert!(
-        b.contains(" SELECT  3 lines  y copy  o other end  Esc clear "),
+        b.contains("  SELECT  3 lines  y copy  o other end  Esc clear  "),
         "{b}"
     );
     press(&mut a, &[ch('k'), ch('k')]);
-    assert!(bar(&a).contains(" SELECT  1 line  "), "{}", bar(&a));
+    assert!(bar(&a).contains("  SELECT  1 line  "), "{}", bar(&a));
 }
 
-/// Presses at the window cell, drags and releases it.
+/// A mouse event on cell `at` of the terminal's screen: the window's column is the cell's
+/// after the padding column ([`X0`]).
 fn mouse(a: &mut App, kind: ct::MouseEventKind, at: (u16, u16), now: Instant) -> Vec<Out> {
     a.on_event(
         ct::Event::Mouse(ct::MouseEvent {
             kind,
-            column: at.0,
+            column: X0 + at.0,
             row: at.1,
             modifiers: ct::KeyModifiers::NONE,
         }),
@@ -517,8 +520,8 @@ fn a_mouse_selection_follows_its_rows_through_a_scroll_and_copies_the_same_text(
     let mut t = Terminal::new(TestBackend::new(80, 24)).unwrap();
     t.draw(|f| draw(f, &a)).unwrap();
     let buf = t.backend().buffer();
-    assert!(buf[(6, 3)].modifier.contains(Modifier::REVERSED));
-    assert!(!buf[(6, 0)].modifier.contains(Modifier::REVERSED));
+    assert!(buf[(X0 + 6, 3)].modifier.contains(Modifier::REVERSED));
+    assert!(!buf[(X0 + 6, 0)].modifier.contains(Modifier::REVERSED));
     // Back to where it was.
     let outs = mouse(&mut a, ct::MouseEventKind::ScrollDown, (5, 5), now);
     assert_eq!(outs, [scroll(ScrollTo::Lines(-3))]);
@@ -549,7 +552,7 @@ fn a_mouse_selection_with_rows_off_screen_copies_through_the_daemon() {
     let outs = mouse(&mut a, ct::MouseEventKind::Up(LEFT), (3, 1), now);
     assert_eq!(outs, [text_request((LIVE + 1, 0), (LIVE + 1, 3), false)]);
     answer(&mut a, "abc", false);
-    assert_eq!(a.flash.as_ref().unwrap().0, "Copied 3 characters");
+    assert_eq!(a.flash().unwrap().text, "Copied 3 characters");
 }
 
 #[test]

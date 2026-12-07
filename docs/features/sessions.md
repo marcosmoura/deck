@@ -10,28 +10,32 @@ A session is a set of terminals that lives in the deck daemon, with or without a
 - The first `deck` command starts the daemon when it is not running.
 - Attaching is refused inside deck (`DECK` is set) and when stdin or stdout is not a terminal.
 - The shell is the `shell` of the config, else `$SHELL`, else `/bin/sh`, started with `shell_args` (default `["-l"]`, a login shell). It gets the environment of the `deck` that created the session.
-- The shell's size follows the window: the terminal fills the screen minus the sidebar, every row of the window, with no border; the [floating bar](keys.md#the-floating-bar) covers its last row only while it shows. The session's name is in the sidebar header (see [sidebar](sidebar.md#the-sidebar)). When the window is smaller than 20 columns or 5 rows, deck shows only `deck: window too small` and keeps the shell's last size.
+- The shell's size follows the window: the terminal fills the screen minus the sidebar and a padding column on either side ([layout](layout.md#the-grid)), every row of the window, with no title row; the [floating bar](keys.md#the-floating-bar) covers its last row only while it shows. The session's name is in the sidebar header (see [sidebar](sidebar.md#the-sidebar)). When the window is smaller than 20 columns or 5 rows, deck shows only `deck: window too small` and keeps the shell's last size.
 - Several clients can attach to one session. The shell follows the client that typed or resized last; the others draw its layout cropped or padded to their window.
 
 ## Switching sessions
 
-`Option+Space s` opens the session picker, a rounded overlay in the middle of the screen:
+`Option+Space S` opens the session picker (`Option+Space s`, lower case, opens the [new-panel dialog](sidebar.md#the-new-button-and-the-new-panel-dialog) instead: a new terminal or agent session in a panel), a list [dialog](sidebar.md#prompts): a search field and `esc` on top, one row per session, and its actions in a band at the bottom.
 
 ```text
-            ╭─ Sessions ─────────────────────────────────────────╮
-            │ > wo█                                              │
-            │                                                    │
-            │ ● work          3 spaces   7 terminals             │
-            │   workshop      1 space    1 terminal   attached   │
-            │                                                    │
-            │ ⏎ switch  ^o new  ^r rename  ^x kill  esc close    │
-            ╰────────────────────────────────────────────────────╯
+
+      Search sessions                                                              esc
+
+  ┃ ● main                                                      3 spaces · 8 terminals
+      work                                                       1 space · 2 terminals
+      scratch                                                     1 space · 1 terminal
+
+
+      switch enter                            new ctrl+o   rename ctrl+r   kill ctrl+x
+
 ```
 
-- It lists every session, most recently attached first, with its space and terminal counts and `attached` when another client is attached. `●` marks the session you are in. The overlay is 60% of the width (at least 40 columns) and at most 70% of the height; the list scrolls.
-- Typing filters by name (substring, case-insensitive). `Up`/`Down` or `Ctrl+p`/`Ctrl+n` move the selection, `Enter` switches, `Esc` closes. These keys are fixed, not under `[keys]`.
-- `Ctrl+o` creates a session named like the filter (with an empty filter it asks `New session`; empty answers use the default name) whose space is the directory deck was started in, and switches to it. `Ctrl+r` renames the selected session and `Ctrl+x` kills it after `Kill session "<name>" and its N terminals?`, a dialog over the picker with `y yes  n no`. The prompts are centered dialogs too. A refused name shows the daemon's message in the dialog and reopens the prompt.
-- `Option+Space $` opens the `Rename session` dialog for the session you are in; the sidebar header follows at once.
+- It lists every session, most recently attached first: its name and, at the right in muted text, its spaces and terminals (`1 space · 2 terminals`). `●` in the accent colour marks the session you are in; a session another client is attached to has no mark (`deck ls` shows `(attached)`). The selected row is the lighter one with the accent bar at its left edge. Until the list arrives it shows `loading…`, and `No sessions` when no session matches.
+- The dialog is 88 columns wide (the window less 2 when that is narrower), centred, and starts a quarter of the way down the window. It takes the rows its list needs and ends at least two rows above the window's last one; a longer list scrolls with the selection. A dialog whose list without its filter would be taller than the room a quarter of the way down leaves (as much under it as above) is vertically centred at that height instead; a filter then shrinks it from the bottom without moving its top. The screen behind it is darkened. A terminal that cannot show the shades gets the same rows inside a border, the selected row reversed and nothing darkened ([the two looks](config.md#the-two-looks)). In a window under 7 rows or 20 columns nothing of it is drawn and its keys still work.
+- Typing filters by name (substring, case-insensitive) and shows in the search field, where `Left`, `Right`, `Backspace`, `Delete`, `Ctrl+w` and `Ctrl+u` edit. `Up`/`Down` or `Ctrl+p`/`Ctrl+n` move the selection, around the ends; `PageUp`, `PageDown`, `Home` and `End` move it a page and to the first and last session. `Enter` switches, `Esc` closes. These keys are fixed, not under `[keys]`.
+- The mouse: the pointer on a session selects it and a click switches to it; a click on an action of the band (`new ctrl+o`) does what its key does; the wheel over the list scrolls it three rows a notch; a click on `esc` and a press outside the dialog close it, and the press does nothing else.
+- `Ctrl+o` creates a session named like the filter (with an empty filter it asks `New session`; empty answers use the default name) whose space is the directory deck was started in, and switches to it. `Ctrl+r` renames the selected session and `Ctrl+x` kills it after `Kill session "<name>" and its N terminals?`, a [dialog](sidebar.md#prompts) over the picker titled `Kill session`, with the buttons `Cancel` and `Kill` (`Kill` is active when it opens: `Enter` or `y` kills, `n` or `Esc` cancels). `New session` and `Rename session` are one-line inputs of the same kind, with a field and one button, `Create` or `Save`. The picker stays open under them, darkened with the rest of the screen in the filled look, and a press outside the dialog closes the dialog only. A refused name shows the daemon's message under the field for 4 seconds and reopens the prompt with what you typed.
+- The `rename_session` action (no key by default: run it from the [command palette](keys.md#command-palette), or set one with `[keys] rename_session = "$"`) opens the `Rename session` dialog (a field and `Save`) for the session you are in; the sidebar header follows at once.
 
 Switching keeps the same `deck` process and your terminal's screen: it leaves the old session and attaches to the new one without restoring the main screen. The sidebar's visibility and width carry over; the sidebar selection and open dialogs do not. When the session you are in is killed, from the picker or by `deck kill-session`, deck switches to the session attached most recently; when there is none it exits with `[session <name> ended]`.
 

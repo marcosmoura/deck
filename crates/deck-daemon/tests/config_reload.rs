@@ -62,9 +62,53 @@ async fn the_welcome_carries_the_daemons_config_and_the_first_shell_is_sized_for
         client.view.as_ref().unwrap().layout_viewport,
         Some((59, 24))
     );
-    assert!(client.frames().all(|f| f.size == (59, 24)), "one size only");
+    // The shell: that panel area without the two gap columns beside the sidebar and the
+    // padding.
+    assert!(client.frames().all(|f| f.size == (53, 22)), "one size only");
     client.type_line("stty size").await;
-    client.wait_row("24 59").await;
+    client.wait_row("22 53").await;
+    daemon.stop().await.unwrap();
+}
+
+/// The gaps and the padding take cells from the terminals: a reload that turns either off
+/// sizes every PTY again at once, and one that turns them back on takes the cells back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_changing_gaps_or_padding_resizes_the_ptys() {
+    let daemon = watching("sidebar_width = 40\n").await;
+    let mut client = Client::attach(
+        &daemon.paths.socket,
+        Attach {
+            cols: 100,
+            rows: 24,
+            ..Attach::default()
+        },
+    )
+    .await;
+    // The 59×24 panel area without the two gap columns beside the sidebar, and without the
+    // padding: two columns on either side, a row above and below.
+    client.type_line("stty size").await;
+    client.wait_row("22 53").await;
+    // (extra config, the shell's size, as `stty size` says it)
+    for (extra, size, rows_cols) in [
+        ("gaps = false\n", (55, 22), "22 55"),
+        ("padding = false\n", (57, 24), "24 57"),
+        ("gaps = false\npadding = false\n", (59, 24), "24 59"),
+    ] {
+        save(
+            &daemon.config_file(),
+            text(&format!("sidebar_width = 40\n{extra}")),
+        );
+        client
+            .wait(|c| c.frames().last().is_some_and(|f| f.size == size))
+            .await;
+        client.type_line("stty size").await;
+        client.wait_row(rows_cols).await;
+    }
+    // Back to the defaults.
+    save(&daemon.config_file(), text("sidebar_width = 40\n"));
+    client
+        .wait(|c| c.frames().last().is_some_and(|f| f.size == (53, 22)))
+        .await;
     daemon.stop().await.unwrap();
 }
 
@@ -222,9 +266,10 @@ async fn a_reload_moves_no_pty_to_a_client_that_was_not_active() {
     };
     let mut a = Client::attach(&daemon.paths.socket, attach(100)).await;
     let mut b = Client::attach(&daemon.paths.socket, attach(120)).await;
-    // b attached last: the shell follows it (120 - 29 columns).
+    // b attached last: the shell follows it (120 - 29 columns, less the two gap
+    // columns).
     b.type_line("stty size").await;
-    b.wait_row("24 91").await;
+    b.wait_row("22 85").await;
 
     save(&daemon.config_file(), text("sidebar_width = 40\n"));
     for client in [&mut a, &mut b] {
@@ -238,8 +283,8 @@ async fn a_reload_moves_no_pty_to_a_client_that_was_not_active() {
     })
     .await;
     b.type_line("stty size").await;
-    b.wait_row("24 91").await;
-    assert!(!b.has_row("24 59"), "a did not take the shell over");
+    b.wait_row("22 85").await;
+    assert!(!b.has_row("22 53"), "a did not take the shell over");
 
     b.send(&ClientMsg::ReloadViewport {
         cols: 79,
@@ -248,6 +293,6 @@ async fn a_reload_moves_no_pty_to_a_client_that_was_not_active() {
     })
     .await;
     b.type_line("stty size").await;
-    b.wait_row("24 79").await;
+    b.wait_row("22 73").await;
     daemon.stop().await.unwrap();
 }

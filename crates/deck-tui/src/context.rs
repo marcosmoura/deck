@@ -6,26 +6,27 @@ use std::time::Instant;
 use deck_core::action::Action as Act;
 use deck_core::keys::{KeyCode, KeyEvent};
 use deck_core::model::{PanelId, ProjectId, TerminalId};
-use deck_core::theme::Theme;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event as ct;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::widgets::{Block, Clear, Widget};
+use ratatui::widgets::{Block, Widget};
 
 use crate::app::{App, Out};
-use crate::draw::{border_type, color, selection, width};
-use crate::menu::item_style;
+use crate::dialog::blank_wide_before;
+use crate::draw::{border_type, color, selection, truncate, width};
 use crate::sidebar::Sel;
+use crate::surface::Shade;
 
 const TERMINAL_ITEMS: &[&str] = &["New terminal", "Rename panel", "Close terminal"];
 const PANEL_ITEMS: &[&str] = &["Rename", "Close"];
 const PROJECT_ITEMS: &[&str] = &["Rename", "New panel", "Close"];
-/// Columns inside the borders, at least.
-const MIN_INNER: u16 = 16;
-/// What an item's row takes besides its label: a padding cell and the digit's two cells on
-/// either side.
-const ROW_CHROME: u16 = 4;
+/// The narrowest menu.
+const MIN_WIDTH: u16 = 20;
+/// Columns between the menu's edge and its text, on each side.
+const PAD: u16 = 3;
+/// Columns between the longest name and the digit, at least.
+const GAP: u16 = 2;
 
 /// What the menu acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,7 +42,7 @@ pub struct ContextMenu {
     pub target: ContextTarget,
     /// The name of the panel or space when the menu opened, for the closing message.
     pub name: String,
-    /// The pressed cell: the menu's top-left corner, and the New menu's anchor.
+    /// The pressed cell: the menu's top-left corner.
     pub at: (u16, u16),
     pub selected: usize,
     /// The sidebar row the menu was opened from; none when opened from the grid.
@@ -124,13 +125,14 @@ impl App {
     }
 
     /// Where the menu is: its corner on the pressed cell, moved left and up to stay in the
-    /// window.
+    /// window. One blank row above and below the items, [`PAD`] columns at each side, at
+    /// least [`MIN_WIDTH`] wide.
     pub(crate) fn context_rect(&self) -> Option<Rect> {
         let menu = self.context.as_ref()?;
         let (cols, rows) = self.size;
         let items = menu.items();
         let longest = items.iter().map(|i| width(i)).max().unwrap_or(0);
-        let w = (longest + ROW_CHROME).max(MIN_INNER) + 2;
+        let w = (2 * PAD + longest + GAP + 1).max(MIN_WIDTH);
         let h = u16::try_from(items.len()).unwrap_or(0) + 2;
         let (w, h) = (w.min(cols), h.min(rows));
         let x = menu.at.0.min(cols - w);
@@ -138,12 +140,13 @@ impl App {
         Some(Rect::new(x, y, w, h))
     }
 
+    /// The item on a cell of the window: its row, across the menu's width (in both looks).
     fn context_item_at(&self, column: u16, row: u16) -> Option<usize> {
         let rect = self.context_rect()?;
         let items = self.context.as_ref()?.items().len();
-        let inside = column > rect.x && column + 1 < rect.x + rect.width;
+        let inside = (rect.x..rect.right()).contains(&column);
         let line = usize::from(row.checked_sub(rect.y + 1)?);
-        (inside && line < items && row + 1 < rect.y + rect.height).then_some(line)
+        (inside && line < items && row + 1 < rect.bottom()).then_some(line)
     }
 
     fn context_choose(&mut self, index: usize) -> Vec<Out> {
@@ -194,7 +197,7 @@ impl App {
                 Vec::new()
             }
             (ContextTarget::Project(project), 1) => {
-                self.open_new_menu_at(project, Some(menu.at));
+                self.open_new_menu(Some(project), Instant::now());
                 Vec::new()
             }
             (ContextTarget::Project(project), 2) => {
@@ -302,45 +305,60 @@ impl App {
     }
 }
 
-/// Draws the menu over the panels and the sidebar, under the dialogs.
-pub fn draw(buf: &mut Buffer, app: &App, theme: &Theme) {
+/// Draws the menu over the panels and the sidebar, under the dialogs: a block with no title,
+/// a blank row above and below the items, each item's name [`PAD`] columns in and its digit
+/// [`PAD`] columns from the right in `muted`. Filled look: the `element` background with no
+/// border, the selected item [`crate::surface::Surface::selected_row`] across the block.
+/// Bordered look: `overlay_bg` with a `border` line on the outer ring, and the selected item
+/// the reversed band inside the side borders, all of its text in the band's colours.
+pub fn draw(buf: &mut Buffer, app: &App) {
     let (Some(menu), Some(rect)) = (&app.context, app.context_rect()) else {
         return;
     };
-    Clear.render(rect, buf);
-    let base = Style::new().bg(color(theme.overlay_bg));
-    buf.set_style(rect, base);
-    Block::bordered()
-        .border_type(border_type(theme.border_style))
-        .border_style(base.fg(color(theme.border)))
-        .render(rect, buf);
-    let inner_w = rect.width.saturating_sub(2);
+    let theme = &app.theme;
+    let surface = app.surface();
+    blank_wide_before(buf, rect);
+    surface.fill(buf, rect, Shade::Element, theme.overlay_bg);
+    let base = if surface.filled {
+        Style::new().bg(surface.shade(Shade::Element))
+    } else {
+        Style::new().bg(color(theme.overlay_bg))
+    };
+    if !surface.filled {
+        Block::bordered()
+            .border_type(border_type(theme.border_style))
+            .border_style(base.fg(color(theme.border)))
+            .render(rect, buf);
+    }
+    let (left, end) = (rect.x + PAD, rect.right().saturating_sub(PAD));
     for (i, label) in menu.items().iter().enumerate() {
         let y = rect.y + 1 + u16::try_from(i).unwrap_or(0);
-        if y + 1 >= rect.y + rect.height {
+        if y + 1 >= rect.bottom() {
             break;
         }
         let selected = i == menu.selected;
-        let style = item_style(theme, selected);
-        buf.set_style(Rect::new(rect.x + 1, y, inner_w, 1), style);
-        buf.set_stringn(
-            rect.x + 2,
-            y,
-            label,
-            usize::from(inner_w.saturating_sub(2)),
-            style,
-        );
-        let digit = if selected {
-            selection(theme, base)
-        } else {
-            base.fg(color(theme.muted))
+        let style = match (selected, surface.filled) {
+            (false, _) => base,
+            (true, true) => base.bg(surface.shade(Shade::Selected)),
+            (true, false) => selection(theme, base),
         };
-        buf.set_stringn(
-            rect.x + rect.width.saturating_sub(3),
-            y,
-            (i + 1).to_string(),
-            1,
-            digit,
-        );
+        if selected {
+            let band = if surface.filled {
+                Rect::new(rect.x, y, rect.width, 1)
+            } else {
+                Rect::new(rect.x + 1, y, rect.width.saturating_sub(2), 1)
+            };
+            surface.selected_row(buf, band);
+        }
+        // On the bordered look's band a colour of its own would show as a block.
+        let digit = if selected && !surface.filled {
+            style
+        } else {
+            style.fg(surface.muted())
+        };
+        let digit_x = end.saturating_sub(1);
+        buf.set_stringn(digit_x, y, (i + 1).to_string(), 1, digit);
+        let room = digit_x.saturating_sub(GAP).saturating_sub(left);
+        buf.set_stringn(left, y, truncate(label, room), usize::from(room), style);
     }
 }

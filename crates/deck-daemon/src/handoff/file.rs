@@ -4,7 +4,7 @@ use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use deck_core::model::{PanelId, Session, SessionId, TerminalId};
 use deck_core::protocol::{CellPx, NoticeLevel};
@@ -35,6 +35,10 @@ pub struct HandoffFile {
     /// Termination signals that came during the handoff, by name.
     pub signals: Vec<String>,
     pub terminals: Vec<TermRec>,
+    /// The roots of the last spaces created, most recent first. A file from an older daemon
+    /// has none.
+    #[serde(default, with = "deck_core::wire::paths")]
+    pub recent_roots: Vec<PathBuf>,
     pub listener_fd: i32,
     pub lock_fd: i32,
     pub state_lock_fd: i32,
@@ -143,7 +147,29 @@ pub(crate) mod tests {
         LaunchSpec, NameSource, Panel, PanelId, Project, ProjectId, Session, SessionId, Terminal,
     };
 
+    use std::os::unix::ffi::OsStringExt;
+
     use super::*;
+
+    /// The upgrade test fakes the old daemon with this build, so only this test reads a file
+    /// written by a daemon that had no recent roots.
+    #[test]
+    fn a_file_without_recent_roots_loads_with_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let mut old = serde_json::to_value(sample()).unwrap();
+        old.as_object_mut().unwrap().remove("recent_roots");
+        fs::write(&path, old.to_string()).unwrap();
+        let read = read(File::open(&path).unwrap()).unwrap();
+        assert!(read.recent_roots.is_empty());
+        assert_eq!(
+            HandoffFile {
+                recent_roots: sample().recent_roots,
+                ..read
+            },
+            sample()
+        );
+    }
 
     pub(crate) fn sample() -> HandoffFile {
         let terminal = Terminal {
@@ -248,6 +274,10 @@ pub(crate) mod tests {
                     snapshot: Vec::new(),
                     held: Vec::new(),
                 },
+            ],
+            recent_roots: vec![
+                PathBuf::from("/w/deck"),
+                PathBuf::from(OsString::from_vec(b"/w/\xff".to_vec())),
             ],
             listener_fd: 5,
             lock_fd: 6,

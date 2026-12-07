@@ -52,14 +52,23 @@ fn start_reader(h: &mut Harness, push: &str, count: usize, flags: u8) {
 
 /// Waits for `text` on the screen with every run of whitespace (the `od` columns) as one space.
 fn wait_squeezed(h: &Harness, text: &str) {
-    wait_until(text, TIMEOUT, || {
+    let squeezed = |h: &Harness| {
         let screen = h.screen_text();
         screen
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .contains(text)
-    });
+    };
+    let deadline = std::time::Instant::now() + TIMEOUT;
+    while !squeezed(h) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {text}; the screen is:\n{}",
+            h.screen_text()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn prefixed(h: &mut Harness, key: &str) {
@@ -100,9 +109,11 @@ fn a_programs_flags_query_is_answered_with_its_flags() {
     run(
         &mut h,
         "stty raw -echo; printf \"\\033[?u\\033[>1u\\033[?u\\033[>3u\\033[?u\\033[<u\\033[?u\\033[<u\\033[?u\"; \
-         dd bs=1 count=25 2>/dev/null | od -An -c; stty sane",
+         x=$(dd bs=1 count=25 2>/dev/null | od -An -c); stty sane; printf \"%s\\n\" \"$x\"",
     );
-    // The replies are written to the program's input, which `dd` reads: 5 bytes each.
+    // The replies are written to the program's input, which `dd` reads: 5 bytes each. They
+    // are printed after `stty sane`: in raw mode a line feed keeps the column, and the
+    // wrapped dump could split a `033` across rows.
     let want = "033 [ ? 0 u 033 [ ? 1 u 033 [ ? 3 u 033 [ ? 1 u 033 [ ? 0 u";
     wait_squeezed(&h, want);
 }
@@ -126,7 +137,7 @@ fn flags_are_pushed_and_popped_as_focus_and_the_session_move() {
     wait_until("the push again", TIMEOUT, || h.keyboard_flags() == 1);
     // An overlay takes the keyboard: popped, and pushed again when it closes.
     prefixed(&mut h, "?");
-    h.wait_for_text("Help", TIMEOUT);
+    h.wait_for_text("Search commands", TIMEOUT);
     wait_until("the pop for the overlay", TIMEOUT, || {
         h.keyboard_flags() == 0
     });
@@ -167,10 +178,10 @@ fn the_prefix_works_in_both_encodings_with_flags_and_twice_it_goes_to_the_progra
         // Once: the prefix, and the key after it is deck's.
         h.send_bytes(prefix);
         h.send_keys("?");
-        h.wait_for_text("Help", TIMEOUT);
+        h.wait_for_text("Search commands", TIMEOUT);
         h.send_keys("\x1b");
-        wait_until("the help to close", TIMEOUT, || {
-            !h.screen_text().contains("Help")
+        wait_until("the command palette to close", TIMEOUT, || {
+            !h.screen_text().contains("Search commands")
         });
         // Twice: the key goes to the program in its encoding.
         h.send_bytes(prefix);

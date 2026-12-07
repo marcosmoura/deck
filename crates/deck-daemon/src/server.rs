@@ -11,7 +11,7 @@ use std::time::Duration;
 use deck_core::action::{Action, ActionError, NameKind, default_project_name, validate_name};
 use deck_core::config::Config;
 use deck_core::layout::Ratios;
-use deck_core::layout::{self, Rect, panel_area};
+use deck_core::layout::{self, Gaps, Rect, panel_area};
 use deck_core::model::{
     LaunchSpec, NameSource, Panel, PanelId, Project, ProjectId, Session, SessionId, SessionView,
     Terminal, TerminalId,
@@ -40,6 +40,7 @@ mod cwd;
 mod handoff;
 mod launch;
 mod listing;
+mod recent;
 mod restore;
 pub(crate) mod stats;
 mod terminal_io;
@@ -258,6 +259,9 @@ struct State {
     restored: HashSet<TerminalId>,
     /// The exit codes of terminals that ended, for `wait --exit` calls that come late.
     exits: waiting::Exits,
+    /// The roots of the last spaces created, most recent first, without repeats
+    /// (`deck_core::state::remember_root`).
+    recent_roots: Vec<PathBuf>,
 }
 
 impl State {
@@ -503,9 +507,14 @@ fn panel_of_terminal(session: &mut Session, id: TerminalId) -> Option<&mut Panel
         .find(|p| p.terminals.iter().any(|t| t.id == id))
 }
 
-/// The size of a panel's only terminal: the whole panel area (no border).
-fn single_size(viewport: (u16, u16)) -> (u16, u16) {
-    clamp_size(viewport.0, viewport.1)
+/// The size of a panel's only terminal: its inner rect in the panel area, which is the area
+/// without the gap beside the sidebar (`layout::inset`) and without the block's padding
+/// (`layout::inner`).
+fn single_size(viewport: (u16, u16), gaps: Gaps) -> (u16, u16) {
+    let area = Rect::new(0, 0, viewport.0, viewport.1);
+    let block = layout::inset(area, 1, gaps);
+    let inner = layout::inner(block, 1, area, gaps);
+    clamp_size(inner.width, inner.height)
 }
 
 fn project_name(cwd: &Path, env: &Env) -> String {
@@ -668,15 +677,37 @@ impl Shared {
         Arc::clone(&lock(&self.config))
     }
 
+    /// The gaps between terminals the config asks for, which PTYs are sized with.
+    fn gaps(&self) -> Gaps {
+        let config = lock(&self.config);
+        Gaps::new(config.gaps, config.padding)
+    }
+
     /// Replaces the config, tells the attached clients, then sends `notices`.
     pub fn reload(&self, config: Config, notices: Vec<Notice>) {
         let config = Arc::new(config);
+        let gaps_changed = {
+            let old = lock(&self.config);
+            (old.gaps, old.padding) != (config.gaps, config.padding)
+        };
         *lock(&self.config) = Arc::clone(&config);
-        for client in self.st().clients.values().filter(|c| c.session.is_some()) {
+        let mut st = self.st();
+        for client in st.clients.values().filter(|c| c.session.is_some()) {
             client
                 .queue
                 .push_msg(ServerMsg::Config(Box::new(Config::clone(&config))));
         }
+        // The gaps and the padding take or give cells: every session's terminals are sized
+        // again.
+        if gaps_changed {
+            let sessions: Vec<SessionId> = st.sessions.iter().map(|s| s.model.id).collect();
+            for sid in sessions {
+                let changed = self.apply_sizes(&st, sid);
+                let shots = st.full_shots(sid, Some(&changed));
+                st.push_live(sid, &shots);
+            }
+        }
+        drop(st);
         for notice in notices {
             self.notify(notice.level, notice.text);
         }
@@ -937,7 +968,7 @@ impl Shared {
             &a.env,
             None,
             &a.cwd,
-            single_size(viewport),
+            single_size(viewport, self.gaps()),
             a.cell,
             Place {
                 session: sid,
@@ -1045,6 +1076,8 @@ impl Shared {
             startup: Some(tid),
             unseen: HashSet::new(),
         });
+        // The session's first space is a space made too.
+        deck_core::state::remember_root(&mut st.recent_roots, a.cwd.clone());
         self.mark_dirty(st);
         Ok(sid)
     }
@@ -1163,6 +1196,20 @@ impl Shared {
         self.follow_viewport(&mut st, cid);
     }
 
+    /// The colours a client tells programs changed (`ClientMsg::Colors`): they replace its
+    /// `Hello.colors`, and its session answers with them when it follows that client. A
+    /// program that asked before keeps its answer until it asks again.
+    pub fn colors(&self, cid: ClientId, colors: Option<OuterColors>) {
+        let mut st = self.st();
+        let Some(client) = st.clients.get_mut(&cid) else {
+            return;
+        };
+        client.colors = colors;
+        if let Some(sid) = client.session {
+            self.publish_colors(&st, sid);
+        }
+    }
+
     /// The outer terminal of a client gained or lost focus.
     pub fn focus(&self, cid: ClientId, focused: bool) {
         let mut st = self.st();
@@ -1240,11 +1287,14 @@ impl Shared {
         let (cols, rows) = sess.viewport.unwrap_or(DEFAULT_VIEWPORT);
         let cell = sess.cell;
         let n = panel.terminals.len();
-        let rects = layout::panel_rects(Rect::new(0, 0, cols, rows), n, &panel.ratios);
+        let area = Rect::new(0, 0, cols, rows);
+        let gaps = self.gaps();
+        let rects = layout::panel_rects(area, n, &panel.ratios, gaps);
         let mut changed = Vec::new();
         for (term, rect) in panel.terminals.iter().zip(rects) {
-            let (c, r) = layout::inner(rect, n);
-            let size = clamp_size(c, r);
+            let gaps = gaps.for_terminal(term.agent.is_some());
+            let inner = layout::inner(rect, n, area, gaps);
+            let size = clamp_size(inner.width, inner.height);
             let Some(handle) = sess.terminals.get(&term.id) else {
                 continue;
             };
@@ -1907,6 +1957,7 @@ impl Shared {
                     Rect::new(0, 0, cols, rows),
                     panel.terminals.len(),
                     &panel.ratios,
+                    self.gaps(),
                 );
                 let from = panel
                     .terminals
@@ -1991,7 +2042,7 @@ impl Shared {
                 &env,
                 launch.as_ref(),
                 &cwd,
-                single_size(viewport),
+                single_size(viewport, self.gaps()),
                 cell,
                 Place {
                     session: sid,
@@ -2047,6 +2098,10 @@ impl Shared {
             } => (Some(name.clone()), NameSource::Manual),
             _ => (None, NameSource::Default),
         };
+        let new_root = match &target {
+            PanelTarget::NewProject { root, .. } => Some(root.clone()),
+            PanelTarget::Project { .. } => None,
+        };
         if let PanelTarget::NewProject { name, root } = target {
             sess.model.projects.push(Project {
                 id: project_id,
@@ -2082,6 +2137,10 @@ impl Shared {
             }
         }
         self.settle_named(&mut st, sid, before, Some(panel_id));
+        if let Some(root) = new_root {
+            deck_core::state::remember_root(&mut st.recent_roots, root);
+            self.mark_dirty(&mut st);
+        }
         Ok(Made {
             project: project_id,
             panel: panel_id,
@@ -2111,14 +2170,15 @@ impl Shared {
             let n = p.terminals.len();
             let (cols, rows) = sess.viewport.unwrap_or(DEFAULT_VIEWPORT);
             let area = Rect::new(0, 0, cols, rows);
-            if !layout::has_room_for(area, n + 1) {
+            let gaps = self.gaps();
+            if !layout::has_room_for(area, n + 1, gaps) {
                 return Err(ActionError::NoRoom);
             }
             let adapted = Ratios::adapt(&p.ratios, n, n + 1);
-            let rects = layout::panel_rects(area, n + 1, &adapted);
+            let rects = layout::panel_rects(area, n + 1, &adapted, gaps);
             let rect = rects.get(n).copied().ok_or(ActionError::NoRoom)?;
-            let (c, r) = layout::inner(rect, n + 1);
-            Ok((n, clamp_size(c, r)))
+            let inner = layout::inner(rect, n + 1, area, gaps);
+            Ok((n, clamp_size(inner.width, inner.height)))
         };
         let (panel_id, tid, req, dirs, slot) = {
             let mut st = self.st();

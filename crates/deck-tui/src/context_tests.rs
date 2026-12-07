@@ -12,6 +12,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event as ct;
+use ratatui::style::{Color, Modifier};
 
 use crate::app::{App, Out};
 use crate::context::ContextTarget;
@@ -114,9 +115,13 @@ fn reporting(a: &mut App, terminal: u64) {
 /// A cell inside terminal 31 (focused) and one inside terminal 32.
 const T30: (u16, u16) = (34, 5);
 const T31: (u16, u16) = (70, 5);
-/// The rows of the sidebar: the `budget` space and its `api` panel.
-const BUDGET: u16 = 8;
-const API: u16 = 9;
+/// The rows of the sidebar: the `budget` space and its `api` panel. Above them: the padding
+/// row, the header and its blank row, the first space's six rows (3 to 8) and a gap row.
+const BUDGET: u16 = 10;
+const API: u16 = 11;
+/// The header's row and the bottom bar's: the padding rows are 0 and 23.
+const HEAD: u16 = 1;
+const BAR: u16 = 22;
 
 fn context(a: &App) -> &crate::context::ContextMenu {
     a.context.as_ref().expect("a context menu")
@@ -140,13 +145,15 @@ fn a_right_click_on_a_terminal_opens_its_menu_at_the_pointer() {
         ["New terminal", "Rename panel", "Close terminal"]
     );
     assert_eq!(menu.selected, 0);
+    // Three columns of padding at each side, two between the longest name and the digit.
     let rect = a.context_rect().unwrap();
-    assert_eq!((rect.x, rect.y, rect.width, rect.height), (34, 5, 20, 5));
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (34, 5, 23, 5));
+    // The bordered look: the border on the outer ring.
     let buf = buffer(&a);
-    assert_eq!(text(&buf, 5, 34, 54), "╭──────────────────╮");
-    assert_eq!(text(&buf, 6, 34, 54), "│ New terminal   1 │");
-    assert_eq!(text(&buf, 8, 34, 54), "│ Close terminal 3 │");
-    assert_eq!(text(&buf, 9, 34, 54), "╰──────────────────╯");
+    assert_eq!(text(&buf, 5, 34, 57), "╭─────────────────────╮");
+    assert_eq!(text(&buf, 6, 34, 57), "│  New terminal    1  │");
+    assert_eq!(text(&buf, 8, 34, 57), "│  Close terminal  3  │");
+    assert_eq!(text(&buf, 9, 34, 57), "╰─────────────────────╯");
 }
 
 #[test]
@@ -160,10 +167,15 @@ fn the_row_menus_have_their_items_and_a_minimum_width() {
     assert_eq!(context(&a).target, ContextTarget::Project(ProjectId(2)));
     assert_eq!(context(&a).items(), ["Rename", "New panel", "Close"]);
     let rect = a.context_rect().unwrap();
-    assert_eq!((rect.x, rect.y, rect.width, rect.height), (14, 8, 18, 5));
+    // At least 20 columns wide.
+    assert_eq!(
+        (rect.x, rect.y, rect.width, rect.height),
+        (14, BUDGET, 20, 5)
+    );
     let buf = buffer(&a);
-    assert_eq!(text(&buf, 9, 14, 32), "│ Rename       1 │");
-    assert_eq!(text(&buf, 10, 14, 32), "│ New panel    2 │");
+    assert_eq!(text(&buf, BUDGET, 0, 9), "  budget ");
+    assert_eq!(text(&buf, BUDGET + 1, 14, 34), "│  Rename       1  │");
+    assert_eq!(text(&buf, BUDGET + 2, 14, 34), "│  New panel    2  │");
 }
 
 #[test]
@@ -179,18 +191,32 @@ fn the_menu_moves_left_and_up_to_stay_in_the_window() {
 fn nothing_else_opens_a_menu() {
     let mut a = app();
     // The header, its chip, the blank row, a space with no panels' `no panels`, the bottom
-    // bar, the separator, a terminal's border and title.
+    // bar, the sidebar's padding rows, a gap row between two spaces, the blank row above the
+    // bar, the separator, the title rows of both terminals (columns 30 to 62 and 64 to 98 of
+    // row 1), the gap column between them (63) and the padding around the grid (row 0, row
+    // 23, columns 29 and 99).
+    assert_eq!(text(&buffer(&a), API + 3, 0, 13), "    no panels");
     for (column, row) in [
-        (2, 0),
-        (20, 0),
-        (2, 1),
-        (6, 11),
-        (3, 23),
+        (2, HEAD),
+        (20, HEAD),
+        (2, HEAD + 1),
+        (6, API + 3),
+        (3, BAR),
+        (2, HEAD - 1),
+        (20, HEAD - 1),
+        (3, BAR + 1),
+        (6, BUDGET - 1),
+        (6, API + 1),
+        (6, BAR - 1),
         (28, 5),
-        (29, 5),
+        (29, 0),
+        (62, 0),
         (70, 0),
-        (35 + 29, 12),
-        (60, 23),
+        (63, 1),
+        (64, 1),
+        (63, 12),
+        (29, 5),
+        (30, 5),
     ] {
         right(&mut a, column, row);
         assert!(a.context.is_none(), "({column}, {row})");
@@ -199,8 +225,9 @@ fn nothing_else_opens_a_menu() {
 }
 
 #[test]
-fn a_right_click_on_a_border_of_an_unfocused_terminal_only_focuses_it() {
+fn a_right_click_on_the_title_row_of_an_unfocused_terminal_only_focuses_it() {
     let mut a = app();
+    // The title rows are the grid's first row, the panel area's first.
     let outs = right(&mut a, 70, 0);
     assert_eq!(
         outs,
@@ -274,29 +301,151 @@ fn the_items_do_what_their_bindings_do() {
 }
 
 #[test]
-fn new_panel_opens_the_new_menu_at_the_click() {
+fn new_panel_opens_the_centred_new_panel_dialog_for_the_space() {
     let mut a = app();
     right(&mut a, 14, BUDGET);
     assert!(ch(&mut a, '2').is_empty());
     assert!(a.context.is_none());
-    let menu = a.menu.as_ref().expect("the New menu");
+    let menu = a.menu.as_ref().expect("the new-panel dialog");
     assert_eq!(menu.project, ProjectId(2));
-    assert_eq!(menu.anchor, Some((14, BUDGET)));
-    let rect = a.menu_rect().unwrap();
-    assert_eq!((rect.x, rect.y), (14, BUDGET));
+    // Centred, a quarter of the way down: not at the click.
+    let rect = a.menu_layout().unwrap().frame.rect;
+    assert_eq!((rect.x, rect.y, rect.width), (20, 6, 60));
     let buf = buffer(&a);
-    assert!(text(&buf, BUDGET, 14, 40).contains("New in budget"));
-    // Near the bottom right it moves to stay in the window.
+    assert_eq!(text(&buf, 7, 24, 43), "New panel in budget");
+}
+
+/// The menu of the `api` panel row, opened at `at`, in the filled look of `mock.py`'s
+/// terminal.
+fn filled_menu(at: (u16, u16)) -> App {
     let mut a = app();
-    a.context = None;
-    a.open_new_menu_at(ProjectId(2), Some((98, 22)));
-    let rect = a.menu_rect().unwrap();
-    assert_eq!(rect.x + rect.width, 100);
-    assert_eq!(rect.y + rect.height, 24);
-    // From the key it sits where it did.
+    a.outer = crate::surface::Outer::new(
+        Some((0xcd, 0xd6, 0xf4)),
+        Some((0x1e, 0x1e, 0x2e)),
+        [None; 16],
+    );
+    assert!(a.filled());
+    right(&mut a, at.0, at.1);
+    assert_eq!(context(&a).target, ContextTarget::Panel(PanelId(6)));
+    a
+}
+
+/// `mock.py`'s `ELEMENT`, `SELECT` and `MUTED` for its terminal.
+const ELEMENT: Color = Color::Rgb(0x2d, 0x2e, 0x3f);
+const SELECT: Color = Color::Rgb(0x36, 0x37, 0x49);
+const MUTED: Color = Color::Rgb(0x93, 0x99, 0xb2);
+
+#[test]
+fn the_filled_look_is_an_element_block_with_no_border_and_the_selected_items_bar() {
+    let a = filled_menu((14, API));
+    let rect = a.context_rect().unwrap();
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (14, API, 20, 4));
+    let buf = buffer(&a);
+    // A blank row above and below the items, no border, no title.
+    assert_eq!(text(&buf, API, 14, 34), " ".repeat(20));
+    assert_eq!(text(&buf, API + 1, 14, 34), "┃  Rename       1   ");
+    assert_eq!(text(&buf, API + 2, 14, 34), "   Close        2   ");
+    assert_eq!(text(&buf, API + 3, 14, 34), " ".repeat(20));
+    for x in 14..34 {
+        for y in [API, API + 2, API + 3] {
+            assert_eq!(buf[(x, y)].bg, ELEMENT, "({x}, {y})");
+        }
+        // The selected item: the `selected` shade across the block.
+        assert_eq!(buf[(x, API + 1)].bg, SELECT, "({x})");
+    }
+    assert_eq!(buf[(14, API + 1)].fg, a.surface().accent());
+    // The names in the text colour, the digits in muted.
+    assert_eq!(buf[(17, API + 2)].fg, Color::Reset);
+    assert_eq!(buf[(17, API + 1)].fg, Color::Reset);
+    assert_eq!(buf[(30, API + 1)].fg, MUTED);
+    assert_eq!(buf[(30, API + 2)].fg, MUTED);
+    // No backdrop: the screen around it keeps its colours.
+    assert_ne!(buf[(60, 12)].bg, ELEMENT);
+    assert!(!a.under_backdrop.get());
+}
+
+#[test]
+fn the_row_a_menu_is_opened_on_keeps_its_hover_in_both_looks() {
+    let a = filled_menu((14, API));
+    let buf = buffer(&a);
+    assert_eq!(buf[(1, API)].bg, ELEMENT);
     let mut a = app();
-    a.open_new_menu(ProjectId(2));
-    assert_eq!(a.menu_rect().unwrap().x, 0);
+    right(&mut a, 14, API);
+    assert_eq!(buffer(&a)[(1, API)].bg, crate::draw::color(a.theme.hover));
+}
+
+#[test]
+fn hover_moves_the_selected_items_bar_and_a_click_hits_the_same_item_in_both_looks() {
+    let mut a = filled_menu((14, API));
+    event(&mut a, ct::MouseEventKind::Moved, 20, API + 2, NONE);
+    assert_eq!(context(&a).selected, 1);
+    let buf = buffer(&a);
+    assert_eq!(buf[(14, API + 2)].symbol(), "┃");
+    assert_eq!(buf[(20, API + 1)].bg, ELEMENT);
+    // The blank rows are not items; a click on one keeps the menu.
+    event(&mut a, ct::MouseEventKind::Moved, 20, API, NONE);
+    assert_eq!(context(&a).selected, 1);
+    left(&mut a, 20, API + 3);
+    assert!(a.context.is_some());
+    // The first and last columns of an item's row are the item, in both looks.
+    for filled in [true, false] {
+        for x in [14, 33] {
+            let mut a = if filled {
+                filled_menu((14, API))
+            } else {
+                let mut a = app();
+                right(&mut a, 14, API);
+                a
+            };
+            left(&mut a, x, API + 2);
+            assert!(
+                matches!(
+                    confirm_question(&a),
+                    Some((_, Target::Panel(PanelId(6), _)))
+                ),
+                "filled {filled}, column {x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_bordered_look_has_the_border_on_the_outer_ring_and_the_band_inside_it() {
+    let mut a = app();
+    right(&mut a, 14, API);
+    let buf = buffer(&a);
+    assert_eq!(text(&buf, API, 14, 34), "╭──────────────────╮");
+    assert_eq!(text(&buf, API + 1, 14, 34), "│  Rename       1  │");
+    assert_eq!(text(&buf, API + 3, 14, 34), "╰──────────────────╯");
+    let reversed = |x: u16, y: u16| buf[(x, y)].modifier.contains(Modifier::REVERSED);
+    assert!(!reversed(14, API + 1) && !reversed(33, API + 1));
+    assert!((15..33).all(|x| reversed(x, API + 1)));
+    assert!(!(15..33).any(|x| reversed(x, API + 2)));
+    // The digit is in the band's colours on the band, muted off it.
+    assert_eq!(buf[(30, API + 1)].fg, buf[(20, API + 1)].fg);
+    assert_eq!(buf[(30, API + 2)].fg, crate::draw::color(a.theme.muted));
+    // The same rect in both looks.
+    let rect = a.context_rect().unwrap();
+    assert_eq!(Some(rect), filled_menu((14, API)).context_rect());
+}
+
+#[test]
+fn the_menu_stays_in_the_window_at_its_edges() {
+    // The bottom right corner of the last screen (the block's padding is round it, two
+    // columns and a row): moved left and up, whole.
+    let mut a = app();
+    right(&mut a, 97, 22);
+    let rect = a.context_rect().unwrap();
+    assert_eq!((rect.x, rect.y, rect.width, rect.height), (77, 19, 23, 5));
+    let buf = buffer(&a);
+    assert_eq!(text(&buf, 23, 77, 100), "╰─────────────────────╯");
+    // A window narrower than the menu: as wide as the window.
+    let mut a = App::new(&Config::default(), (18, 24), &[]);
+    a.on_server(ServerMsg::SessionView(two_terminals()));
+    a.open_terminal_menu(TerminalId(31), (5, 5));
+    let rect = a.context_rect().unwrap();
+    assert_eq!((rect.x, rect.width), (0, 18));
+    buffer(&a);
 }
 
 #[test]
@@ -513,7 +662,7 @@ fn the_key_binding_still_closes_the_focused_terminal() {
 
 #[test]
 fn a_target_closed_meanwhile_closes_the_menu() {
-    let flash = |a: &App| a.flash.as_ref().map(|(t, _)| t.clone());
+    let flash = |a: &App| a.flash().map(|flash| flash.text.clone());
     // A space.
     let mut a = app();
     right(&mut a, 14, BUDGET);
@@ -535,7 +684,7 @@ fn a_target_closed_meanwhile_closes_the_menu() {
     right(&mut a, T31.0, T31.1);
     a.on_server(ServerMsg::SessionView(mockup()));
     assert!(a.context.is_none());
-    assert!(a.flash.is_none());
+    assert!(a.flash().is_none());
 }
 
 #[test]
@@ -566,10 +715,8 @@ fn the_menu_is_drawn_under_a_dialog() {
 #[test]
 fn the_floating_bar_opens_no_menu() {
     let mut a = app();
-    a.on_server(ServerMsg::Notice {
-        level: deck_core::protocol::NoticeLevel::Info,
-        text: "a message that covers cells".into(),
-    });
+    // The resize repeat is on: the bar shows `RESIZE` and its keys.
+    a.resize_until = Some(Instant::now() + std::time::Duration::from_secs(60));
     let rect = a.bar().unwrap().rect;
     right(&mut a, rect.x + 3, rect.y);
     assert!(a.context.is_none());

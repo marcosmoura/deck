@@ -12,7 +12,7 @@ use ratatui::style::Modifier;
 
 use crate::app::{App, Out};
 use crate::draw::{color, draw};
-use crate::mirror::tests::{frame, line, no_sidebar, view};
+use crate::mirror::tests::{X0, frame, line, no_sidebar, view};
 use crate::search::find;
 use crate::select::cells;
 
@@ -45,7 +45,7 @@ fn scrolling(lines: &[&str]) -> App {
         )),
         now,
     );
-    a.on_event(key('['), now);
+    a.on_event(key('v'), now);
     assert_eq!(a.scroll_mode, Some(T));
     a
 }
@@ -105,7 +105,7 @@ fn found(a: &mut App, start: Pos, end: Pos, wrapped: bool) -> Vec<Out> {
 }
 
 fn flash(a: &App) -> Option<&str> {
-    a.flash.as_ref().map(|(t, _)| t.as_str())
+    a.flash().map(|flash| flash.text.as_str())
 }
 
 fn render(a: &App) -> ratatui::buffer::Buffer {
@@ -355,17 +355,18 @@ fn the_matches_are_drawn_in_the_search_colours_and_the_current_one_bold() {
     let t = &a.theme;
     let plain = (color(t.search_match_fg), color(t.search_match_bg));
     let current = (color(t.search_current_fg), color(t.search_current_bg));
-    let style = |x, y| (buf[(x, y)].fg, buf[(x, y)].bg);
+    // Cells of the terminal's screen, which starts after the padding column.
+    let style = |x, y| (buf[(X0 + x, y)].fg, buf[(X0 + x, y)].bg);
     // Row 0: the current match; row 1: `Error` and `error`, smart case finds both.
     // (The copy cursor, in the accent colour, is on the first cell.)
     for x in 1..5 {
         assert_eq!(style(x, 0), current, "x {x}");
-        assert!(buf[(x, 0)].modifier.contains(Modifier::BOLD));
+        assert!(buf[(X0 + x, 0)].modifier.contains(Modifier::BOLD));
     }
     assert_ne!(style(5, 0), current);
     for x in (3..8).chain(10..15) {
         assert_eq!(style(x, 1), plain, "x {x}");
-        assert!(!buf[(x, 1)].modifier.contains(Modifier::BOLD));
+        assert!(!buf[(X0 + x, 1)].modifier.contains(Modifier::BOLD));
     }
     assert_ne!(style(8, 1), plain);
 }
@@ -380,9 +381,9 @@ fn a_capital_in_the_query_matches_only_that_case() {
     let buf = render(&a);
     let plain = color(a.theme.search_match_bg);
     let current = color(a.theme.search_current_bg);
-    assert_eq!(buf[(4, 0)].bg, current);
-    assert_ne!(buf[(10, 0)].bg, plain);
-    assert_ne!(buf[(10, 0)].bg, current);
+    assert_eq!(buf[(X0 + 4, 0)].bg, current);
+    assert_ne!(buf[(X0 + 10, 0)].bg, plain);
+    assert_ne!(buf[(X0 + 10, 0)].bg, current);
 }
 
 #[test]
@@ -396,55 +397,45 @@ fn a_selections_colours_win_over_a_match() {
     press(&mut a, &[key('v'), key('l')]);
     let buf = render(&a);
     let bg = color(a.theme.search_current_bg);
-    assert!(buf[(0, 0)].modifier.contains(Modifier::REVERSED));
-    assert_ne!(buf[(0, 0)].bg, bg);
-    assert_ne!(buf[(1, 0)].bg, bg);
+    assert!(buf[(X0, 0)].modifier.contains(Modifier::REVERSED));
+    assert_ne!(buf[(X0, 0)].bg, bg);
+    assert_ne!(buf[(X0 + 1, 0)].bg, bg);
     // The rest of the match keeps its colours.
-    assert_eq!(buf[(2, 0)].bg, bg);
+    assert_eq!(buf[(X0 + 2, 0)].bg, bg);
     // The second `foo` is a plain match.
-    assert_eq!(buf[(4, 0)].bg, color(a.theme.search_match_bg));
+    assert_eq!(buf[(X0 + 4, 0)].bg, color(a.theme.search_match_bg));
 }
 
 #[test]
 fn nothing_is_highlighted_outside_scroll_mode_or_before_a_search() {
     let mut a = scrolling(&["foo"]);
     let buf = render(&a);
-    assert_ne!(buf[(0, 0)].bg, color(a.theme.search_match_bg));
+    assert_ne!(buf[(X0, 0)].bg, color(a.theme.search_match_bg));
     press(&mut a, &[key('/')]);
     typed(&mut a, "foo");
     press(&mut a, &[code(ct::KeyCode::Enter), key('q')]);
     let buf = render(&a);
-    assert_ne!(buf[(0, 0)].bg, color(a.theme.search_match_bg));
+    assert_ne!(buf[(X0, 0)].bg, color(a.theme.search_match_bg));
     assert!(a.search.active.is_none());
 }
 
 #[test]
-fn the_help_lists_the_scroll_mode_keys_and_a_stale_answer_is_dropped() {
+fn the_palette_lists_the_scroll_mode_keys_and_a_stale_answer_is_dropped() {
     let a = App::new(&no_sidebar(), (80, 24), &[]);
-    let lines = crate::draw::help_lines(&a, &a.theme, 100);
-    let text: String = lines.iter().map(|(l, _)| format!("{l}\n")).collect();
-    let p = a.bindings.prefix_label();
-    assert!(text.contains(&format!("{p} [ / ? n N")), "{text}");
-    assert!(text.contains(&format!("{p} [ v V o y Enter")), "{text}");
-    // The rows follow the binding, and are left out when it is unbound.
+    let keys = a.bindings.scroll_keys();
+    assert!(keys.contains(&("/ ? n N", "Search down, up, next, the other way")));
+    assert!(keys.iter().any(|(k, _)| *k == "v V o y Enter"));
+    // They follow the binding: left out when scroll mode has no key.
     let config = deck_core::config::Config::parse("[keys]\nscroll = \"S\"")
         .unwrap()
         .config;
     let b = crate::input::Bindings::from_config(&config);
-    assert!(
-        b.help_rows()
-            .iter()
-            .any(|r| r.keys == format!("{p} S h j k l"))
-    );
+    assert_eq!(b.scroll_keys(), keys);
     let config = deck_core::config::Config::parse("[keys]\nscroll = []")
         .unwrap()
         .config;
     let b = crate::input::Bindings::from_config(&config);
-    assert!(
-        !b.help_rows()
-            .iter()
-            .any(|r| r.text.starts_with("Scroll mode"))
-    );
+    assert!(b.scroll_keys().is_empty());
 
     // An answer that arrives after scroll mode ended and began again is not for the new cursor.
     let mut a = scrolling(&[]);
@@ -459,7 +450,7 @@ fn the_help_lists_the_scroll_mode_keys_and_a_stale_answer_is_dropped() {
         )),
         now,
     );
-    a.on_event(key('['), now);
+    a.on_event(key('v'), now);
     assert_eq!(a.scroll_mode, Some(T));
     let cursor = a.copy.as_ref().unwrap().cursor;
     assert!(found(&mut a, pos(500, 3), pos(500, 5), false).is_empty());

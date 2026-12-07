@@ -373,7 +373,8 @@ async fn after_focus_panel_only_the_new_panels_full_frames_follow() {
             .map(|f| (f.terminal, f.full, f.size))
             .collect::<Vec<_>>()
     );
-    assert!(frames.iter().all(|f| f.size == (60, 18)), "{frames:?}");
+    // The 60×18 panel area without the two gap columns beside the sidebar and the padding.
+    assert!(frames.iter().all(|f| f.size == (54, 16)), "{frames:?}");
 
     // Input for the inactive panel still runs but is no longer streamed.
     c.send(&ClientMsg::Input {
@@ -743,7 +744,7 @@ async fn an_unsized_session_starts_its_shell_for_an_80_by_24_viewport() {
         panic!("a session")
     };
     // Attaching with that same size claims nothing new, so the shell keeps the size the
-    // daemon gave it: the whole 80x24 viewport.
+    // daemon gave it: the 80x24 viewport without the two gap columns beside the sidebar.
     let c = Client::attach(
         &daemon.paths.socket,
         Attach {
@@ -758,7 +759,8 @@ async fn an_unsized_session_starts_its_shell_for_an_80_by_24_viewport() {
     assert_eq!(c.view.as_ref().unwrap().layout_viewport, Some((80, 24)));
     let first = c.frames().next().unwrap();
     assert!(first.full);
-    assert_eq!(first.size, (80, 24));
+    // Without the gap beside the sidebar and the block's padding.
+    assert_eq!(first.size, (74, 22));
     daemon.stop().await.unwrap();
 }
 

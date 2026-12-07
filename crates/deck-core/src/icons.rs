@@ -81,10 +81,22 @@ pub enum Icon {
     New,
     /// The `Resume` chip of the sidebar.
     Resume,
-    /// The chip that collapses the sidebar.
+    /// The chip that collapses the sidebar: an open side panel.
     CollapseSidebar,
-    /// The chip that expands the collapsed sidebar.
+    /// The chip that expands the collapsed sidebar: a closed side panel.
     ExpandSidebar,
+    /// A panel with two terminals: two columns.
+    LayoutTwo,
+    /// A panel with three terminals: a main column and two stacked.
+    LayoutThree,
+    /// A panel with four terminals or more: a grid.
+    LayoutGrid,
+    /// A folder of the directory picker.
+    Folder,
+    /// The directory picker's highlighted folder, and the folder it is in.
+    FolderOpen,
+    /// The directory picker's mark of a folder that is a git repository.
+    GitMark,
 }
 
 /// The frames of the spinner in the Unicode tier.
@@ -97,7 +109,7 @@ const NERD_SPINNER: [&str; 6] = [
 
 impl Icon {
     /// Every icon.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 29] = [
         Self::Kind(IconKind::Claude),
         Self::Kind(IconKind::OpenCode),
         Self::Kind(IconKind::Antigravity),
@@ -121,6 +133,12 @@ impl Icon {
         Self::Resume,
         Self::CollapseSidebar,
         Self::ExpandSidebar,
+        Self::LayoutTwo,
+        Self::LayoutThree,
+        Self::LayoutGrid,
+        Self::Folder,
+        Self::FolderOpen,
+        Self::GitMark,
     ];
 
     /// How many spinner frames the Unicode glyphs have.
@@ -161,6 +179,12 @@ pub fn unicode(icon: Icon, frame: usize) -> &'static str {
         Icon::Resume => "↻",
         Icon::CollapseSidebar => "«",
         Icon::ExpandSidebar => "»",
+        Icon::LayoutTwo => "◫",
+        Icon::LayoutThree => "◰",
+        Icon::LayoutGrid => "⊞",
+        Icon::Folder => "▪",
+        Icon::FolderOpen => "▫",
+        Icon::GitMark => "±",
     }
 }
 
@@ -195,8 +219,14 @@ pub fn nerd(icon: Icon, frame: usize) -> &'static str {
         Icon::Unseen => "\u{f444}",          // nf-oct-dot_fill
         Icon::New => "\u{ea60}",             // nf-cod-add
         Icon::Resume => "\u{ea82}",          // nf-cod-history
-        Icon::CollapseSidebar => "\u{f100}", // nf-fa-angles_left
-        Icon::ExpandSidebar => "\u{f101}",   // nf-fa-angles_right
+        Icon::CollapseSidebar => "\u{ebf3}", // nf-cod-layout_sidebar_left
+        Icon::ExpandSidebar => "\u{ec02}",   // nf-cod-layout_sidebar_left_off
+        Icon::LayoutTwo => "\u{f0db}",       // nf-fa-table_columns
+        Icon::LayoutThree => "\u{f0574}",    // nf-md-view_quilt
+        Icon::LayoutGrid => "\u{f0570}",     // nf-md-view_grid
+        Icon::Folder => "\u{f07b}",          // nf-fa-folder
+        Icon::FolderOpen => "\u{f07c}",      // nf-fa-folder_open
+        Icon::GitMark => "\u{e725}",         // nf-dev-git_branch
     }
 }
 
@@ -386,13 +416,29 @@ mod tests {
         assert_eq!(unicode(Icon::Resume, 0), "↻");
         assert_eq!(nerd(Icon::Resume, 0), "\u{ea82}");
         assert_eq!(unicode(Icon::CollapseSidebar, 0), "«");
-        assert_eq!(nerd(Icon::CollapseSidebar, 0), "\u{f100}");
+        assert_eq!(nerd(Icon::CollapseSidebar, 0), "\u{ebf3}");
         assert_eq!(unicode(Icon::ExpandSidebar, 0), "»");
-        assert_eq!(nerd(Icon::ExpandSidebar, 0), "\u{f101}");
+        assert_eq!(nerd(Icon::ExpandSidebar, 0), "\u{ec02}");
+        assert_eq!(unicode(Icon::LayoutTwo, 0), "◫");
+        assert_eq!(nerd(Icon::LayoutTwo, 0), "\u{f0db}");
+        assert_eq!(unicode(Icon::LayoutThree, 0), "◰");
+        assert_eq!(nerd(Icon::LayoutThree, 0), "\u{f0574}");
+        assert_eq!(unicode(Icon::LayoutGrid, 0), "⊞");
+        assert_eq!(nerd(Icon::LayoutGrid, 0), "\u{f0570}");
         assert_eq!(nerd(Icon::Waiting, 0), "\u{f06a}");
         assert_eq!(nerd(Icon::Idle, 0), "\u{f058}");
         assert_eq!(nerd(Icon::Quiet, 0), "\u{f10c}");
         assert_eq!(nerd(Icon::Unseen, 0), "\u{f444}");
+    }
+
+    #[test]
+    fn the_picker_icons_have_their_glyphs() {
+        assert_eq!(unicode(Icon::Folder, 0), "▪");
+        assert_eq!(unicode(Icon::FolderOpen, 0), "▫");
+        assert_eq!(unicode(Icon::GitMark, 0), "±");
+        assert_eq!(nerd(Icon::Folder, 0), "\u{f07b}");
+        assert_eq!(nerd(Icon::FolderOpen, 0), "\u{f07c}");
+        assert_eq!(nerd(Icon::GitMark, 0), "\u{e725}");
     }
 
     #[test]

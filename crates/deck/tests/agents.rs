@@ -24,6 +24,10 @@ use serde_json::Value;
 use support::{Harness, TIMEOUT, wait_until};
 
 const SIZE: (u16, u16) = (100, 24);
+/// The sidebar's rows: the padding row, the header and a blank row, then the space on row 3
+/// and its first panel on row 4.
+const SPACE: usize = 3;
+const PANEL: usize = 4;
 const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
 const ENTER: &str = "\r";
 const PREFIX: &[u8] = b"\x1b ";
@@ -52,17 +56,17 @@ fn attached(bin: &tempfile::TempDir) -> Harness {
         .env("PATH", &path)
         .env("DECK_TEST_AGENT_POLL_MS", "100")
         .deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h
 }
 
 fn rows(h: &Harness) -> Vec<String> {
-    h.screen_text().lines().map(str::to_string).collect()
+    h.rows()
 }
 
 /// The sidebar's status slot (column 25, before the margin) of the row of the first panel.
 fn status_cell(h: &Harness) -> Option<char> {
-    rows(h).get(3)?.chars().nth(25)
+    Some(h.cell(PANEL, 25).ch)
 }
 
 fn wait_status(h: &Harness, what: &str, accept: impl Fn(char) -> bool) {
@@ -259,13 +263,13 @@ fn a_hook_sequence_shows_its_activity_in_ls() {
 fn activity_line(h: &Harness) -> String {
     let rows = rows(h);
     let line: String = rows
-        .get(4)
+        .get(PANEL + 1)
         .map_or("", String::as_str)
         .chars()
         .take(28)
         .collect();
     line.chars()
-        .skip(4)
+        .skip(5)
         .collect::<String>()
         .trim_end()
         .to_string()
@@ -288,9 +292,9 @@ fn a_hook_sequence_changes_the_activity_line_in_the_sidebar() {
     hook(&h, terminal, &prompt);
     wait_line("thinking");
     assert!(
-        rows(&h)[3].starts_with(" ✻  "),
+        rows(&h)[PANEL].starts_with("  ✻  "),
         "the row stays: {}",
-        rows(&h)[3]
+        rows(&h)[PANEL]
     );
     h.capture("activity-thinking");
 
@@ -307,7 +311,7 @@ fn a_hook_sequence_changes_the_activity_line_in_the_sidebar() {
     ask["tool_input"] = serde_json::json!({"command": "rm -rf target"});
     hook(&h, terminal, &ask);
     // Cut with an ellipsis before the sidebar's margin.
-    wait_line("needs permission: runn…");
+    wait_line("needs permission: run…");
     h.capture("activity-permission");
 
     let mut stop = base("Stop");
@@ -320,8 +324,90 @@ fn a_hook_sequence_changes_the_activity_line_in_the_sidebar() {
     // fake `claude` still runs, so row 4 may show a process-detected status word or nothing.
     hook(&h, terminal, &base("SessionEnd"));
     wait_until("no activity", TIMEOUT, || {
-        agent_json(&h)["activity"].is_null() && !rows(&h)[4].contains("All 12 tests pass")
+        agent_json(&h)["activity"].is_null() && !rows(&h)[PANEL + 1].contains("All 12 tests pass")
     });
+}
+
+/// The filled look of the spec's reference (a terminal that tells Catppuccin Mocha's colours):
+/// the active panel's row is selected on both of its lines, and its icon, its status mark
+/// and its activity line keep their own colours. The same in the collapsed strip.
+#[test]
+fn the_active_row_of_an_agent_is_selected_on_both_of_its_lines() {
+    use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+    let rgb = |r, g, b| Color::Spec(Rgb { r, g, b });
+    let (panel, selected) = (rgb(0x25, 0x25, 0x36), rgb(0x36, 0x37, 0x49));
+    let (muted, claude) = (rgb(0x93, 0x99, 0xb2), rgb(0xd9, 0x77, 0x57));
+    let (accent, warning) = (support::ACCENT, Color::Indexed(3));
+    let text = Color::Named(NamedColor::Foreground);
+
+    let bin = fake_agent("claude");
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut h = Harness::builder(SIZE)
+        .config_unset("sidebar")
+        .colors((0xcd, 0xd6, 0xf4), (0x1e, 0x1e, 0x2e))
+        .env("PATH", &path)
+        .env("DECK_TEST_AGENT_POLL_MS", "100")
+        .deck();
+    h.wait_for_shell(TIMEOUT);
+    h.send_keys("claude\r");
+    h.wait_for_text("agent-ready", TIMEOUT);
+    let terminal = terminal_id(&h);
+    let mut prompt = serde_json::json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1"});
+    prompt["prompt"] = "fix it".into();
+    hook(&h, terminal, &prompt);
+    wait_until("thinking", TIMEOUT, || activity_line(&h) == "thinking");
+    wait_status(&h, "the working spinner", is_spinner);
+
+    // Both lines: the `selected` shade to the surface's edge (the sidebar's 28 columns and
+    // its separator column, which stays blank) and the accent bar in column 0.
+    for y in [PANEL, PANEL + 1] {
+        assert!((0..29).all(|x| h.cell(y, x).bg == selected), "row {y}");
+        assert_eq!((h.cell(y, 0).ch, h.cell(y, 0).fg), ('┃', accent), "row {y}");
+        assert_eq!(h.cell(y, 28).ch, ' ', "row {y}: the separator column");
+        assert!(h.is_background(h.cell(y, 29).bg), "row {y}: the gap");
+        assert_eq!(h.separator_column(y), Some(28), "row {y}");
+        assert!(h.is_active_row(y), "row {y}");
+    }
+    for y in [SPACE, PANEL + 2] {
+        assert!((0..29).all(|x| h.cell(y, x).bg == panel), "row {y}");
+        assert_eq!(h.cell(y, 0).ch, ' ', "row {y}");
+    }
+    // The name bold in the text colour; Claude's icon, the spinner and the line in their own.
+    let name = h.cell(PANEL, 5);
+    assert_eq!((name.ch, name.fg, name.bold()), ('f', text, true));
+    assert_eq!((h.cell(PANEL, 2).ch, h.cell(PANEL, 2).fg), ('✻', claude));
+    assert_eq!(h.cell(PANEL, 25).fg, accent);
+    let line = h.cell(PANEL + 1, 5);
+    assert_eq!((line.ch, line.fg, line.bold()), ('t', muted, false));
+    h.capture("filled-active-activity");
+
+    // The agent waits: its mark and its line turn to the warning colour, on the same shade.
+    event(&h, terminal, AgentStatus::Waiting, "s1");
+    wait_status(&h, "the waiting mark", |c| c == '!');
+    wait_until("the warning line", TIMEOUT, || {
+        h.cell(PANEL + 1, 5).fg == warning
+    });
+    assert_eq!(h.cell(PANEL, 25).fg, warning);
+    assert!((0..29).all(|x| h.cell(PANEL + 1, x).bg == selected));
+    h.capture("filled-active-waiting");
+
+    // Collapsed: the terminal's entry is the selected one, with its mark in its own colour.
+    h.send_keys("\x1b[<0;2;2M\x1b[<0;2;2m");
+    wait_until("the collapsed strip", TIMEOUT, || {
+        h.separator_column(0) == Some(9) && h.cell(SPACE, 0).ch == '┃'
+    });
+    assert!((0..10).all(|x| h.cell(SPACE, x).bg == selected));
+    assert!(h.is_background(h.cell(SPACE, 10).bg));
+    assert_eq!(h.cell(SPACE, 0).fg, accent);
+    assert_eq!((h.cell(SPACE, 3).ch, h.cell(SPACE, 3).fg), ('!', warning));
+    let number = h.cell(SPACE, 6);
+    assert_eq!((number.ch, number.fg, number.bold()), ('1', text, true));
+    assert!((0..10).all(|x| h.cell(PANEL, x).bg == panel));
+    h.capture("filled-collapsed-active");
 }
 
 #[test]
@@ -359,20 +445,20 @@ fn hook_events_show_working_and_waiting_and_typing_answers() {
     event(&h, terminal, AgentStatus::Working, "s1");
     wait_status(&h, "the working spinner", is_spinner);
     wait_until("the spinner slot and the agent's icon", TIMEOUT, || {
-        rows(&h).get(3).is_some_and(|row| {
+        rows(&h).get(PANEL).is_some_and(|row| {
             let chars: Vec<char> = row.chars().collect();
             chars.get(25).is_some_and(|c| is_spinner(*c))
                 && chars
-                    .get(0..4)
-                    .is_some_and(|s| s.iter().collect::<String>() == " ✻  ")
+                    .get(0..5)
+                    .is_some_and(|s| s.iter().collect::<String>() == "  ✻  ")
         })
     });
     event(&h, terminal, AgentStatus::Waiting, "s1");
     wait_status(&h, "the waiting mark", |c| c == '!');
     wait_until("the mark and the agent's icon", TIMEOUT, || {
         rows(&h)
-            .get(3)
-            .is_some_and(|row| row.starts_with(" ✻  ") && row.chars().nth(25) == Some('!'))
+            .get(PANEL)
+            .is_some_and(|row| row.starts_with("  ✻  ") && row.chars().nth(25) == Some('!'))
     });
     h.capture("waiting");
     let agent = agent_json(&h);
@@ -397,19 +483,36 @@ fn a_grid_title_shows_the_glyph_and_the_agent() {
     h.send_keys("claude\r");
     h.wait_for_text("agent-ready", TIMEOUT);
     let terminal = terminal_id(&h);
-    // A second terminal turns the panel into a grid with borders and titles.
+    // A second terminal turns the panel into a grid with a title row per terminal.
     h.send_bytes(PREFIX);
     h.send_keys("t");
-    wait_until("a grid", TIMEOUT, || {
-        rows(&h).iter().any(|r| r.contains('╭'))
-    });
+    h.wait_for_tiles(2, TIMEOUT);
     event(&h, terminal, AgentStatus::Waiting, "s1");
+    // The agent's icon, its kind and the name, and the status mark at the row's right end.
     wait_until("the title", TIMEOUT, || {
-        rows(&h).iter().any(|r| r.contains("!  claude · "))
+        h.tile(1)
+            .is_some_and(|t| t.title.starts_with("1 ✻  claude · ") && t.title.ends_with(" !"))
     });
     h.capture("grid-title");
-    // The other terminal keeps its number.
-    assert!(rows(&h).iter().any(|r| r.contains(" 2 · ")));
+    use alacritty_terminal::vte::ansi::{Color, Rgb};
+    let tile = h.tile(1).unwrap();
+    let (row, col, width) = tile.title_row();
+    // The mark's slot ends two columns before the row's end, and is bold in the warning
+    // colour; the icon is Claude's orange.
+    let mark = h.cell(row, col + width - 4);
+    assert_eq!(mark.ch, '!');
+    assert!(mark.bold(), "{mark:?}");
+    assert_eq!(h.text_at(row, col + width - 3, 3), "   ");
+    assert_eq!(
+        h.cell(row, col + 4).fg,
+        Color::Spec(Rgb {
+            r: 0xd9,
+            g: 0x77,
+            b: 0x57
+        })
+    );
+    // The other terminal has its program's icon and no mark.
+    assert_eq!(h.tile(2).unwrap().title, "2 ❯  sh");
 }
 
 /// Opens a second panel (it takes focus) and returns the names of the project and of the
@@ -420,7 +523,7 @@ fn inactive_first_panel(h: &mut Harness) -> (String, String, TerminalId) {
     h.send_keys("c");
     // The first panel's agent may have a line under it, which moves the second panel down.
     wait_until("a second panel", TIMEOUT, || {
-        !h.is_active_row(3) && (h.is_active_row(4) || h.is_active_row(5))
+        !h.is_active_row(PANEL) && (h.is_active_row(PANEL + 1) || h.is_active_row(PANEL + 2))
     });
     let out = h.run_deck(&["ls", "--json"]);
     let doc: Value = serde_json::from_str(&support::stdout(&out)).unwrap();
@@ -481,16 +584,19 @@ fn an_agent_that_needs_you_in_another_panel_is_marked_counted_and_notified() {
     event(&h, terminal, AgentStatus::Working, "s1");
     event(&h, terminal, AgentStatus::Waiting, "s1");
     wait_until("the unseen mark", TIMEOUT, || {
-        rows(&h).get(3).is_some_and(|row| row.contains(" •"))
+        rows(&h).get(PANEL).is_some_and(|row| row.contains(" •"))
     });
     h.capture("attention");
     // The panel was named after the agent's first prompt by the events.
     let panel = panel_name(&h);
     assert_eq!(panel, "refactor the layout engine");
-    let row = rows(&h)[3].clone();
+    let row = rows(&h)[PANEL].clone();
     // The sidebar cuts the long name to its width.
-    assert!(row.starts_with(" ✻  refactor the lay"), "{row}");
-    assert!(h.cell(3, 4).bold(), "the name of an unseen panel is bold");
+    assert!(row.starts_with("  ✻  refactor the la"), "{row}");
+    assert!(
+        h.cell(PANEL, 5).bold(),
+        "the name of an unseen panel is bold"
+    );
 
     let body = format!("claude needs you · {project} › {panel}");
     let expected = format!("\x1b]9;{body}\x07");
@@ -505,7 +611,7 @@ fn an_agent_that_needs_you_in_another_panel_is_marked_counted_and_notified() {
     h.send_keys("1");
     wait_until("the mark gone", TIMEOUT, || {
         let r = rows(&h);
-        r.get(3).is_some_and(|row| !row.contains('•')) && h.is_active_row(3)
+        r.get(PANEL).is_some_and(|row| !row.contains('•')) && h.is_active_row(PANEL)
     });
     assert_eq!(status_cell(&h), Some('!'));
     h.capture("attention-seen");
@@ -548,7 +654,7 @@ fn a_system_notification_opens_its_panel_when_clicked() {
         .env_remove("SSH_TTY")
         .env("DECK_TEST_AGENT_POLL_MS", "100")
         .deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h.send_keys("claude\r");
     h.wait_for_text("agent-ready", TIMEOUT);
     let (project, _, terminal) = inactive_first_panel(&mut h);
@@ -558,7 +664,7 @@ fn a_system_notification_opens_its_panel_when_clicked() {
     event(&h, terminal, AgentStatus::Waiting, "s1");
     // The click ran `deck focus` on the agent's terminal: its panel is the active one again.
     wait_until("the agent's panel opened by the click", TIMEOUT, || {
-        h.is_active_row(3)
+        h.is_active_row(PANEL)
     });
     h.capture("system-notification-opened");
     let notified = fs::read_to_string(&record).unwrap();
@@ -615,7 +721,7 @@ fn a_notification_macos_refuses_is_shown_by_the_terminal() {
         .env_remove("SSH_TTY")
         .env("DECK_TEST_AGENT_POLL_MS", "100")
         .deck();
-    h.wait_for_text("│$", TIMEOUT);
+    h.wait_for_shell(TIMEOUT);
     h.send_keys("claude\r");
     h.wait_for_text("agent-ready", TIMEOUT);
     let (project, _, terminal) = inactive_first_panel(&mut h);
@@ -623,9 +729,7 @@ fn a_notification_macos_refuses_is_shown_by_the_terminal() {
     h.send_bytes(b"\x1b[O");
     h.send_bytes(PREFIX);
     h.send_keys("t");
-    wait_until("a grid", TIMEOUT, || {
-        rows(&h).iter().any(|r| r.contains('╭'))
-    });
+    wait_until("a grid", TIMEOUT, || h.tiles().len() == 2);
 
     let before = h.raw_output().len();
     event(&h, terminal, AgentStatus::Working, "s1");
@@ -650,11 +754,11 @@ fn a_notification_macos_refuses_is_shown_by_the_terminal() {
             "the next focus gain jumps",
         ],
     );
-    assert!(!h.is_active_row(3));
+    assert!(!h.is_active_row(PANEL));
 
     // The terminal's notification is clicked, whenever: the outer terminal gains focus.
     h.send_bytes(b"\x1b[I");
-    wait_until("the agent's panel", TIMEOUT, || h.is_active_row(3));
+    wait_until("the agent's panel", TIMEOUT, || h.is_active_row(PANEL));
     wait_logged(&h, &[&of, "the terminal got focus back, jumped to"]);
 }
 
@@ -673,7 +777,7 @@ fn notify_bell_rings_and_none_stays_silent() {
             .env("PATH", &path)
             .env("DECK_TEST_AGENT_POLL_MS", "100")
             .deck();
-        h.wait_for_text("│$", TIMEOUT);
+        h.wait_for_shell(TIMEOUT);
         h.send_keys("claude\r");
         h.wait_for_text("agent-ready", TIMEOUT);
         let (_, _, terminal) = inactive_first_panel(&mut h);
@@ -682,7 +786,7 @@ fn notify_bell_rings_and_none_stays_silent() {
         event(&h, terminal, AgentStatus::Working, "s1");
         event(&h, terminal, AgentStatus::Idle, "s1");
         wait_until("the unseen mark", TIMEOUT, || {
-            rows(&h).get(3).is_some_and(|row| row.contains(" •"))
+            rows(&h).get(PANEL).is_some_and(|row| row.contains(" •"))
         });
         let written = written_since(&h, before);
         assert_eq!(contains(&written, b"\x07"), rings, "{mode}: {written:?}");
@@ -703,7 +807,7 @@ fn the_active_panel_alerts_only_after_the_outer_terminal_lost_focus() {
     event(&h, terminal, AgentStatus::Waiting, "s1");
     wait_status(&h, "the waiting mark", |c| c == '!');
     // Looking at it: no mark, no notification.
-    assert!(!rows(&h)[3].contains('•'));
+    assert!(!rows(&h)[PANEL].contains('•'));
     assert!(!contains(&written_since(&h, before), b"\x1b]9;"));
 
     // Focus out, then in: only the unfocused one notifies. A new terminal (a grid appears)
@@ -712,19 +816,19 @@ fn the_active_panel_alerts_only_after_the_outer_terminal_lost_focus() {
     h.send_bytes(b"\x1b[O");
     h.send_bytes(PREFIX);
     h.send_keys("t");
-    wait_until("a grid", TIMEOUT, || {
-        rows(&h).iter().any(|r| r.contains('╭'))
-    });
+    wait_until("a grid", TIMEOUT, || h.tiles().len() == 2);
     let before = h.raw_output().len();
     event(&h, terminal, AgentStatus::Working, "s1");
     event(&h, terminal, AgentStatus::Idle, "s1");
-    wait_until("the unseen mark", TIMEOUT, || rows(&h)[3].contains(" •"));
+    wait_until("the unseen mark", TIMEOUT, || {
+        rows(&h)[PANEL].contains(" •")
+    });
     assert!(contains(
         &written_since(&h, before),
         b"\x1b]9;claude finished"
     ));
     h.send_bytes(b"\x1b[I");
-    wait_until("the mark gone", TIMEOUT, || !rows(&h)[3].contains('•'));
+    wait_until("the mark gone", TIMEOUT, || !rows(&h)[PANEL].contains('•'));
 }
 
 #[test]
@@ -737,27 +841,27 @@ fn coming_back_to_the_outer_terminal_after_an_alert_shows_the_panel() {
     // A second panel to be in while the agent finishes.
     h.send_bytes(PREFIX);
     h.send_keys("c");
-    wait_until("the second panel", TIMEOUT, || h.is_active_row(5));
+    wait_until("the second panel", TIMEOUT, || h.is_active_row(PANEL + 2));
 
     // Focus out; the new terminal (a grid appears) is the sync point, as in the test above.
     h.send_bytes(b"\x1b[O");
     h.send_bytes(PREFIX);
     h.send_keys("t");
-    wait_until("a grid", TIMEOUT, || {
-        rows(&h).iter().any(|r| r.contains('╭'))
-    });
+    wait_until("a grid", TIMEOUT, || h.tiles().len() == 2);
     let before = h.raw_output().len();
     event(&h, terminal, AgentStatus::Working, "s1");
     event(&h, terminal, AgentStatus::Idle, "s1");
-    wait_until("the unseen mark", TIMEOUT, || rows(&h)[3].contains(" •"));
+    wait_until("the unseen mark", TIMEOUT, || {
+        rows(&h)[PANEL].contains(" •")
+    });
     wait_until("the notification", TIMEOUT, || {
         contains(&written_since(&h, before), b"\x1b]9;claude finished")
     });
-    assert!(h.is_active_row(5));
+    assert!(h.is_active_row(PANEL + 2));
 
     // The notification is clicked: the outer terminal gains focus.
     h.send_bytes(b"\x1b[I");
-    wait_until("the agent's panel", TIMEOUT, || h.is_active_row(3));
+    wait_until("the agent's panel", TIMEOUT, || h.is_active_row(PANEL));
     h.capture("alert-jump");
 }
 
@@ -798,39 +902,37 @@ fn the_jump_cycles_waiting_agents_then_unseen_idle_ones_then_flashes() {
     event(&h, ids[0], AgentStatus::Waiting, "s");
     event(&h, ids[1], AgentStatus::Idle, "s");
     event(&h, ids[2], AgentStatus::Waiting, "s");
-    // Each panel row has its agent's line under it: the panels are on rows 3, 5 and 7.
+    // Each panel row has its agent's line under it: the panels are on rows 4, 6 and 8.
     let waiting = |h: &Harness, row: usize| {
         rows(h)
             .get(row)
             .is_some_and(|r| r.chars().nth(25) == Some('!'))
     };
-    wait_until("two waiting", TIMEOUT, || waiting(&h, 3) && waiting(&h, 7));
+    wait_until("two waiting", TIMEOUT, || {
+        waiting(&h, PANEL) && waiting(&h, PANEL + 4)
+    });
 
     // From the third panel (active): wraps to the first, then back to the third.
     h.send_bytes(PREFIX);
     h.send_keys("a");
-    wait_until("the first panel", TIMEOUT, || h.is_active_row(3));
+    wait_until("the first panel", TIMEOUT, || h.is_active_row(PANEL));
     h.capture("jump");
     h.send_bytes(PREFIX);
     h.send_keys("a");
-    wait_until("the third panel", TIMEOUT, || h.is_active_row(7));
+    wait_until("the third panel", TIMEOUT, || h.is_active_row(PANEL + 4));
 
     // Nobody waits any more: the unseen idle panel, then the flash.
     event(&h, ids[0], AgentStatus::Working, "s");
     event(&h, ids[2], AgentStatus::Working, "s");
     wait_until("no one waiting", TIMEOUT, || {
-        !waiting(&h, 3) && !waiting(&h, 7)
+        !waiting(&h, PANEL) && !waiting(&h, PANEL + 4)
     });
     h.send_bytes(PREFIX);
     h.send_keys("a");
-    wait_until("the idle panel", TIMEOUT, || h.is_active_row(5));
+    wait_until("the idle panel", TIMEOUT, || h.is_active_row(PANEL + 2));
     h.send_bytes(PREFIX);
     h.send_keys("a");
-    wait_until("the flash", TIMEOUT, || {
-        rows(&h)
-            .last()
-            .is_some_and(|b| b.contains("no agent needs you"))
-    });
+    h.wait_for_toast("no agent needs you", TIMEOUT);
     h.capture("jump-none");
 }
 
@@ -853,11 +955,11 @@ fn a_collapsed_project_shows_how_many_of_its_panels_wait() {
     h.send_bytes(b"\x1b[D");
     // The folded project row shows the badge, selected or not.
     wait_until("the badge", TIMEOUT, || {
-        rows(&h).get(2).is_some_and(|r| r.contains(" !1"))
+        rows(&h).get(SPACE).is_some_and(|r| r.contains(" !1"))
     });
     h.send_keys("\x1b");
     wait_until("the badge", TIMEOUT, || {
-        rows(&h).get(2).is_some_and(|r| r.contains(" !1"))
+        rows(&h).get(SPACE).is_some_and(|r| r.contains(" !1"))
     });
     h.capture("collapsed-badge");
 }

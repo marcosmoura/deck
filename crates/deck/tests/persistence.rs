@@ -191,7 +191,7 @@ fn prefixed(h: &mut Harness, key: &str) {
 fn add_terminals(h: &mut Harness, up_to: usize) {
     for count in 2..=up_to {
         prefixed(h, "t");
-        h.wait_for_text(&format!("╭─ {count} · "), TIMEOUT);
+        h.wait_for_tiles(count, TIMEOUT);
     }
 }
 
@@ -202,33 +202,31 @@ fn the_sessions_panels_and_grid_come_back_after_kill_server() {
     // Panel 1 has one terminal, the second three, a renamed third five. New panels are
     // named after their shell at once.
     prefixed(&mut h, "c");
+    // The sidebar's list starts on row 3 with the space; its panels follow.
     wait_until("a second panel", TIMEOUT, || {
-        h.is_active_row(4)
-            && h.screen_text()
-                .lines()
-                .nth(4)
-                .is_some_and(|r| r.starts_with(" ❯  sh"))
+        h.is_active_row(5) && h.rows().get(5).is_some_and(|r| r.starts_with("  ❯  sh"))
     });
     add_terminals(&mut h, 3);
     prefixed(&mut h, "c");
     wait_until("a third panel", TIMEOUT, || {
         // The second panel's three terminals have rows under it.
-        h.is_active_row(8)
-            && h.screen_text()
-                .lines()
-                .nth(8)
-                .is_some_and(|r| r.starts_with(" ❯  sh"))
+        h.is_active_row(9) && h.rows().get(9).is_some_and(|r| r.starts_with("  ❯  sh"))
     });
     add_terminals(&mut h, 5);
-    prefixed(&mut h, ",");
+    prefixed(&mut h, "r");
     h.send_keys("\x15build\r");
-    h.wait_for_active_row(" ❯  build", TIMEOUT);
+    // Five terminals: the grid layout icon.
+    h.wait_for_active_row("  ⊞  build", TIMEOUT);
     let other = h.run_deck(&["new", "other", "-d"]);
     assert!(other.status.success(), "{}", stderr(&other));
     wait_until("the grid to settle", TIMEOUT, || {
-        let screen = h.screen_text();
         // Every shell has drawn its prompt, or `before` is a half-drawn screen.
-        screen.matches('╭').count() >= 5 && screen.matches("│$").count() >= 5
+        let tiles = h.tiles();
+        tiles.len() == 5
+            && tiles.iter().all(|t| {
+                let (top, left, _, height) = t.inner();
+                (top..top + height).any(|row| h.text_at(row, left, 1) == "$")
+            })
     });
     let before = h.screen_text();
     h.capture("before");
@@ -367,7 +365,7 @@ fn a_corrupt_state_file_is_set_aside_and_the_client_shows_a_notice() {
     let h = deck_after_seed(SIZE);
     seed(h.home(), "{ not json");
     release(&h);
-    h.wait_for_text("previous state could not be read", TIMEOUT);
+    h.wait_for_toast("previous state could not be read", TIMEOUT);
     h.wait_for_text("$", TIMEOUT);
     h.capture("notice");
     let aside = fs::read_dir(h.home().path().join("state"))
@@ -422,7 +420,7 @@ fn a_program_that_is_gone_is_reported_in_a_notice() {
         )]),
     );
     release(&h);
-    h.wait_for_text("/nonexistent/deck-prog", TIMEOUT);
+    h.wait_for_toast("/nonexistent/deck-prog", TIMEOUT);
     h.wait_for_text("$", TIMEOUT);
     h.capture("missing-program");
 }
@@ -574,7 +572,7 @@ fn a_new_terminal_opens_in_the_directory_of_the_focused_one() {
     let tmp = fs::canonicalize("/tmp").unwrap();
     wait_saved_cwd(h.home(), &tmp);
     prefixed(&mut h, "t");
-    h.wait_for_text("╭─ 2 · ", TIMEOUT);
+    h.wait_for_tiles(2, TIMEOUT);
     expect_in(&mut h, &tmp, "inherited");
     h.capture("new-terminal-in-tmp");
 }

@@ -136,30 +136,54 @@ fn a_placed_image_shows_as_placeholder_cells_over_an_outer_image() {
 }
 
 #[test]
-fn a_placement_is_clipped_at_the_terminals_border() {
+fn a_placement_is_clipped_at_the_terminals_last_column() {
     let size = (100, 24);
     let mut h = ghostty(size);
     prefixed(&mut h, "t");
-    wait_until("the second terminal", TIMEOUT, || {
-        h.screen_text().contains("╭─ 2 · ")
-    });
-    h.wait_for_text("$", TIMEOUT);
-    // Wider than the terminal's 48 columns.
+    let tiles = h.wait_for_tiles(2, TIMEOUT);
+    // The placeholder cells under the title rows, whose icons are images too.
+    let image = |h: &Harness| -> Vec<Cell> {
+        placeholders(h, size)
+            .into_iter()
+            .filter(|c| c.row > 1)
+            .collect()
+    };
+    // Terminal 2 is focused: columns 51 to 99, up to the window's edge. The image is wider
+    // than its 49 columns.
+    let (_, left, width, _) = tiles[1].inner();
+    assert_eq!((left, width), (51, 49));
     show(&mut h, 7, 60, 2);
-    let cells = wait_for_placeholders(&h, size, 96);
+    wait_until("the image", TIMEOUT, || image(&h).len() >= 2 * width);
+    let cells = image(&h);
+    assert_eq!(cells.len(), 2 * width, "two rows of the terminal's width");
     let first = cells[0];
-    let border = 99;
-    let last = cells.iter().map(|c| c.col).max().unwrap();
-    assert_eq!(last, border - 1, "the image stops at the border");
-    assert!(cells.iter().all(|c| c.col < border));
+    assert_eq!(cells.iter().map(|c| c.col).min(), Some(left));
+    assert_eq!(cells.iter().map(|c| c.col).max(), Some(left + width - 1));
+    // The gap column and the other terminal are untouched.
     for row in first.row..first.row + 2 {
-        assert_eq!(h.cell(row, border).ch, '│', "row {row}");
-        assert_eq!(h.cell(row, border).fg, h.cell(first.row - 1, border).fg);
+        assert_eq!(h.cell(row, left - 1).ch, ' ', "row {row}");
     }
-    // The other terminal's border is untouched too.
-    assert!(cells.iter().all(|c| c.col > 50));
     let path = h.capture("clipped");
     assert!(path.exists());
+
+    // Terminal 1 ends at the gap: an image there stops in the column before it.
+    prefixed(&mut h, "\x1b[D");
+    h.wait_for_focused_tile(1, TIMEOUT);
+    let (_, left, width, _) = tiles[0].inner();
+    assert_eq!((left, width), (2, 47));
+    show(&mut h, 8, 60, 2);
+    let in_one =
+        |h: &Harness| -> Vec<Cell> { image(h).into_iter().filter(|c| c.col < 50).collect() };
+    wait_until("the image in terminal 1", TIMEOUT, || {
+        in_one(&h).len() >= 2 * width
+    });
+    let cells = in_one(&h);
+    assert_eq!(cells.len(), 2 * width);
+    assert_eq!(cells.iter().map(|c| c.col).max(), Some(48));
+    for row in cells[0].row..cells[0].row + 2 {
+        assert_eq!(h.cell(row, 49).ch, ' ', "the gap on row {row}");
+    }
+    h.capture("clipped-at-the-gap");
 }
 
 #[test]
@@ -256,10 +280,11 @@ fn a_dialog_over_the_image_covers_its_cells_and_closing_it_shows_them_again() {
     let before = wait_for_placeholders(&h, SIZE, 1560).len();
     assert!(before > 1000, "{before}");
     prefixed(&mut h, "?");
-    h.wait_for_text("Help", TIMEOUT);
-    let covered = placeholders(&h, SIZE).len();
-    assert!(covered < before, "{covered} of {before}");
-    h.capture("under-help");
+    h.wait_for_text("Search commands", TIMEOUT);
+    wait_until("the palette over the image", TIMEOUT, || {
+        placeholders(&h, SIZE).len() < before
+    });
+    h.capture("under-palette");
     h.send_bytes(b"\x1b");
     wait_until("the cells back", TIMEOUT, || {
         placeholders(&h, SIZE).len() == before

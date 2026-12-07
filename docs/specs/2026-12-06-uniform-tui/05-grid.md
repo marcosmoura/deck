@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 05 — Title rows and gaps in place of boxes
@@ -112,22 +112,22 @@ The exact cells: `term_title` in [reference/mock.py](reference/mock.py); the mai
 
 ## Acceptance criteria
 
-- [ ] In a panel with two terminals side by side in an area `w` columns wide, the PTYs are
+- [x] In a panel with two terminals side by side in an area `w` columns wide, the PTYs are
       `floor(w / 2) − 1` and `w − floor(w / 2)` columns wide and one row shorter than the area;
       with one terminal the PTY is the whole area.
-- [ ] No border is drawn. Each terminal of a panel with several has its title row; the focused
+- [x] No border is drawn. Each terminal of a panel with several has its title row; the focused
       one has the `element` background, the `┃` bar and a bold name, the others `panel` and
       `muted`.
-- [ ] An agent's title row shows its icon in its brand colour, `<kind> · <name>` and its status
+- [x] An agent's title row shows its icon in its brand colour, `<kind> · <name>` and its status
       mark at the right; a kept terminal that exited shows ` · exited <code>`.
-- [ ] Dragging the gap column resizes the columns and dragging a title row resizes the rows; a
+- [x] Dragging the gap column resizes the columns and dragging a title row resizes the rows; a
       click on a title row focuses its terminal.
-- [ ] The daemon and the client compute the same inner rects, and a
+- [x] The daemon and the client compute the same inner rects, and a
       program's output fills its terminal to the gap and to the area's bottom row.
-- [ ] The bordered look draws the rule and the `│` gap in the same cells.
-- [ ] `docs/features/layout.md`, `docs/features/agents.md` (grid titles) and
+- [x] The bordered look draws the rule and the `│` gap in the same cells.
+- [x] `docs/features/layout.md`, `docs/features/agents.md` (grid titles) and
       `docs/architecture.md` (Layout, Protocol) describe the above.
-- [ ] `just check` passes.
+- [x] `just check` passes.
 
 ## Tests
 
@@ -153,7 +153,11 @@ The exact cells: `term_title` in [reference/mock.py](reference/mock.py); the mai
   daemon of the new version first lay a panel out.
 - DECK-59's `layout::agent_split` is specified against the old `inner(rect, n)`; that spec is
   updated after this one is approved (the overview's Affected docs).
-- The live-upgrade path already handles a protocol version change.
+- A live upgrade hands the new daemon each terminal's old size, computed with the border rule.
+  The new daemon lays every adopted session out again (`apply_sizes` at the end of `adopt`), so
+  the PTYs have the new inner sizes before the first client attaches.
 - This part touches four crates. If it runs long, requirements 9 and 10 (the title row's mouse
   and the dragged states) can be finished in a follow-up commit of the same part; say so in the
   report rather than cutting tests.
+- Part 13 changes this geometry: padding around and between terminals, a gap row, the title row
+  no longer a boundary.

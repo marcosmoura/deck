@@ -37,6 +37,25 @@ mod text_path {
     }
 }
 
+mod text_paths {
+    use std::path::PathBuf;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    /// A path that is not UTF-8 is left out: as text it would name another directory.
+    pub fn serialize<S: Serializer>(v: &[PathBuf], s: S) -> Result<S::Ok, S::Error> {
+        let all: Vec<&str> = v.iter().filter_map(|p| p.to_str()).collect();
+        all.serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+        Ok(Vec::<String>::deserialize(d)?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect())
+    }
+}
+
 mod opt_text_path {
     use std::path::PathBuf;
 
@@ -59,6 +78,10 @@ pub struct StateFile {
     /// Sessions that were attached, least recently first.
     pub last_attached: Vec<SessionId>,
     pub sessions: Vec<SessionState>,
+    /// The roots of the last spaces created, most recent first, without repeats: what the
+    /// directory picker's recent list shows. A file from before it has none.
+    #[serde(default, with = "text_paths")]
+    pub recent_roots: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +295,29 @@ fn unique_name(base: &str, taken: &HashSet<String>) -> String {
     }
 }
 
+/// The most roots [`StateFile::recent_roots`] keeps.
+pub const MAX_RECENT_ROOTS: usize = 20;
+
+/// Puts `root` first in the recent roots `list`, drops its earlier place, and keeps the
+/// first [`MAX_RECENT_ROOTS`].
+pub fn remember_root(list: &mut Vec<PathBuf>, root: PathBuf) {
+    list.retain(|r| *r != root);
+    list.insert(0, root);
+    list.truncate(MAX_RECENT_ROOTS);
+}
+
+/// A recent roots list read from a file: repeats after the first and roots past
+/// [`MAX_RECENT_ROOTS`] are dropped, as are relative paths.
+pub fn clean_recent_roots(list: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in list {
+        if root.is_absolute() && !out.contains(&root) && out.len() < MAX_RECENT_ROOTS {
+            out.push(root);
+        }
+    }
+    out
+}
+
 impl StateFile {
     /// The file for these sessions. `next_id` is the next id to hand out; `last_attached`
     /// lists session ids, least recently attached first.
@@ -285,6 +331,7 @@ impl StateFile {
             next_id,
             last_attached,
             sessions: sessions.into_iter().map(SessionState::from_model).collect(),
+            recent_roots: Vec::new(),
         }
     }
 
@@ -668,6 +715,56 @@ mod tests {
         let old = r#"{"id":1,"program":null,"args":[],"env":[],"cwd":null}"#;
         let parsed: TerminalState = serde_json::from_str(old).unwrap();
         assert_eq!(parsed.agent, None);
+    }
+
+    #[test]
+    fn recent_roots_are_saved_and_a_file_without_them_loads() {
+        let mut file = StateFile::new(5, vec![], &sample());
+        file.recent_roots = vec![PathBuf::from("/w/deck ✓"), PathBuf::from("/")];
+        let text = serde_json::to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<StateFile>(&text).unwrap(), file);
+
+        let mut old = serde_json::to_value(&file).unwrap();
+        old.as_object_mut().unwrap().remove("recent_roots");
+        let parsed: StateFile = serde_json::from_value(old).unwrap();
+        assert!(parsed.recent_roots.is_empty());
+        assert_eq!(parsed.sessions, file.sessions);
+
+        // A root that is not UTF-8 is not saved.
+        use std::os::unix::ffi::OsStringExt;
+        let odd = PathBuf::from(OsString::from_vec(b"/w/\xff".to_vec()));
+        file.recent_roots = vec![PathBuf::from("/a"), odd, PathBuf::from("/b")];
+        let text = serde_json::to_string(&file).unwrap();
+        let parsed: StateFile = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed.recent_roots, [PathBuf::from("/a"), "/b".into()]);
+    }
+
+    #[test]
+    fn remembering_a_root_puts_it_first_once_and_keeps_twenty() {
+        let mut list = Vec::new();
+        for n in 0..25 {
+            remember_root(&mut list, PathBuf::from(format!("/r/{n}")));
+        }
+        assert_eq!(list.len(), MAX_RECENT_ROOTS);
+        assert_eq!(list[0], PathBuf::from("/r/24"));
+        assert_eq!(list[19], PathBuf::from("/r/5"));
+        remember_root(&mut list, PathBuf::from("/r/10"));
+        assert_eq!(list.len(), MAX_RECENT_ROOTS);
+        assert_eq!(list[0], PathBuf::from("/r/10"));
+        assert_eq!(list.iter().filter(|r| **r == list[0]).count(), 1);
+        assert_eq!(list[1], PathBuf::from("/r/24"));
+
+        let read: Vec<PathBuf> = ["/a", "/b", "/a", "rel"]
+            .iter()
+            .map(PathBuf::from)
+            .chain((0..30).map(|n| PathBuf::from(format!("/n/{n}"))))
+            .collect();
+        let clean = clean_recent_roots(read);
+        assert_eq!(clean.len(), MAX_RECENT_ROOTS);
+        assert_eq!(
+            clean[..3],
+            [PathBuf::from("/a"), "/b".into(), "/n/0".into()]
+        );
     }
 
     #[test]

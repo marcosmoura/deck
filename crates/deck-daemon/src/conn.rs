@@ -240,6 +240,7 @@ async fn dispatch(
         Ok(ClientMsg::Input { terminal, bytes }) => shared.input(cid, terminal, bytes),
         Ok(ClientMsg::Scroll { terminal, to }) => shared.scroll(cid, terminal, to),
         Ok(ClientMsg::Focus(focused)) => shared.focus(cid, focused),
+        Ok(ClientMsg::Colors(colors)) => shared.colors(cid, colors),
         Ok(ClientMsg::AlertLog(text)) => {
             // The client's words, cut and cleaned: a line of the log, never more.
             let text: String = text.chars().filter(|c| !c.is_control()).take(200).collect();
@@ -337,6 +338,10 @@ async fn dispatch(
         Ok(ClientMsg::Request(Request::ListAgentSessions { kind, limit })) => {
             // Answered when the listing is done, from its own task: never in order.
             shared.spawn_listing(cid, kind, limit, queue, waits);
+        }
+        Ok(ClientMsg::Request(Request::RecentRoots)) => {
+            // Answered when the roots are checked, from its own task: never in order.
+            shared.spawn_recent_roots(queue, waits);
         }
         Ok(ClientMsg::Request(Request::AgentEvent {
             terminal,

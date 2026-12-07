@@ -103,6 +103,7 @@ fn file(sessions: Vec<SessionState>) -> StateFile {
         next_id: 1,
         last_attached: vec![],
         sessions,
+        recent_roots: vec![],
     }
 }
 
@@ -455,6 +456,102 @@ async fn a_killed_session_stays_gone_and_the_last_one_saves_an_empty_state() {
     );
     let _home = daemon.wait_exit_keep().await;
     assert_eq!(read_state(&paths).unwrap().sessions.len(), 0);
+}
+
+/// The daemon's answer to `RecentRoots`, as the roots it holds, or `None` for another answer.
+async fn recent_roots(client: &mut Client) -> Option<Vec<PathBuf>> {
+    match client.request(Request::RecentRoots).await {
+        Response::RecentRoots { roots } => Some(roots),
+        _ => None,
+    }
+}
+
+/// The roots of the spaces created, by a client and through the CLI's request, most recent
+/// first, once each, at most 20; kept across a restart; a removed one left out of the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_roots_are_kept_in_order_and_survive_a_restart() {
+    let work = workdir();
+    let dir = |n: usize| work.path().join(format!("d{n}"));
+    for n in 0..22 {
+        fs::create_dir(dir(n)).unwrap();
+    }
+    let daemon = TestDaemon::start().await;
+    let mut client = Client::attach(&daemon.paths.socket, Attach::default()).await;
+    // The session's first space counts.
+    let start = client.view.as_ref().unwrap().projects[0].root.clone();
+    assert_eq!(recent_roots(&mut client).await, Some(vec![start.clone()]));
+    for (i, n) in [0, 1, 0].into_iter().enumerate() {
+        client
+            .action(Action::NewProject {
+                name: format!("p{i}"),
+                root: dir(n),
+            })
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        recent_roots(&mut client).await,
+        Some(vec![dir(0), dir(1), start.clone()])
+    );
+
+    // Through the CLI's request.
+    let mut control = Client::control(&daemon.paths.socket).await;
+    let Response::Created { .. } = control
+        .request(Request::NewProject {
+            session: client.view.as_ref().unwrap().id,
+            name: "cli".into(),
+            root: dir(2),
+            focus: false,
+        })
+        .await
+    else {
+        panic!("a space")
+    };
+    assert_eq!(
+        recent_roots(&mut control).await,
+        Some(vec![dir(2), dir(0), dir(1), start])
+    );
+
+    // The cap: 20, the oldest dropped.
+    for n in 3..22 {
+        client
+            .action(Action::NewProject {
+                name: format!("q{n}"),
+                root: dir(n),
+            })
+            .await
+            .unwrap();
+    }
+    let all: Vec<PathBuf> = (2..22).rev().map(dir).chain([dir(0)]).collect();
+    let all = all[..20].to_vec();
+    assert_eq!(recent_roots(&mut client).await, Some(all.clone()));
+    wait_saved(&daemon.paths, |f| f.recent_roots == all).await;
+    drop(client);
+    drop(control);
+
+    let home = daemon.stop_keep().await;
+    fs::remove_dir(dir(21)).unwrap();
+    let daemon = TestDaemon::start_on(home).await;
+    let mut control = Client::control(&daemon.paths.socket).await;
+    assert_eq!(recent_roots(&mut control).await, Some(all[1..].to_vec()));
+    // The gone one is still kept: it comes back with its directory. The restored session's
+    // space was not made again.
+    fs::create_dir(dir(21)).unwrap();
+    assert_eq!(recent_roots(&mut control).await, Some(all.clone()));
+    // A new session's space comes first.
+    let Response::Session { .. } = control
+        .request(Request::NewSession {
+            name: Some("other".into()),
+            cwd: dir(5),
+        })
+        .await
+    else {
+        panic!("a session")
+    };
+    let mut want = vec![dir(5)];
+    want.extend(all.into_iter().filter(|d| *d != dir(5)));
+    assert_eq!(recent_roots(&mut control).await, Some(want));
+    daemon.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
