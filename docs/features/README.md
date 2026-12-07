@@ -13,6 +13,7 @@ One page per feature, written by the work that ships it and kept current by ever
 - [Config](config.md): where `config.toml` lives, `deck config default`, `check` and `path`.
 - [Control API](control-api.md): `deck ls --json`, `new-space`, `new-panel`, `new-terminal`, `focus`, `close`, `rename-panel`, `--keep`, the `DECK_*` targets, the agent skill and `deck skills`.
 - [Agents](agents.md): the agent states and glyphs, detection by process, `[agents.<kind>] process`, hook events.
+- [Agent sidebar](agent-sidebar.md): the agent column beside each terminal whose agent has deck's hooks, `prefix i`, `[agent_sidebar]`, the 80-column rule, folding a section.
 - [Images](images.md): pictures from programs (`kitten icat`, yazi, chafa) in Ghostty and kitty, what shows elsewhere, the limits.
 - [Links](links.md): links programs print (OSC 8) and plain URLs and paths of existing files deck detects, opened with the outer terminal's own gesture, the dotted mark under every link, the URI check, links across wrapped rows, the file checks and their bounds.
 - [Compatibility](compatibility.md): what the differential suite covers and how deck differs from the reference emulator.

@@ -766,6 +766,8 @@ mod tests {
             keep: false,
             agent: None,
             busy: false,
+            info_hidden: false,
+            hooked: false,
         }
     }
 
@@ -778,6 +780,7 @@ mod tests {
             active_panel: Some(PanelId(sid + 2)),
             layout_viewport: None,
             attached_clients: 0,
+            agent_sidebar_width: None,
             projects: vec![ProjectView {
                 id: ProjectId(sid + 1),
                 name: "proj".into(),

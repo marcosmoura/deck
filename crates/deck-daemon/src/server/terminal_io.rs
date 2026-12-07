@@ -124,6 +124,8 @@ impl Shared {
 
     fn send(&self, terminal: TerminalId, bytes: Vec<u8>, paste: bool) -> Result<(), String> {
         let handle = self.live_terminal(terminal)?;
+        // Another program types: a driver that opens a subagent stops.
+        self.stop_opener(&handle);
         let wrap = paste
             && handle
                 .with_emu(|e| e.modes().has(Modes::BRACKETED_PASTE))
@@ -134,6 +136,7 @@ impl Shared {
 
     fn send_keys(&self, terminal: TerminalId, keys: &[keys::KeySpec]) -> Result<(), String> {
         let handle = self.live_terminal(terminal)?;
+        self.stop_opener(&handle);
         let modes = handle
             .with_emu(|e| e.modes())
             .ok_or_else(|| format!("no terminal {terminal}"))?;

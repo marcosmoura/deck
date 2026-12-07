@@ -121,6 +121,7 @@ fn app() -> App {
         active_panel: Some(PanelId(1)),
         layout_viewport: Some(SIZE),
         attached_clients: 0,
+        agent_sidebar_width: None,
         projects: vec![project(1, "bench", false, vec![p])],
     };
     let mut a = App::new(&deck_core::config::Config::default(), SIZE, &[]);

@@ -1,0 +1,17 @@
+
+[0;38;2;249;226;175m─────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+ [0;1;38;2;249;226;175mAccessing[0m [0;1;38;2;249;226;175mworkspace:[0m
+
+ [0;1m/home/sample-user1/.cache/deck-rec2/usage-dir[0m
+
+ Quick safety check: Is this a project you created or one you trust? (Like your own code, a well-known open
+ source project, or work from your team). If not, take a moment to review what's in this folder first.
+
+ Claude Code'll be able to read, edit, and execute files here.
+
+ [0;38;2;166;173;200mSecurity guide[0m
+
+ [0;38;2;180;190;254m❯[0m [0;38;2;180;190;254mNo,[0m [0;38;2;180;190;254mexit[0m
+   Yes, I trust this folder
+
+ [0;38;2;166;173;200mEnter[0m [0;38;2;166;173;200mto[0m [0;38;2;166;173;200mconfirm[0m [0;38;2;166;173;200m·[0m [0;38;2;166;173;200mEsc[0m [0;38;2;166;173;200mto[0m [0;38;2;166;173;200mcancel[0m

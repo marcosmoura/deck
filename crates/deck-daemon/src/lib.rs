@@ -97,6 +97,12 @@ pub const TEST_AGENT_POLL_VAR: &str = "DECK_TEST_AGENT_POLL_MS";
 /// Shortens the interval of the stats log line, in milliseconds.
 pub const TEST_STATS_LOG_VAR: &str = "DECK_TEST_STATS_LOG_MS";
 
+/// The hidden variable that keeps the daemon from running the agents' usage commands (set it
+/// to `1`). The end-to-end harness sets it: its daemon has the developer's `PATH` and `HOME`,
+/// and no test may run their own `claude` with their login. A test of the usage commands
+/// removes it and puts a fake agent on its `PATH`.
+pub const TEST_NO_USAGE_VAR: &str = "DECK_TEST_NO_USAGE";
+
 /// The hidden variable that makes the daemon leak one file descriptor for every terminal it
 /// starts (set it to `1`), so the stress suite can check that it catches a leak.
 pub const TEST_LEAK_FD_VAR: &str = "DECK_TEST_LEAK_FD";
@@ -182,6 +188,9 @@ pub struct Options {
     pub waiters: Arc<AtomicUsize>,
     /// Counts what the agent-session listings read, for tests.
     pub listing: Arc<ListingStats>,
+    /// Whether the agents' usage commands may run. Tests of other things turn it off
+    /// ([`TEST_NO_USAGE_VAR`]), so none runs the developer's own agent with their login.
+    pub usage: bool,
     /// The control the embedder's signal handlers use for live upgrades. When set, the
     /// daemon keeps `deck.handoff` and upgrades itself when asked.
     pub upgrade: Option<Upgrade>,
@@ -206,6 +215,7 @@ impl Default for Options {
             stats_log: STATS_LOG,
             waiters: Arc::default(),
             listing: Arc::default(),
+            usage: true,
             upgrade: None,
             adopt: None,
             handoff_test: HandoffTest::default(),
@@ -236,6 +246,9 @@ impl Options {
         }
         if let Some(ms) = env(TEST_STATS_LOG_VAR).and_then(|v| v.parse::<u64>().ok()) {
             options.stats_log = Duration::from_millis(ms.max(10));
+        }
+        if env(TEST_NO_USAGE_VAR).is_some_and(|v| v == "1") {
+            options.usage = false;
         }
         if env(TEST_EXEC_FAIL_VAR).is_some_and(|v| v == "1") {
             options.handoff_test.exec_fail = true;
@@ -393,6 +406,9 @@ impl Daemon {
             },
             options.waiters,
         );
+        // No click of an earlier daemon is ever replayed to a plugin.
+        shared.empty_open_dir();
+        shared.set_usage(options.usage, server::USAGE_TIMEOUT);
         if let Some(why) = adopt_error {
             shared.notify(
                 NoticeLevel::Error,
@@ -456,6 +472,9 @@ impl Daemon {
                 }
             }
         };
+        // The terminals that are hooked already (adopted through an upgrade) answer nothing
+        // until their agent's next answer: one usage run per source they show, now.
+        shared.usage_kickoff();
         let upgrade = options.upgrade.clone();
         let inherited = {
             let (lock, state_lock) = locks.raw_fds();
@@ -655,5 +674,15 @@ mod tests {
             Options::from_lookup(&|_| None).protocol_version,
             PROTOCOL_VERSION
         );
+    }
+
+    #[test]
+    fn the_usage_commands_are_on_unless_a_test_turns_them_off() {
+        assert!(Options::default().usage);
+        assert!(Options::from_lookup(&|_| None).usage);
+        let value =
+            |v: &'static str| move |name: &str| (name == TEST_NO_USAGE_VAR).then(|| v.to_string());
+        assert!(!Options::from_lookup(&value("1")).usage);
+        assert!(Options::from_lookup(&value("0")).usage);
     }
 }

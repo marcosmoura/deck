@@ -63,39 +63,40 @@ Every message deck shows (`no binding for z`, `Copied 3 lines`, a refusal from t
 
 Pressed after the prefix.
 
-| Action               | Default     | What it does                                                                                                                                                   |
-| -------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `detach`             | `d`         | Detach from the session ([sessions](sessions.md))                                                                                                              |
-| `sessions`           | `S`         | Open the session picker ([sessions](sessions.md#switching-sessions))                                                                                           |
-| `rename_session`     | unbound     | Rename the session you are in                                                                                                                                  |
-| `restore`            | `u`         | Open the [restore dialog](agents.md#the-restore-dialog): resume an agent session in a new panel                                                                |
-| `scroll`             | `v`         | View the history: enter [scroll mode](#scroll-mode) for the focused terminal                                                                                   |
-| `new_terminal`       | `t`         | New terminal in the active panel ([layout](layout.md))                                                                                                         |
-| `close_terminal`     | `x`         | Close the focused terminal, after a confirmation                                                                                                               |
-| `focus_left`         | `Left` `h`  | Focus the terminal on the left                                                                                                                                 |
-| `focus_right`        | `Right` `l` | Focus the terminal on the right                                                                                                                                |
-| `focus_up`           | `Up` `k`    | Focus the terminal above                                                                                                                                       |
-| `focus_down`         | `Down` `j`  | Focus the terminal below                                                                                                                                       |
-| `resize_left`        | `H`         | Resize the focused terminal to the left ([layout](layout.md#resizing))                                                                                         |
-| `resize_right`       | `L`         | Resize the focused terminal to the right                                                                                                                       |
-| `resize_up`          | `K`         | Resize the focused terminal upward                                                                                                                             |
-| `resize_down`        | `J`         | Resize the focused terminal downward                                                                                                                           |
-| `reset_layout`       | `=`         | Reset the panel's terminal sizes                                                                                                                               |
-| `new_panel`          | `c`         | New panel in the active space ([sidebar](sidebar.md))                                                                                                          |
-| `next_panel`         | `n`         | Focus the next panel                                                                                                                                           |
-| `prev_panel`         | `p`         | Focus the previous panel                                                                                                                                       |
-| `panel_1`..`panel_9` | `1`..`9`    | Focus the N-th panel of the active space                                                                                                                       |
-| `rename_panel`       | `r`         | Rename the active panel                                                                                                                                        |
-| `close_panel`        | `X`         | Close the active panel, after a confirmation                                                                                                                   |
-| `new_space`          | `o`         | Open a folder as a new space: the [directory picker](#directory-picker)                                                                                        |
-| `new_menu`           | `s`         | New session: the new-panel dialog for the active space, shell or agent; `no space` without one ([sidebar](sidebar.md#the-new-button-and-the-new-panel-dialog)) |
-| `rename_space`       | `R`         | Rename the active space                                                                                                                                        |
-| `close_space`        | unbound     | Close the active space, after a confirmation                                                                                                                   |
-| `toggle_sidebar`     | `b`         | Show or hide the sidebar                                                                                                                                       |
-| `collapse_sidebar`   | `B`         | Collapse or expand the sidebar ([collapsed sidebar](sidebar.md#collapsed-sidebar))                                                                             |
-| `focus_sidebar`      | `Tab`       | Move the keyboard into the sidebar                                                                                                                             |
-| `next_attention`     | `a`         | Jump to the next agent that needs you ([agents](agents.md#attention))                                                                                          |
-| `help`               | `?`         | Show the commands: the [command palette](#command-palette)                                                                                                     |
+| Action                 | Default     | What it does                                                                                                                                                   |
+| ---------------------- | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `detach`               | `d`         | Detach from the session ([sessions](sessions.md))                                                                                                              |
+| `sessions`             | `S`         | Open the session picker ([sessions](sessions.md#switching-sessions))                                                                                           |
+| `rename_session`       | unbound     | Rename the session you are in                                                                                                                                  |
+| `restore`              | `u`         | Open the [restore dialog](agents.md#the-restore-dialog): resume an agent session in a new panel                                                                |
+| `scroll`               | `v`         | View the history: enter [scroll mode](#scroll-mode) for the focused terminal                                                                                   |
+| `new_terminal`         | `t`         | New terminal in the active panel ([layout](layout.md))                                                                                                         |
+| `close_terminal`       | `x`         | Close the focused terminal, after a confirmation                                                                                                               |
+| `focus_left`           | `Left` `h`  | Focus the terminal on the left                                                                                                                                 |
+| `focus_right`          | `Right` `l` | Focus the terminal on the right                                                                                                                                |
+| `focus_up`             | `Up` `k`    | Focus the terminal above                                                                                                                                       |
+| `focus_down`           | `Down` `j`  | Focus the terminal below                                                                                                                                       |
+| `resize_left`          | `H`         | Resize the focused terminal to the left ([layout](layout.md#resizing))                                                                                         |
+| `resize_right`         | `L`         | Resize the focused terminal to the right                                                                                                                       |
+| `resize_up`            | `K`         | Resize the focused terminal upward                                                                                                                             |
+| `resize_down`          | `J`         | Resize the focused terminal downward                                                                                                                           |
+| `reset_layout`         | `=`         | Reset the panel's terminal sizes                                                                                                                               |
+| `new_panel`            | `c`         | New panel in the active space ([sidebar](sidebar.md))                                                                                                          |
+| `next_panel`           | `n`         | Focus the next panel                                                                                                                                           |
+| `prev_panel`           | `p`         | Focus the previous panel                                                                                                                                       |
+| `panel_1`..`panel_9`   | `1`..`9`    | Focus the N-th panel of the active space                                                                                                                       |
+| `rename_panel`         | `r`         | Rename the active panel                                                                                                                                        |
+| `close_panel`          | `X`         | Close the active panel, after a confirmation                                                                                                                   |
+| `new_space`            | `o`         | Open a folder as a new space: the [directory picker](#directory-picker)                                                                                        |
+| `new_menu`             | `s`         | New session: the new-panel dialog for the active space, shell or agent; `no space` without one ([sidebar](sidebar.md#the-new-button-and-the-new-panel-dialog)) |
+| `rename_space`         | `R`         | Rename the active space                                                                                                                                        |
+| `close_space`          | unbound     | Close the active space, after a confirmation                                                                                                                   |
+| `toggle_sidebar`       | `b`         | Show or hide the sidebar                                                                                                                                       |
+| `collapse_sidebar`     | `B`         | Collapse or expand the sidebar ([collapsed sidebar](sidebar.md#collapsed-sidebar))                                                                             |
+| `focus_sidebar`        | `Tab`       | Move the keyboard into the sidebar                                                                                                                             |
+| `next_attention`       | `a`         | Jump to the next agent that needs you ([agents](agents.md#attention))                                                                                          |
+| `toggle_agent_sidebar` | `i`         | Show or hide the agent column of the focused terminal ([agent sidebar](agent-sidebar.md)); `no agent in this terminal` without an agent with deck's hooks      |
+| `help`                 | `?`         | Show the commands: the [command palette](#command-palette)                                                                                                     |
 
 A key you set replaces the same key on any other action's default keys, with a warning (`key "c" of toggle_sidebar replaces new_panel's`). When you set two actions to one key, that is an error naming both actions and the key (`deck config check` shows it, and a running deck keeps the previous config). `detach = []` unbinds an action; the command palette lists it with no key, and it still runs from there.
 

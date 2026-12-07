@@ -9,9 +9,8 @@ The rules (statuses, dependencies, picking the next task, keeping it current) ar
 Every open task, in the order the user set on 22 Nov 2026 (DECK-59 placed after DECK-58 on 6 Dec 2026; DECK-60 placed first on 7 Dec 2026, built at once; DECK-61 placed first on 7 Dec 2026). The list order is the priority; adding or removing an item needs no renumbering.
 
 1. DECK-61 The daemon survives quitting the terminal app on macOS
-2. DECK-59 Agent sidebar for every agent terminal
-3. DECK-41 Flaky test of the output pause during an upgrade
-4. DECK-49 Hardening for daily use
+2. DECK-41 Flaky test of the output pause during an upgrade
+3. DECK-49 Hardening for daily use
 
 ### Not ordered yet
 
@@ -77,7 +76,7 @@ Open tasks the user has not placed in the queue:
 | DECK-56 | Clickable links                                        | done        | —                                                             | [links](specs/2026-12-05-links/00-overview.md)                               |
 | DECK-57 | Links open on ctrl+click inside deck                   | done        | DECK-56                                                       | —                                                                            |
 | DECK-58 | Uniform TUI in OpenCode's style                        | done        | —                                                             | [uniform-tui](specs/2026-12-06-uniform-tui/00-overview.md)                   |
-| DECK-59 | Agent sidebar for every agent terminal                 | in-progress | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
+| DECK-59 | Agent sidebar for every agent terminal                 | done        | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
 | DECK-60 | Deck.app for macOS                                     | done        | —                                                             | —                                                                            |
 | DECK-61 | The daemon survives quitting the terminal app on macOS | in-progress | —                                                             | [daemon-launchd](specs/2026-12-07-daemon-launchd/00-overview.md)             |
 

@@ -1,0 +1,50 @@
+
+[0;38;2;205;214;244m⏺[0m The alpha probe hit a block: the harness refused a foreground [0;38;2;177;185;249msleep 45[0m, so it moved the sleep to the background. It has not confirmed
+  completion yet, so it is not done. It has handed back without waiting further. The beta probe has not reported. I'll report each result
+  when its completion notification arrives.
+
+[0;38;2;166;227;161m⏺[0m Agent "Probe alpha task" is waiting on its own background work[0;38;2;166;173;200m · 7s[0m
+
+[0;38;2;166;227;161m⏺[0m Agent "Probe beta task" is waiting on its own background work[0;38;2;166;173;200m · 7s[0m
+
+[0;38;2;205;214;244m⏺[0m Neither probe has finished. Both agents stopped while their [0;38;2;177;185;249msleep 45[0m was still running in the background, so these results are interim.
+
+  - [0;1mAlpha:[0m the harness blocked the foreground [0;38;2;177;185;249msleep 45[0m, so the agent moved it to the background (ID bgwxzl1ac). No completion has arrived.
+  - [0;1mBeta:[0m I have only the notification that its report was delivered. The report text isn't in my context, so I can't say what it found.
+
+  Both agents may resume and notify again when their background work finishes. I'll report the final results then.
+
+[0;38;2;166;173;200m✻[0m [0;38;2;166;173;200mSautéed for 15s · done 18:29[0m
+
+[0;38;2;166;173;200m›[0m [0;38;2;166;173;200mMessage from @general-purpose (ctrl+o to expand)[0m
+
+[0;38;2;205;214;244m⏺[0m The beta probe ("Probe beta task") reported back "done". Its [0;38;2;177;185;249msleep 45[0m finished in its own run. The alpha probe is still unconfirmed: its
+  [0;38;2;177;185;249msleep 45[0m was moved to the background (ID bgwxzl1ac) and no completion has arrived yet.
+
+[0;38;2;166;173;200m✻[0m [0;38;2;166;173;200mBrewed for 1s · done 18:29[0m
+
+[0;38;2;166;227;161m⏺[0m Agent "Probe beta task" is waiting on its own background work[0;38;2;166;173;200m · 50s[0m
+
+[0;38;2;205;214;244m⏺[0m I need to correct my last message. I said the beta probe's [0;38;2;177;185;249msleep 45[0m finished, but the notification shows it stopped with its own
+  background work still running, so "done" may be interim. Its handback was the single word "done", and it may report again when that
+  background work completes. Alpha is still unconfirmed, with its sleep running in the background (ID bgwxzl1ac). I'll report both once
+  their completion notifications arrive.
+
+[0;38;2;166;173;200m✻[0m [0;38;2;166;173;200mBrewed for 2s · done 18:30[0m
+
+[0;38;2;166;227;161m⏺[0m Agent "Probe alpha task" finished[0;38;2;166;173;200m · 50s[0m
+
+[0;38;2;205;214;244m⏺[0m The alpha probe has now stopped with status "finished". The only report I received from it is the earlier one, which said its [0;38;2;177;185;249msleep 45[0m
+  had been moved to the background and was not yet complete. I haven't seen a final "done" from it, so I can't confirm the sleep completed.
+
+  The beta probe's "done" is still interim, since its last notification said it was waiting on background work of its own.
+
+[0;38;2;166;173;200m✻[0m [0;38;2;166;173;200mCooked for 4s · done 18:30 · 1 monitor still running[0m
+
+[0;38;2;127;132;156m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+❯ 
+[0;38;2;127;132;156m───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────[0m
+  [0;38;2;166;173;200m↑/↓ to select[0m
+
+[0;38;2;180;190;254m❯[0m [0;1;38;2;180;190;254m⏺ main[0m
+  [0;38;2;166;173;200m◯ general-purpose[0m  [0;38;2;166;173;200mwaiting on 1 monitor · Probe beta task · since 18:29[0m

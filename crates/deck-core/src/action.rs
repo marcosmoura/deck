@@ -109,6 +109,29 @@ pub enum Action {
         n: usize,
         ratios: Ratios,
     },
+    /// Hides a terminal's agent column, or shows it again.
+    ToggleAgentSidebar {
+        terminal: TerminalId,
+    },
+    /// Asks the agent of a terminal to show one of its subagents (`id`, as the terminal's
+    /// agent info lists it). Sent by a client on a click on the subagent's rows of the agent
+    /// column; not bindable to a key.
+    OpenSubagent {
+        terminal: TerminalId,
+        id: String,
+    },
+    /// Sets the one width every agent column is drawn at, dragged on `terminal`'s column (the
+    /// daemon clamps it to that terminal's bounds, `layout::agent_width_bounds`). Sent by a
+    /// client on a drag of the column's left edge; not bindable to a key.
+    SetAgentSidebarWidth {
+        terminal: TerminalId,
+        width: u16,
+    },
+    /// Asks the agent of a terminal to show its main conversation again, from the subagent
+    /// it shows. Sent by a client on a click on the column's back row; not bindable to a key.
+    ShowMainAgent {
+        terminal: TerminalId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
@@ -361,6 +384,20 @@ mod tests {
                 panel: PanelId(2),
                 n: 3,
                 ratios: Ratios::default_for(3),
+            },
+            Action::ToggleAgentSidebar {
+                terminal: TerminalId(3),
+            },
+            Action::OpenSubagent {
+                terminal: TerminalId(3),
+                id: "ses_child".into(),
+            },
+            Action::SetAgentSidebarWidth {
+                terminal: TerminalId(3),
+                width: 52,
+            },
+            Action::ShowMainAgent {
+                terminal: TerminalId(3),
             },
         ];
         for a in actions {

@@ -153,6 +153,10 @@ impl Home {
         // The fonts installed on a developer's machine must not change the results either: the
         // client skips its font checks (`defaults`, `fc-list`).
         set("DECK_TEST_NO_FONT_CHECK", Some("1"));
+        // The daemon gets the developer's `PATH` and `HOME`: it must never run their own
+        // `claude` for the usage limits. A test of the usage command removes this and puts a
+        // fake `claude` on its `PATH`.
+        set("DECK_TEST_NO_USAGE", Some("1"));
         set("DECK_HOME", Some(&dir.path().to_string_lossy()));
         set(
             "DECK_TEST_PARENT_PID",

@@ -37,7 +37,7 @@ has deck's own **agent column** on its right, in the screenshot's layout, top to
 3. **MCP** (foldable, folded by default): `n active`, and one row per server when unfolded;
 4. **Provider** (foldable): the provider, the model and effort, the usage limits (`● 7d 9%`) and
    when they reset;
-5. **Subagents** (foldable): the `run · done · errors` tally, then per subagent its status, number,
+5. **Subagents** (foldable): per subagent its status, number,
    title and clock, a timeline rule, and its agent, model, effort and tokens;
 6. the directory and git branch at the bottom (`~/Projects/deck:main`).
 
@@ -52,15 +52,15 @@ terminal shows images, glyphs elsewhere.
 
 Researched on 6 Dec 2026 with Claude Code 2.1.335, OpenCode 2.4.4 and Antigravity (`agy`) 1.5.23.
 
-| Field                   | Claude Code                                                                                                   | OpenCode                                                           | Antigravity                                                                    |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Title                   | hook `SessionStart` `session_title`; else deck's first prompt                                                 | plugin: `data.session.get(id).title`                               | deck's first prompt (hook `lastUserInput`)                                     |
-| Context                 | tokens of the transcript's last assistant entry (no window: tokens only)                                      | plugin: last assistant message's tokens, the model's context limit | tokens of the transcript's last model reply (`transcriptPath`; tokens only)    |
-| MCP servers             | — (no live source)                                                                                            | plugin: `data.location.mcp.server`                                 | `mcp_config.json`, global and the workspace's (documented)                     |
-| Provider, model, effort | `Anthropic`; hook `SessionStart` `model`, the transcript's last `message.model`; hooks' `effort.level`        | plugin: the session's provider and model, its variant              | `Google`; hooks' `modelName`                                                   |
-| Usage limits            | `claude -p /usage` (the agent's own command)                                                                  | — (OpenCode reports none)                                          | `agy usage --json` (the agent's own command)                                   |
-| Subagents               | hooks `SubagentStart`, `SubagentStop`; `subagents/agent-<id>.meta.json`, the subagent transcript's last usage | plugin: `data.session.family`, each child's messages and outcome   | hooks `PreToolUse` and `PostToolUse` of `invoke_subagent` (`Role`, `TypeName`) |
-| Directory, branch       | deck: the terminal's cwd and the repository's `HEAD`                                                          | the same                                                           | the same                                                                       |
+| Field                   | Claude Code                                                                                                   | OpenCode                                                           | Antigravity                                                                      |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ | -------------------------------------------------------------------------------- |
+| Title                   | hook `SessionStart` `session_title`; else deck's first prompt                                                 | plugin: `data.session.get(id).title`                               | deck's first prompt (hook `lastUserInput`)                                       |
+| Context                 | tokens of the transcript's last assistant entry (no window: tokens only)                                      | plugin: last assistant message's tokens, the model's context limit | tokens of the transcript's last model reply (`transcriptPath`; tokens only)      |
+| MCP servers             | — (no live source)                                                                                            | plugin: `data.location.mcp.server`                                 | `mcp_config.json`, global and the workspace's (documented)                       |
+| Provider, model, effort | `Anthropic`; hook `SessionStart` `model`, the transcript's last `message.model`; hooks' `effort.level`        | plugin: the session's provider and model, its variant              | `Google`; hooks' `modelName`                                                     |
+| Usage limits            | `claude -p /usage` (the agent's own command)                                                                  | — (OpenCode reports none)                                          | `agy usage --json` (the agent's own command)                                     |
+| Subagents               | hooks `SubagentStart`, `SubagentStop`; `subagents/agent-<id>.meta.json`, the subagent transcript's last usage | plugin: `data.session.family`, each child's messages and outcome   | `invoke_subagent` (`Role`, `TypeName`); the subagents' own hooks and transcripts |
+| Directory, branch       | deck: the terminal's cwd and the repository's `HEAD`                                                          | the same                                                           | the same                                                                         |
 
 Sources:
 
@@ -84,7 +84,9 @@ Sources:
 - Antigravity hooks: <https://antigravity.google/docs/hooks> (common fields `conversationId`,
   `workspacePaths`, `transcriptPath` with the file's documented location, `modelName`,
   `lastUserInput`, `cwd`; `PostInvocation` after each model call; `Stop` with `fullyIdle`;
-  `PreToolUse` and `PostToolUse` with `toolCall.{id, name, args}`; the `invoke_subagent` tool with `Subagents[].{Prompt, Role, TypeName}`). MCP
+  `PreToolUse` and `PostToolUse` with `toolCall.{id, name, args}`; the `invoke_subagent` tool with `Subagents[].{Prompt, Role, TypeName}`, seen live as flat
+  `Prompt`, `Role`, `TypeName`, one call per subagent; a `rootConversationId` field the doc does not
+  list, seen live on every event, which subagents' own hooks carry with the parent's id). MCP
   configuration: <https://antigravity.google/docs/mcp> (`~/.gemini/config/mcp_config.json` and
   the workspace's `.agents/mcp_config.json`). `agy usage` ("Show account quota usage", `--json`,
   in `agy --help`) prints the quota groups and buckets (`id`, `window`, `remaining_fraction`,
@@ -137,11 +139,13 @@ Sources:
 - Reading any credential (Keychain, `~/.claude.json`, `auth.json`, cookies) or calling a
   provider's API: usage limits come only from the agents' own usage commands.
 - Antigravity's status-line payload (decision 3).
-- Usage limits for OpenCode: OpenCode reports none.
+- Usage limits for OpenCode beyond what sub-spec 08 maps (an OpenCode session on a provider whose
+  agent deck can ask, or OpenCode Go through OpenCode's own server).
 - A context window for Claude Code and Antigravity: no hook or file of theirs gives it, so their
   Context shows tokens only.
-- Clicking a subagent to open its session, a command palette, or any action in the column other
-  than folding a section.
+- A command palette or actions in the column other than folding a section, the subagent list's
+  `more…` and `show less`, and opening a subagent (sub-specs 08 to 10, asked by the user on
+  7 Dec 2026).
 - A Claude Code MCP list: Claude Code has no live source for one.
 - A column for an agent without deck's hooks (decision 10).
 - Keeping the column's data across a daemon restart: it refills on the agent's next report.
@@ -173,8 +177,9 @@ change.
    usage --json`. Each reader treats every field as optional and fails quietly.
 5. **A Provider block with the usage limits (user).** Header `Provider: <name>`, then the model
    and effort, one usage line per limit window and when it resets. The limits come from the
-   agents' own usage commands (decision 12); OpenCode reports none, so its block has no usage
-   rows. There is no Profile header.
+   agents' own usage commands (decision 12); OpenCode reports none of its own, so its block shows
+   the limits of the account its provider uses when deck can ask for them (sub-spec 08, asked by
+   the user on 7 Dec 2026), else no usage rows. There is no Profile header.
 6. **Right of each agent terminal (user).** Each terminal with an agent gets its own column on its
    right, inside its own rect of the grid; the terminal gets narrower (the agent sees the new size). It hides
    by itself while the terminal would keep fewer than 80 columns, and comes back when there is
@@ -225,31 +230,50 @@ change.
     cwd change and on the 5 s cwd tick, off the async workers; no `git` process.
 15. **Subagent errors only where an agent reports them (lead).** OpenCode reports a failed
     subagent and Antigravity a failed `invoke_subagent` call; Claude Code reports only running and
-    done, so its tally leaves out `× n errors` (decision 2).
+    done, so its subagents are never marked failed (decision 2). (The section's tally was removed
+    by sub-spec 11.)
 16. **The column is carved by one pure function (lead).** `deck_core::layout::agent_split(rect, n,
-    area, width)` splits a terminal's rect (its title row and gap column decided by the terminal
-    count and the panel area, as the PTY size is, never by the client's look) into the terminal's
-    inner rect and the column, or leaves it
+    area, gaps, width)` splits a terminal's rect (its title row, gaps and padding decided by the
+    terminal count, the panel area and the config's `gaps` and `padding`, with no padding since
+    the terminal runs an agent, as the PTY size is, never by the client's look) into the
+    terminal's inner rect and the column, or leaves it
     whole when fewer than 80 terminal columns or 8 rows would remain. The daemon (PTY size) and
     the client (drawing) both call it with the same inputs, as they call `layout` today. The
     column is shown for a hooked terminal (decision 10) whose column is not
     hidden, while `[agent_sidebar] enabled`.
-17. **No selection in the column (lead).** The column has no selectable rows, so DECK-58's
+17. **No selection in the column (lead; changed by sub-spec 11, 7 Dec 2026: the subagent the agent
+    shows gets the selected-row style).** The column has no selectable rows, so DECK-58's
     selection colour does not appear in it; the header under the pointer gets DECK-58's hover (`element`; the `hover`
     role in the bordered look), the bars
-    and the running spinner use `accent`, and DECK-58's command palette lists
+    use `accent`, the running subagent's loader is the sidebar's own (`accent`, sub-spec 08), and DECK-58's command palette lists
     `toggle_agent_sidebar`.
 
 ## Sub-specs
 
-| Sub-spec                     | Type       | Crate                                  | Summary                                                                                            | Depends | Status |
-| ---------------------------- | ---------- | -------------------------------------- | -------------------------------------------------------------------------------------------------- | ------- | ------ |
-| [01](01-info-model.md)       | foundation | deck-core, deck-daemon                 | `AgentInfo`, the protocol and config, the daemon's store and throttle, the branch, the toggle      | —       | draft  |
-| [02](02-column.md)           | shippable  | deck-core, deck-daemon, deck-tui       | The column: carving, PTY size, frame, title, folding, directory and branch, icons, the key         | 01      | draft  |
-| [03](03-claude-status.md)    | shippable  | deck, deck-core, deck-daemon, deck-tui | Claude Code's hooks and transcript, the daemon's usage command; the Context and Provider sections  | 02      | draft  |
-| [04](04-claude-subagents.md) | shippable  | deck, deck-core, deck-tui              | Claude Code's subagent hooks and metadata; the Subagents section                                   | 03      | draft  |
-| [05](05-antigravity.md)      | shippable  | deck, deck-core, deck-daemon, deck-tui | Antigravity's hooks, MCP configuration and `agy usage`; the MCP section                            | 04      | draft  |
-| [06](06-opencode.md)         | shippable  | deck, deck-core                        | OpenCode's session snapshot from deck's plugin; `deck hooks status` warns about OpenCode's sidebar | 05      | draft  |
+| Sub-spec                              | Type       | Crate                                  | Summary                                                                                             | Depends | Status |
+| ------------------------------------- | ---------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- | ------- | ------ |
+| [01](01-info-model.md)                | foundation | deck-core, deck-daemon                 | `AgentInfo`, the protocol and config, the daemon's store and throttle, the branch, the toggle       | —       | done   |
+| [02](02-column.md)                    | shippable  | deck-core, deck-daemon, deck-tui       | The column: carving, PTY size, frame, title, folding, directory and branch, icons, the key          | 01      | done   |
+| [03](03-claude-status.md)             | shippable  | deck, deck-core, deck-daemon, deck-tui | Claude Code's hooks and transcript, the daemon's usage command; the Context and Provider sections   | 02      | done   |
+| [04](04-claude-subagents.md)          | shippable  | deck, deck-core, deck-tui              | Claude Code's subagent hooks and metadata; the Subagents section                                    | 03      | done   |
+| [05](05-antigravity.md)               | shippable  | deck, deck-core, deck-daemon, deck-tui | Antigravity's hooks, MCP configuration and `agy usage`; the MCP section                             | 04      | done   |
+| [06](06-opencode.md)                  | shippable  | deck, deck-core                        | OpenCode's session snapshot from deck's plugin; `deck hooks status` warns about OpenCode's sidebar  | 05      | done   |
+| [07](07-reference-look.md)            | shippable  | deck-tui, deck                         | The column drawn like the user's reference: glyphs, spacing, Subagents rows, scrolling              | 06      | done   |
+| [08](08-subagent-list-and-quota.md)   | shippable  | deck-tui, deck-daemon, deck, deck-core | Newest-first list of 7 with more/less, a loader, rows reordered, OpenCode's quota on `claude-agent` | 07      | done   |
+| [09](09-open-a-subagent.md)           | shippable  | deck-core, deck-daemon, deck-tui, deck | A click on an OpenCode subagent opens its session                                                   | 08      | done   |
+| [10](10-open-a-subagent-by-keys.md)   | shippable  | deck-core, deck-daemon, deck           | A click on a Claude Code or Antigravity subagent opens it by typing into the agent                  | 09      | done   |
+| [11](11-resize-and-shown-subagent.md) | shippable  | deck-core, deck-daemon, deck-tui, deck | A resizable column, no tally, the shown subagent highlighted and a row back to the main agent       | 10      | done   |
+| [12](12-fast-claude-usage.md)         | shippable  | deck-core, deck-daemon                 | Claude Code's usage limits read from `/usage` in a hidden interactive run, in seconds               | 03      | done   |
+
+### Build order
+
+The user chose on 6 Dec 2026 to start before DECK-58 is merged. What needs nothing of DECK-58 is
+built first: sub-spec 01, then the data stage of sub-specs 03, 04, 05 and 06 in that order (the
+hooks' reports, the transcript and MCP readers, the usage commands, the plugin's snapshot, `deck
+hooks status`). Each stage is reviewed and committed on its own. Once DECK-58 is merged into
+`main` and `main` into this branch (`PROTOCOL_VERSION` renumbered then), sub-spec 02 is built,
+then the drawing stage of 03, 04, 05 and 06. Each of those sub-specs says which requirements and
+criteria belong to which stage.
 
 ## Affected docs
 
@@ -269,6 +293,10 @@ change.
   the version)
   and Agents (`agent_info`, the branch read) (01); Layout (`agent_split`) (02); Client (the
   column) (02); Agents (the usage commands) (03, 05).
+- 08 to 10 (7 Dec 2026): `agent-sidebar.md` (the subagent list, the loader, OpenCode's quota,
+  opening a subagent), `agents.md` (the usage sources by provider), `privacy.md` (the `open/`
+  file, the screen reads of sub-spec 10), `architecture.md` (Protocol: `Provider.id`,
+  `Action::OpenSubagent`; Agents: usage sources; the run dir's `open/`).
 - `docs/index.md`: a row for `features/agent-sidebar.md` (02).
 - `crates/deck-core/src/config/default.toml`: `[agent_sidebar]`, `toggle_agent_sidebar` (01, 02).
 - `crates/deck-tui/assets/icons/README.md`: the new Hugeicons (02, 04).

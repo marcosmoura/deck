@@ -44,6 +44,8 @@ pub enum Action {
     FocusSidebar,
     /// Jumps to the next agent that needs the user.
     NextAttention,
+    /// Hides or shows the focused terminal's agent column.
+    ToggleAgentSidebar,
     Help,
 }
 
@@ -79,6 +81,7 @@ impl Action {
             "collapse_sidebar" => Self::CollapseSidebar,
             "focus_sidebar" => Self::FocusSidebar,
             "next_attention" => Self::NextAttention,
+            "toggle_agent_sidebar" => Self::ToggleAgentSidebar,
             "help" => Self::Help,
             other => {
                 let n: usize = other.strip_prefix("panel_")?.parse().ok()?;

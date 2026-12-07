@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 03 — Claude Code: title, context, provider and usage limits
@@ -22,13 +22,22 @@ Start from `deck agent-event`'s Claude Code path (`crates/deck/src/agent_event.r
 reading and 500 ms budget), the agent listing's process rules (`server/listing.rs`), and sub-spec
 02's `agent_column.rs`.
 
+## Build order
+
+Built in two stages (overview, Build order). The sub-spec is `in-progress` between them and
+`done` after the second.
+
+- **Data, before DECK-58 is merged:** requirements 1 to 8; the acceptance criteria on the hook reducer, the transcript reader, the short model name, `parse_claude_usage` and the daemon's usage runner; `docs/features/agents.md` and `docs/features/privacy.md`. Crates `deck-core`, `deck` and `deck-daemon`.
+- **Drawing, after sub-spec 02:** requirements 9 to 12; the drawing unit tests, the end-to-end capture and `docs/features/agent-sidebar.md`. Crate `deck-tui`.
+
 ## Requirements
 
 ### From the hooks (deck, deck-core)
 
 1. For a Claude Code hook event, `deck agent-event` sends, after its `Request::AgentEvent` and
    inside the same 500 ms budget, one `Request::AgentInfo` with what the payload gives, when it
-   gives anything: `SessionStart`'s `session_title` (non-empty) → `Title`; `SessionStart`'s
+   gives anything: `session_title` (non-empty; on `SessionStart` and `UserPromptSubmit`, so a `/rename`
+   shows at the next prompt) → `Title`; `SessionStart`'s
    `model` and any event's `effort.level` → `Provider { name: "Anthropic", model, effort }`.
    Every field is optional; a missing one is left out of the change. Field names from
    <https://code.claude.com/docs/en/hooks> as of 6 Dec 2026. The reduction is a pure function
@@ -129,16 +138,16 @@ reply: Context shows its header and a muted `…`.
 
 ## Acceptance criteria
 
-- [ ] Reducer unit tests: `SessionStart` with and without `session_title` and `model`; an event
+- [x] Reducer unit tests: `SessionStart` with and without `session_title` and `model`; an event
       with `effort.level`; no field outside requirement 1 reaches the update.
-- [ ] Transcript reader unit tests with fixtures written by the test (never a real user file):
+- [x] Transcript reader unit tests with fixtures written by the test (never a real user file):
       the last assistant entry wins, sidechain entries skipped, a truncated last line, a field of
       the wrong type, a missing file; the path never appears in the request.
-- [ ] Short model name tests: `claude-opus-5-5`, `claude-sonnet-5-5-20261101`, an alias, an
+- [x] Short model name tests: `claude-opus-5-5`, `claude-sonnet-5-5-20261101`, an alias, an
       unknown name.
-- [ ] `parse_claude_usage` tests: the Notes' output, one with a `Current session` row, ANSI
+- [x] `parse_claude_usage` tests: the Notes' output, one with a `Current session` row, ANSI
       colours, an API-key output (`None`), an unknown line skipped, a long model name cut.
-- [ ] Daemon tests with a fake `claude` on `PATH` (a script that prints a fixture and logs its
+- [x] Daemon tests with a fake `claude` on `PATH` (a script that prints a fixture and logs its
       arguments, environment and working directory): it runs with the arguments and environment
       of requirement 5 in `~`; once when a terminal becomes hooked and once per `Stop`; three
       `Stop`s during a slow run (a script that sleeps) give one queued run, not three; the
@@ -146,16 +155,16 @@ reply: Context shows its header and a muted `…`.
       no hooked Claude Code terminal; a script that sleeps past the limit is killed and the last
       answer kept; two terminals in two sessions both get the meters, and a terminal whose
       session id changes keeps them; `daemon.log` holds no output.
-- [ ] End-to-end: a fake `claude` with hooks sends `SessionStart` and `Stop` with a fixture
+- [x] End-to-end: a fake `claude` with hooks sends `SessionStart` and `Stop` with a fixture
       transcript, and the fake usage script answers; the capture shows the Screen's sections.
-- [ ] Drawing unit tests: the short token form, both Context forms, the bar at 0, 1 and 100 %,
+- [x] Drawing unit tests: the short token form, both Context forms, the bar at 0, 1 and 100 %,
       meter colours at 69, 70 and 90 %, the reset of the highest-percent meter, both reset forms,
       a passed reset left out.
-- [ ] `docs/features/agents.md` (what `deck agent-event` reports for Claude Code; the usage
+- [x] `docs/features/agents.md` (what `deck agent-event` reports for Claude Code; the usage
       command), `docs/features/agent-sidebar.md` (Context, Provider, Claude Code's sources and
       their undocumented parts) and `docs/features/privacy.md` (what reaches deck; the usage
       command and that only its percentages and reset words are kept) are updated.
-- [ ] `cargo clippy -p deck -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings`
+- [x] `cargo clippy -p deck -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings`
       and `just test-crate` for each pass.
 
 ## Tests
@@ -189,3 +198,11 @@ reply: Context shows its header and a muted `…`.
   other) from firing for it; `--strict-mcp-config` starts no MCP server.
 - Claude Code reports no context window to hooks or in its transcript, so its Context shows tokens
   only (overview non-goals).
+- The data stage was built on 6 Dec 2026. The protocol carries no hook event name, so the daemon
+  runs the usage command when a hook event takes the agent from another state to `idle` (a `Stop`
+  with background tasks counts when they end) and when a terminal becomes hooked. A config reload
+  that turns `usage` or `enabled` off clears the limits shown. A live upgrade kills a run in
+  flight. The hidden `DECK_TEST_NO_USAGE=1` keeps the command off in the end-to-end harness: the
+  drawing stage's end-to-end test removes it and puts a fake `claude` on `PATH`.
+- Claude Code writes its transcript asynchronously, so the token count after a turn can be one
+  model call behind until the next event.

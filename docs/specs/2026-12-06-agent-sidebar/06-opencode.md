@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 06 — OpenCode, and the OpenCode sidebar warning
@@ -19,6 +19,14 @@ OpenCode snapshot reducer, a small JSONC reader).
 
 Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test,
 `deck-core::agents::opencode`, `deck hooks status`, and sub-specs 03 to 05.
+
+## Build order
+
+Built in two stages (overview, Build order). The sub-spec is `in-progress` between them and
+`done` after the second.
+
+- **Data, before DECK-58 is merged:** requirements 1 to 4, which draw nothing; every acceptance criterion but the end-to-end capture and the live check; `docs/features/agents.md` and `docs/features/privacy.md`.
+- **Drawing, after sub-spec 02:** the end-to-end capture, the check against a live OpenCode and `docs/features/agent-sidebar.md`, once the drawing stages of sub-specs 03 to 05 are in.
 
 ## Requirements
 
@@ -47,7 +55,8 @@ Start from `crates/deck/src/opencode_plugin.js.tmpl` and its text test,
      these events for the family's child sessions too, only to build the snapshot; they are not
      forwarded as `AgentEvent`s, so the agent status rules of DECK-13 do not change.
 
-   No version is sent (the snapshot has none). Never a prompt, a message text, a tool input or a
+   The snapshot also carries OpenCode's version (`ctx.app.version`), sent as the `Version` part.
+   Never a prompt, a message text, a tool input or a
    path. `deck hooks status` reports a plugin that predates the snapshot `stale`, as it does for
    a missing event.
 
@@ -110,25 +119,25 @@ opencode: OpenCode's own sidebar is on; set "session": { "sidebar": "hide" } in 
 
 ## Acceptance criteria
 
-- [ ] The plugin text test is extended: the rendered plugin sends `deck.snapshot` events with the
+- [x] The plugin text test is extended: the rendered plugin sends `deck.snapshot` events with the
       2 s throttle, and `status` reports an older plugin without them `stale`.
-- [ ] Reducer unit tests: a full snapshot, one without subagents, `v` other than 1 dropped,
+- [x] Reducer unit tests: a full snapshot, one without subagents, `v` other than 1 dropped,
       bounds, depth cut at 4, failed and interrupted subagents, no `Meters` change, a fixed
       `now_ms`; `deck agent-event` sends no `AgentEvent` for a snapshot.
-- [ ] JSONC reader unit tests: line and block comments, `//` inside a string kept, trailing commas,
+- [x] JSONC reader unit tests: line and block comments, `//` inside a string kept, trailing commas,
       nested `session.sidebar`.
-- [ ] `deck hooks status` tests with `cli.json` absent, `"auto"`, `"hide"`, with comments, and
+- [x] `deck hooks status` tests with `cli.json` absent, `"auto"`, `"hide"`, with comments, and
       unparsable.
-- [ ] End-to-end: a fake `opencode` that runs `deck agent-event --agent opencode` with a
+- [x] End-to-end: a fake `opencode` that runs `deck agent-event --agent opencode` with a
       `deck.snapshot` fixture; the capture shows the Screen's sections.
-- [ ] Checked against a live OpenCode 2.4 by the worker or the lead: the column's title, context
+- [x] Checked against a live OpenCode 2.4 by the worker or the lead: the column's title, context
       and subagents match the session; or the reason it could not be checked is in the feature
       doc.
-- [ ] `docs/features/agents.md` (the plugin's snapshot, the `cli.json` warning),
+- [x] `docs/features/agents.md` (the plugin's snapshot, the `cli.json` warning),
       `docs/features/agent-sidebar.md` (OpenCode's sources; no usage limits for OpenCode; turning
       OpenCode's own sidebar off) and `docs/features/privacy.md` (the snapshot's contents) are
       updated.
-- [ ] `cargo clippy -p deck -p deck-core --all-targets -- -D warnings` and `just test-crate` for
+- [x] `cargo clippy -p deck -p deck-core --all-targets -- -D warnings` and `just test-crate` for
       each pass.
 
 ## Tests
@@ -143,3 +152,21 @@ opencode: OpenCode's own sidebar is on; set "session": { "sidebar": "hide" } in 
   session even when several TUIs share one OpenCode server.
 - Nothing here reads another OpenCode plugin's data: the column shows what OpenCode itself knows
   about the session, so it works the same with any set of plugins.
+- Built against the published types of `@opencode/plugin` and `@opencode/client` 2.4.4. An MCP
+  server's status is an object (`status.status`); a subagent's status falls back to
+  `session.status(id)` and the session's `outcome` when the plugin saw no event for it.
+- The plugin builds the snapshot on a 2 s timer and sends it only when it changed: the types
+  offer no signal for a route change or a finished data load. It sends again about once a minute
+  while nothing changes and at the start of each root turn, so a lost snapshot or a restarted
+  daemon is repaired; a tick whose reads fail sends nothing.
+- A session shown earlier that still runs in the background changes the terminal's session id
+  with its status events (DECK-13's rule), which clears the column until the shown session's next
+  snapshot is accepted.
+- OpenCode's client has an experimental usage-limits call (`client.experimental.usage.limits`,
+  `@opencode/schema` 2.4.4), outside the plugin's `ctx.data`. It reports OpenCode's own plan only
+  (the OpenCode Go rolling, weekly and monthly windows, and an OpenCode Console workspace's
+  monthly budgets), not the limits of the provider a session runs on. It is not used here: the
+  Provider section has no usage rows for OpenCode until the user decides (overview decision 5).
+- Not checked against a live OpenCode: the lead's isolated run (throwaway deck daemons, a free
+  model, a separate OpenCode config folder) was declined on 7 Dec 2026, so the feature doc says
+  the column is tested with a fake OpenCode only. The user is asked to try it with `just run`.

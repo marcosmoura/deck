@@ -33,6 +33,15 @@ fn without_activity(agent: Option<&AgentState>) -> Option<AgentState> {
     })
 }
 
+/// Whether a hook event ended a turn, which is an answer of the agent: its state is a hook
+/// `idle` now and was another state of the same agent before. A `Stop` while background tasks
+/// run keeps the agent `working`, so the turn ends with the `Stop` that follows them; the
+/// first event of a state is not an end (the terminal just became hooked).
+fn turn_ended(before: Option<&AgentState>, after: &AgentState) -> bool {
+    let idle = |a: &AgentState| a.source == AgentSource::Hooks && a.status == AgentStatus::Idle;
+    idle(after) && before.is_some_and(|b| b.kind == after.kind && !idle(b))
+}
+
 impl Shared {
     /// Every `every`, asks the operating system for the foreground process of each terminal
     /// and updates its agent state and whether it runs a command. One blocking call covers
@@ -96,6 +105,10 @@ impl Shared {
             let mut moved_terminals: Vec<(SessionId, TerminalId)> = Vec::new();
             let mut resume_changed = false;
             let mut ended: Vec<Arc<TermHandle>> = Vec::new();
+            // Terminals whose agent state appeared (their branch is read) and whose info
+            // the state machine changed (the clients are told).
+            let mut appeared: Vec<Arc<TermHandle>> = Vec::new();
+            let mut told: Vec<Arc<TermHandle>> = Vec::new();
             for (h, found, alternate) in found {
                 // It may have exited during the lookup, after its exit cleared its agent.
                 if h.has_exited() {
@@ -131,6 +144,13 @@ impl Shared {
                     now,
                 );
                 resume_changed |= before != resume_of(model.agent.as_ref());
+                let kind_now = model.agent.as_ref().map(|a| a.kind);
+                if kind_now.is_some() && kind_now != before.as_ref().map(|b| b.kind) {
+                    appeared.push(Arc::clone(&h));
+                }
+                if lock(&h.agent_rt).info_dirty {
+                    told.push(Arc::clone(&h));
+                }
                 let running = !own && model.agent.is_none() && !alternate && !is_interactive(&argv);
                 let busy_moved = {
                     let mut rt = lock(&h.agent_rt);
@@ -158,6 +178,10 @@ impl Shared {
             for h in ended {
                 self.mark_unseen(&mut st, &h);
             }
+            for h in &told {
+                self.flush_info(&mut st, h);
+            }
+            self.read_branches(&st, appeared);
             for sid in changed {
                 self.agents_changed(&mut st, sid);
             }
@@ -195,24 +219,96 @@ impl Shared {
             return Response::Ok;
         }
         let now = self.clock.now();
+        // The command a driver typed to open a subagent (DECK-59 sub-spec 10) is never the
+        // terminal's activity or prompt, while it runs and shortly after.
+        let mut event = event;
+        {
+            let rt = lock(&handle.agent_rt);
+            if let deck_core::agents::Activity::Set(line) = &event.activity
+                && rt.typed_command(line, now)
+            {
+                event.activity = deck_core::agents::Activity::Keep;
+            }
+            if event
+                .prompt
+                .as_deref()
+                .is_some_and(|p| rt.typed_command(p, now))
+            {
+                event.prompt = None;
+            }
+        }
         let sid = handle.session;
         let tid = handle.id;
         let mut before = None;
         let mut fell_back = false;
+        let mut hooked = false;
+        let mut had_info = false;
+        let mut source_before = None;
         let moved = self.with_agent(&mut st, &handle, |agent, rt| {
             before = agent.clone();
             fell_back = rt.fell_back;
+            hooked = rt.hooked;
+            had_info = rt.info.is_some();
+            source_before = agent
+                .as_ref()
+                .and_then(|a| rt.info.as_ref()?.usage_source(a.kind));
             match &doc {
                 Some(Some(doc)) => agents::apply_opencode(agent, rt, doc, now),
                 Some(None) => false,
                 None => agents::apply_event(agent, rt, &event, now),
             }
         });
+        let after = self.agent_of(&mut st, &handle);
+        let kind = |agent: &Option<AgentState>| agent.as_ref().map(|a| a.kind);
+        // The usage limits of the terminal's usage source: a terminal that just became hooked,
+        // or whose source changed, gets the source's last answer at once and asks for a run;
+        // an answer (the end of a turn) asks for a run.
+        if let Some(agent) = &after
+            && lock(&handle.agent_rt).hooked
+        {
+            let new_info = !hooked || !had_info || kind(&before) != Some(agent.kind);
+            let source = lock(&handle.agent_rt)
+                .info
+                .as_ref()
+                .and_then(|i| i.usage_source(agent.kind));
+            let now_ms = super::info::unix_ms();
+            let asked =
+                self.usage_after_info(&st, &handle, new_info, (source_before, source), now_ms);
+            // A turn's end asks for a run unless the update above did already: it is asked for
+            // whenever the terminal has a source, a fresh info or not.
+            if !asked && turn_ended(before.as_ref(), agent) {
+                match source {
+                    Some(source) => {
+                        if let Some(sess) = st.session(sid) {
+                            self.request_usage(source, &sess.env, "turn end");
+                        }
+                    }
+                    None => {
+                        let mut rt = lock(&handle.agent_rt);
+                        if !rt.no_source_logged {
+                            rt.no_source_logged = true;
+                            tracing::info!("usage: no source for terminal {tid}");
+                        }
+                    }
+                }
+            }
+        }
+        // What the event did to the info, and the branch of a state that appeared.
+        self.flush_info(&mut st, &handle);
+        if after.is_some() && kind(&after) != kind(&before) {
+            self.read_branches(&st, vec![Arc::clone(&handle)]);
+        }
+        let hooked_moved = lock(&handle.agent_rt).hooked != hooked;
+        if !moved && hooked_moved {
+            // The first hook event of a state it did not change: the view says `hooked`, and
+            // the agent column takes its columns.
+            self.agents_changed(&mut st, sid);
+        }
         if moved {
-            let after = self.agent_of(&mut st, &handle);
             // Only the line changed: a tool call every few milliseconds must not flood the
             // clients with views, so it goes through the title throttle.
-            if before.is_some()
+            if !hooked_moved
+                && before.is_some()
                 && without_activity(before.as_ref()) == without_activity(after.as_ref())
             {
                 self.push_view_throttled(&mut st, sid);
@@ -340,8 +436,9 @@ impl Shared {
     }
 
     /// Tells the session's clients about a changed agent state. An agent that started or
-    /// left takes or gives back its terminal's padding, so the terminals are sized again.
-    fn agents_changed(self: &Arc<Self>, st: &mut State, sid: SessionId) {
+    /// left takes or gives back its terminal's padding, and a terminal that became hooked
+    /// gets its agent column, so the terminals are sized again.
+    pub(super) fn agents_changed(self: &Arc<Self>, st: &mut State, sid: SessionId) {
         let changed = self.apply_sizes(st, sid);
         st.push_view(sid);
         if !changed.is_empty() {

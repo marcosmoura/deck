@@ -2,8 +2,12 @@
 // An OpenCode v2 TUI plugin: it forwards the events of this terminal's own sessions to deck,
 // which does all the interpreting; `deck agent-event` cuts a tool or text event down to one
 // line. It runs in the TUI process, so DECK_TERMINAL_ID is this terminal's, even when several
-// TUIs share one OpenCode server.
+// TUIs share one OpenCode server. For deck's agent column it also sends a snapshot of the
+// session it shows, built from what OpenCode already holds: never a prompt, a message's
+// text, a tool's input or a path.
 import { spawn } from "node:child_process";
+import { closeSync, openSync, readSync, statSync, unlinkSync, watch } from "node:fs";
+import { dirname, join } from "node:path";
 
 const DECK = @PROGRAM@;
 const EVENTS = new Set([
@@ -38,6 +42,49 @@ const slim = (input) => {
 };
 const firstLine = (text) =>
   (text.split("\n").find((line) => line.trim()) ?? "").trim().slice(0, 200);
+
+// The snapshot is bounded too: one at most every this many milliseconds, with this many
+// subagents and MCP servers, a subagent counted this many sessions deep, and every text cut.
+const EVERY = 2000;
+// An unchanged snapshot is sent again every this many looks of the timer: once a minute.
+const RESEND = 30;
+// Where the running timer is kept, for a plugin that is loaded again in the same process.
+const TIMER = Symbol.for("deck.snapshot.timer");
+// A click on a subagent in deck's column: the daemon writes the subagent's session id to
+// `<directory of DECK_SOCKET>/open/<DECK_TERMINAL_ID>`, which the plugin watches, reads (at
+// most this many bytes) and removes. The watcher is kept like the timer.
+const WATCHER = Symbol.for("deck.open.watcher");
+const OPEN_MAX = 128;
+const SUBAGENTS = 64;
+const SERVERS = 32;
+const DEPTH = 4;
+const cut = (value, max) => (typeof value === "string" ? value.slice(0, max) : undefined);
+const num = (value) => (typeof value === "number" ? value : undefined);
+// A part OpenCode does not have (yet, or in this version) is left out, quietly.
+const attempt = (read) => {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+};
+// A message's tokens, added up.
+const total = (tokens) =>
+  (num(tokens?.input) ?? 0) +
+  (num(tokens?.output) ?? 0) +
+  (num(tokens?.reasoning) ?? 0) +
+  (num(tokens?.cache?.read) ?? 0) +
+  (num(tokens?.cache?.write) ?? 0);
+// Of a message's tokens, the counts only.
+const counts = (tokens) =>
+  tokens
+    ? {
+        input: num(tokens.input),
+        output: num(tokens.output),
+        reasoning: num(tokens.reasoning),
+        cache: { read: num(tokens.cache?.read), write: num(tokens.cache?.write) },
+      }
+    : undefined;
 
 // One queue keeps the events in order; nothing waits for it.
 let queue = Promise.resolve();
@@ -89,9 +136,347 @@ export default {
     const forward = (event) => {
       queue = queue.then(() => send(event)).then(() => {}, () => {});
     };
-    return ctx.data.listen(({ details: event }) => {
+
+    // The snapshot of the root session this TUI shows, for deck's agent column. How the
+    // last turn of each own session went comes from its events; a session no event was seen
+    // for (it ran before this TUI started) from what OpenCode knows of it. A turn the events
+    // say is running counts only while OpenCode says so too: its end can have been missed.
+    const turns = new Map();
+    const standing = (id, info) => {
+      const live = attempt(() => ctx.data.session.status(id));
+      const seen = turns.get(id);
+      if (seen && (seen !== "running" || live === undefined || live === "running")) return seen;
+      if (live === "running") return "running";
+      if (info?.outcome === "failed") return "failed";
+      return info?.outcome === "interrupted" ? "stopped" : "done";
+    };
+    // The last assistant message that has tokens, after the last finished compaction: the
+    // step whose tokens fill the context now, as OpenCode's own clients count it. A message
+    // still being written has none yet (all zero) and is passed over.
+    const lastStep = (id) => {
+      const list = ctx.data.session.message.list(id) ?? [];
+      for (let at = list.length - 1; at >= 0; at--) {
+        const message = list[at];
+        if (message?.type === "compaction" && message.status === "completed") return undefined;
+        if (message?.type === "assistant" && total(message.tokens) > 0) return message;
+      }
+      return undefined;
+    };
+    // A model reference (`{ id, providerID, variant }`) by its names and its context limit,
+    // among the models OpenCode lists.
+    const named = (ref, models) => {
+      if (!ref) return {};
+      const model = models.find(
+        (m) => m?.providerID === ref.providerID && (m.id === ref.id || m.modelID === ref.id),
+      );
+      return {
+        model: cut(model?.name, 120),
+        modelID: cut(ref.id, 120),
+        variant: cut(ref.variant, 120),
+        limit: num(model?.limit?.context),
+      };
+    };
+    // How many sessions stand between a subagent and the root.
+    const depth = (id, root) => {
+      let levels = 0;
+      let parent = ctx.data.session.get(id)?.parentID;
+      while (parent && parent !== root && levels < DEPTH) {
+        levels += 1;
+        parent = ctx.data.session.get(parent)?.parentID;
+      }
+      return levels;
+    };
+    // A session OpenCode no longer holds is no subagent: `undefined`.
+    const subagent = (id, root, models) => {
+      const info = ctx.data.session.get(id);
+      if (!info) return undefined;
+      const step = attempt(() => lastStep(id));
+      const ref = named(step?.model ?? info.model, models);
+      return {
+        id: cut(id, 128),
+        depth: attempt(() => depth(id, root)) ?? 0,
+        title: cut(info.title, 200),
+        agent: cut(step?.agent ?? info.agent, 120),
+        model: ref.model,
+        modelID: ref.modelID,
+        variant: ref.variant,
+        tokens: counts(step?.tokens),
+        status: standing(id, info),
+        // The latest run's start: a resumed subagent's clock starts again.
+        created: num(info.time?.busy ?? info.time?.created),
+        idle: num(info.time?.idle),
+      };
+    };
+    // The family without its root, in spawn order with each one's children right after it
+    // (by their sessions' creation, so a resumed one keeps its place; deck's daemon keeps this
+    // order). Of a long one the newest are read, and past the limit the oldest that ended go
+    // first, as the daemon drops them.
+    const subagents = (root, models) => {
+      const spawned = (id) => num(ctx.data.session.get(id)?.time?.created) ?? 0;
+      const ids = ctx.data.session
+        .family(root)
+        .filter((id) => id !== root)
+        .slice(-4 * SUBAGENTS)
+        .sort((a, b) => spawned(a) - spawned(b));
+      // Each one's children, in spawn order; one whose parent is not in the list is an orphan.
+      const listed = new Set(ids);
+      const children = new Map();
+      const orphans = [];
+      for (const id of ids) {
+        const parent = ctx.data.session.get(id)?.parentID ?? root;
+        if (parent !== root && !listed.has(parent)) {
+          orphans.push(id);
+          continue;
+        }
+        if (!children.has(parent)) children.set(parent, []);
+        children.get(parent).push(id);
+      }
+      // Depth first from the root, each id once; the orphans after the tree.
+      const tree = [];
+      const placed = new Set();
+      const stack = [...(children.get(root) ?? [])].reverse();
+      while (stack.length > 0) {
+        const id = stack.pop();
+        if (placed.has(id)) continue;
+        placed.add(id);
+        tree.push(id);
+        stack.push(...[...(children.get(id) ?? [])].reverse());
+      }
+      for (const id of [...orphans, ...ids]) {
+        if (!placed.has(id)) {
+          placed.add(id);
+          tree.push(id);
+        }
+      }
+      const list = tree.map((id) => subagent(id, root, models)).filter((entry) => entry);
+      while (list.length > SUBAGENTS) {
+        const ended = list.findIndex((entry) => entry.status !== "running");
+        list.splice(Math.max(ended, 0), 1);
+      }
+      return list;
+    };
+    // `undefined` while OpenCode does not hold the root session, and a throw when the
+    // family cannot be read: a snapshot of a failed read would tell deck that the session
+    // has no title and no subagents, and end the ones that run.
+    const snapshot = (root, current) => {
+      const info = ctx.data.session.get(root);
+      if (!info) return undefined;
+      // The subagent this TUI shows: the route's session when it is one of the root's
+      // family other than the root. Absent: the root itself.
+      const shown =
+        current !== root && attempt(() => ctx.data.session.family(root).includes(current))
+          ? cut(current, 128)
+          : undefined;
+      // Read once for the root and every subagent.
+      const models = attempt(() => ctx.data.location.model.list()) ?? [];
+      const step = attempt(() => lastStep(root));
+      const model = step?.model ?? info.model;
+      const ref = named(model, models);
+      const provider = attempt(() =>
+        ctx.data.location.provider.list()?.find((p) => p.id === model?.providerID),
+      );
+      const servers = attempt(() => ctx.data.location.mcp.server.list());
+      return {
+        sessionID: cut(root, 128),
+        v: 1,
+        title: cut(info.title, 200),
+        version: cut(
+          attempt(() => ctx.app.version),
+          32,
+        ),
+        provider: model
+          ? {
+              name: cut(provider?.name ?? model.providerID, 64),
+              // OpenCode's id of the provider: deck reads the usage limits of some by it.
+              id: cut(model.providerID, 64),
+              model: ref.model,
+              modelID: ref.modelID,
+              variant: ref.variant,
+            }
+          : undefined,
+        context: step ? { tokens: counts(step.tokens), limit: ref.limit } : undefined,
+        mcp: servers
+          ?.slice(0, SERVERS)
+          .map((s) => ({ name: cut(s?.name, 64), status: cut(s?.status?.status ?? s?.status, 16) })),
+        subagents: subagents(root, models),
+        shown,
+      };
+    };
+    // At most one snapshot waits on the queue: while `deck` is slow a newer one takes the
+    // place of the one that waits, so old states never pile up.
+    let waiting;
+    const post = (data) => {
+      const queued = waiting !== undefined;
+      waiting = data;
+      if (queued) return;
+      const next = () => {
+        const data = waiting;
+        waiting = undefined;
+        return send({ type: "deck.snapshot", data });
+      };
+      queue = queue.then(next).then(() => {}, () => {});
+    };
+    // A click on a subagent in deck's column. The file named after this terminal is read (at
+    // most OPEN_MAX bytes) and removed; its id is shown when it is a subagent session of the
+    // root this TUI shows. Anything else is ignored. The plugin never creates a file there.
+    const socket = process.env.DECK_SOCKET;
+    const terminal = process.env.DECK_TERMINAL_ID;
+    const dir = socket && /^[0-9]+$/.test(terminal ?? "") ? join(dirname(socket), "open") : undefined;
+    const mine = dir && join(dir, terminal);
+    const take = () => {
+      let fd;
+      try {
+        fd = openSync(mine, "r");
+        const bytes = new Uint8Array(OPEN_MAX);
+        const size = readSync(fd, bytes, 0, OPEN_MAX, 0);
+        return new TextDecoder().decode(bytes.subarray(0, size));
+      } catch {
+        return undefined;
+      } finally {
+        if (fd !== undefined) {
+          try {
+            closeSync(fd);
+          } catch {}
+          try {
+            unlinkSync(mine);
+          } catch {}
+        }
+      }
+    };
+    // `main` after an at sign (the back row of deck's column) shows the root of the route
+    // instead. After its own navigation the plugin sends a snapshot at once, so the column
+    // follows, and again on the event loop's next turn and a little later, in case the
+    // router's current route is updated after `navigate` returns.
+    let closed = false;
+    const later = (ms) => {
+      const t = setTimeout(() => {
+        if (closed) return;
+        try {
+          look();
+        } catch {}
+      }, ms);
+      t.unref?.();
+    };
+    const check = () => {
+      const id = take();
+      if (!id) return;
+      try {
+        const route = ctx.ui.router.current();
+        if (route.type !== "session") return;
+        const root = ctx.data.session.root(route.sessionID);
+        // (Character 64 is the at sign, which the installed file never holds as is.)
+        if (id === `${String.fromCharCode(64)}main`) {
+          if (route.sessionID === root) return;
+          ctx.ui.router.navigate({ type: "session", sessionID: root });
+        } else {
+          if (id === root || !ctx.data.session.family(root).includes(id)) return;
+          ctx.ui.router.navigate({ type: "session", sessionID: id });
+        }
+      } catch {
+        return;
+      }
+      try {
+        look();
+      } catch {}
+      later(0);
+      later(250);
+    };
+    // This setup's watch, kept on a global symbol so a plugin set up again without its
+    // cleanup never leaves two. It is started again from the timer after an error, or when
+    // the directory is missing or was replaced (another inode).
+    const owner = {};
+    // Clicks written from now on are this setup's to show; a file older than that is an old
+    // click, of a plugin or a daemon before. A file's time can trail the clock by a few
+    // milliseconds (a coarser clock): a second of slack keeps a click just written.
+    const since = Date.now() - 1000;
+    // The directory's identity: another one at the same path (removed and made again) has
+    // another device, inode or birth time.
+    const identity = () =>
+      attempt(() => {
+        const s = statSync(dir);
+        return `${s.dev}:${s.ino}:${s.birthtimeMs || s.ctimeMs}`;
+      });
+    const unwatch = () => {
+      const entry = globalThis[WATCHER];
+      if (!entry) return;
+      try {
+        entry.watcher.close();
+      } catch {}
+      delete globalThis[WATCHER];
+    };
+    const arm = () => {
+      if (!mine) return;
+      const id = identity();
+      const entry = globalThis[WATCHER];
+      if (entry?.owner === owner && !entry.failed && id !== undefined && entry.id === id) {
+        return;
+      }
+      unwatch();
+      if (id === undefined) return;
+      // Every event, whatever its file name (`null` included), means: look at my file.
+      const watcher = watch(dir, () => check());
+      const fresh = { watcher, id, owner, failed: false };
+      watcher.on("error", () => {
+        fresh.failed = true;
+      });
+      watcher.unref?.();
+      globalThis[WATCHER] = fresh;
+      pending();
+    };
+    // A file already there: an old click (older than this setup) is removed unread, so it
+    // never replays; a newer one came while no watch was on (the directory was missing or
+    // replaced), or its event was missed (a watch can miss a write made just after it
+    // starts), and is shown. Run when a watch starts and on every tick, so a missed event
+    // costs at most one tick.
+    const pending = () => {
+      if (!mine) return;
+      const at = attempt(() => statSync(mine).mtimeMs);
+      if (at === undefined) return;
+      if (at < since) take();
+      else check();
+    };
+
+    // The snapshot last sent, as text: an equal one is not sent again. A timer looks, so a
+    // burst of events costs one process, and a change no event tells of (another session
+    // shown, a session's data loaded) is seen too. Every RESEND looks the last one is
+    // forgotten, so an unchanged snapshot goes again about once a minute: one that was lost
+    // (no daemon then, a daemon that restarted) is made good while the session idles.
+    let last = "";
+    let looks = 0;
+    const look = () => {
+      looks += 1;
+      if (looks % RESEND === 0) last = "";
+      const route = ctx.ui.router.current();
+      if (route.type !== "session") return;
+      const data = snapshot(ctx.data.session.root(route.sessionID), route.sessionID);
+      if (!data) return;
+      const text = JSON.stringify(data);
+      if (text === last) return;
+      last = text;
+      post(data);
+    };
+    // The snapshot first; the watch after it, in its own `try`, so a watch problem never
+    // skips a snapshot.
+    const tick = () => {
+      try {
+        look();
+      } catch {}
+      try {
+        arm();
+      } catch {}
+      try {
+        pending();
+      } catch {}
+    };
+
+    const stop = ctx.data.listen(({ details: event }) => {
       if (!EVENTS.has(event.type)) return;
-      if (own.size > 512) own.clear();
+      if (own.size > 512) {
+        // The turns go with the sessions: the end of one that is no longer followed would
+        // be missed, and it would run for ever.
+        own.clear();
+        turns.clear();
+      }
       sync();
       // A form (a question for the user) names its session inside it.
       const id = event.data?.sessionID ?? event.data?.form?.sessionID;
@@ -119,16 +504,46 @@ export default {
       const state = data.status?.type;
       // A turn starts with `session.execution.started` (v2.4) or a busy status, and ends with
       // `session.execution.succeeded` or an idle status: the turn's last text goes just before.
-      if (state === "busy" || event.type === "session.execution.started") texts.delete(id);
+      const started = state === "busy" || event.type === "session.execution.started";
+      if (started) texts.delete(id);
       const ended =
         event.type === "session.idle" ||
         event.type === "session.execution.succeeded" ||
         state === "idle";
+      // How the turn stands, for the snapshot's subagents. A new turn of the root sends the
+      // snapshot again even when it did not change: a daemon that lost it gets it back. Only
+      // the start counts, not each busy status of a turn that already runs.
+      if (started) {
+        if (turns.get(id) !== "running" && isRoot(id)) last = "";
+        remember(turns, id, "running");
+      } else if (event.type === "session.execution.failed") remember(turns, id, "failed");
+      else if (event.type === "session.execution.interrupted") remember(turns, id, "stopped");
+      else if (event.type === "session.execution.succeeded") remember(turns, id, "done");
+      else if (ended && turns.get(id) === "running") remember(turns, id, "done");
       if (ended && texts.has(id)) {
         forward({ type: "deck.text", data: { sessionID: id, text: texts.get(id) } });
         texts.delete(id);
       }
       forward(event);
     });
+    // Started only now, so a `listen` that throws leaves no timer behind. One timer per
+    // process: a plugin set up again without its cleanup having run (a hot reload) stops
+    // the timer of the one before.
+    clearInterval(globalThis[TIMER]);
+    const timer = setInterval(tick, EVERY);
+    timer.unref?.();
+    globalThis[TIMER] = timer;
+    // The watch of the setup before goes too.
+    try {
+      unwatch();
+      arm();
+    } catch {}
+    return () => {
+      closed = true;
+      clearInterval(timer);
+      if (globalThis[TIMER] === timer) delete globalThis[TIMER];
+      if (globalThis[WATCHER]?.owner === owner) unwatch();
+      stop();
+    };
   },
 };

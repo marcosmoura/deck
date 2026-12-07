@@ -378,6 +378,7 @@ mod tests {
             exit_status: None,
             keep: false,
             agent,
+            info_hidden: false,
         }
     }
 

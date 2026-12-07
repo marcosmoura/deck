@@ -22,6 +22,7 @@ use ratatui::crossterm::event as ct;
 
 use crate::Exit;
 use crate::agent;
+use crate::agent_column::Hit as ColumnHit;
 use crate::context::ContextMenu;
 use crate::copy::{CopyState, Edge};
 use crate::grid::Grid;
@@ -31,7 +32,7 @@ use crate::mirror::Mirror;
 use crate::modal::{Modal, PromptKind, Retry};
 use crate::palette::Palette;
 use crate::picker::{Picker, Req};
-use crate::resize::{Drag, SidebarDrag};
+use crate::resize::{ColumnDrag, Drag, SidebarDrag};
 use crate::restore::Restore;
 use crate::select::{self, MULTI_CLICK_MS, TextSel, Unit};
 use crate::sidebar::{Hover, Reorder, RowDrag, Sel};
@@ -180,6 +181,8 @@ pub struct App {
     pub sidebar_width: u16,
     /// The sidebar's separator being dragged with the mouse.
     pub(crate) sidebar_drag: Option<SidebarDrag>,
+    /// An agent column's left edge being dragged with the mouse.
+    pub(crate) column_drag: Option<ColumnDrag>,
     /// A left press landed on a space or panel row; its release on the same row acts.
     pub(crate) row_press: Option<Sel>,
     /// A space or panel row being dragged to another place.
@@ -244,6 +247,8 @@ pub struct App {
     /// The panel and terminal of the last alert the outer terminal showed while it was
     /// unfocused: the next focus gain brings the user to it.
     alert_jump: Option<(PanelId, TerminalId)>,
+    /// The agents' infos and the agent columns' folds, hover and clock.
+    pub(crate) columns: crate::agent_column::Columns,
 }
 
 /// A mouse cell on a terminal of the grid.
@@ -309,6 +314,7 @@ impl App {
             sidebar_collapsed: config.sidebar_collapsed,
             sidebar_width: layout::clamp_sidebar_width(size.0, config.sidebar_width),
             sidebar_drag: None,
+            column_drag: None,
             row_press: None,
             row_drag: None,
             row_drop: None,
@@ -338,6 +344,7 @@ impl App {
             text_sel: None,
             last_click: None,
             alert_jump: None,
+            columns: crate::agent_column::Columns::default(),
         }
     }
 
@@ -441,7 +448,9 @@ impl App {
     /// Ends a sidebar drag from outside the mouse: the button may still be down, and the rest
     /// of the gesture (drags, the release) is not forwarded to a program.
     fn end_sidebar_drag(&mut self) {
-        if self.sidebar_drag.take().is_some() {
+        // An agent column's drag too, and the mark of its edge under the pointer.
+        self.columns.edge = None;
+        if self.sidebar_drag.take().is_some() | self.column_drag.take().is_some() {
             self.swallow_release = true;
             self.dirty = true;
         }
@@ -525,6 +534,7 @@ impl App {
         self.hover = None;
         self.chip_down = None;
         self.spin_at = None;
+        self.columns = crate::agent_column::Columns::default();
         self.dirty = true;
     }
 
@@ -568,6 +578,7 @@ impl App {
             self.toasts.deadline(),
             self.resize_until,
             self.spin_at,
+            self.columns.clock_at,
             edge,
             tip,
             self.dirs_deadline(),
@@ -627,12 +638,12 @@ impl App {
         self.configured && std::mem::take(&mut self.dirty)
     }
 
-    /// Starts the spinner's timer when a terminal spins, a spinner is on screen and none runs
-    /// yet.
+    /// Starts the spinner's timer when a terminal spins or an agent column drew a running
+    /// subagent's spinner, a spinner is on screen and none runs yet.
     pub(crate) fn arm_spinner(&mut self, now: Instant) {
         if self.spin_at.is_none()
             && self.spinner_seen.get()
-            && self.mirror.view().is_some_and(agent::view_spins)
+            && (self.mirror.view().is_some_and(agent::view_spins) || self.columns.spinning.get())
         {
             self.spin_at = Some(self.next_frame_at(now));
         }
@@ -711,6 +722,9 @@ impl App {
                 self.dirty = true;
             }
         }
+        if self.columns.tick_clock(self.started, now) {
+            self.dirty = true;
+        }
         if self.resize_until.is_some_and(|until| now >= until) {
             self.resize_until = None;
             self.dirty = true;
@@ -748,6 +762,10 @@ impl App {
         // A prompt or an overlay that opened ends the hover.
         if self.overlay_open() {
             self.set_hover(None);
+        }
+        // So do they and a focus loss for an agent column's header.
+        if self.overlay_open() || !self.focused {
+            self.set_column_hover(None);
         }
         outs
     }
@@ -810,6 +828,100 @@ impl App {
             && row - inner.y < inner.height;
         let cell = on_screen.then(|| (x - inner.x, row - inner.y));
         Some(Hit { i, grid, cell })
+    }
+
+    /// Sets what is under the pointer in an agent column, redrawing only when it changed.
+    fn set_column_hover(&mut self, hover: Option<(TerminalId, ColumnHit)>) {
+        if self.columns.hover != hover {
+            self.columns.hover = hover;
+            self.dirty = true;
+        }
+    }
+
+    /// Recomputes the agent column's header hover from the last pointer position, after rows
+    /// moved under it (a `SessionView`, an `AgentInfo`); none while an overlay is open or the
+    /// outer terminal is unfocused.
+    fn refresh_column_hover(&mut self) {
+        let hover = match self.pointer {
+            Some((column, row))
+                if !self.overlay_open() && self.focused && self.columns.edge.is_none() =>
+            {
+                self.column_at(column, row)
+                    .and_then(|(_, t, hit)| hit.map(|h| (t, h)))
+            }
+            _ => None,
+        };
+        self.set_column_hover(hover);
+    }
+
+    /// A release that reaches no terminal's screen, sent to the focused terminal's program
+    /// when it has mouse reporting (outside scroll mode), at the cell of its screen nearest to
+    /// the pointer: an unswallowed press went there.
+    fn release_to_focused(&self, button: ct::MouseButton, event: ct::MouseEvent) -> Vec<Out> {
+        let Some(terminal) = self.mirror.focused_id() else {
+            return Vec::new();
+        };
+        let Some(modes) = self.mirror.terminal(terminal).map(|t| t.modes) else {
+            return Vec::new();
+        };
+        if self.scroll_mode.is_some() || !mouse::reporting(modes) {
+            return Vec::new();
+        }
+        let Some((col, row)) = self.clamped_cell(terminal, event.column, event.row) else {
+            return Vec::new();
+        };
+        let release = MouseEvent {
+            kind: MouseKind::Release(to_button(button)),
+            col,
+            row,
+            mods: key_mods(event.modifiers),
+        };
+        mouse::encode(&release, modes)
+            .map(|bytes| Out::Send(ClientMsg::Input { terminal, bytes }))
+            .into_iter()
+            .collect()
+    }
+
+    /// The agent column holding a cell of the outer window: whether its terminal is the
+    /// focused one, the terminal, and the section whose header is on that row.
+    fn column_at(&self, column: u16, row: u16) -> Option<(bool, TerminalId, Option<ColumnHit>)> {
+        let x = column.checked_sub(self.sidebar_cols())?;
+        if too_small(self.size) || column >= self.size.0 || row >= self.size.1 {
+            return None;
+        }
+        let grid = Grid::of(self)?;
+        let i = grid.hit(x, row)?;
+        let rect = grid.column(i)?;
+        let inside =
+            x >= rect.x && row >= rect.y && x - rect.x < rect.width && row - rect.y < rect.height;
+        if !inside {
+            return None;
+        }
+        let view = self.mirror.active_panel()?.terminals.get(i)?;
+        let to_rect = |r: layout::Rect| ratatui::layout::Rect::new(r.x, r.y, r.width, r.height);
+        let hit = crate::agent_column::hit_at(self, view, to_rect(rect), row);
+        Some((grid.focused == Some(i), view.id, hit))
+    }
+
+    /// Scrolls terminal `terminal`'s agent column by `rows` (down when positive), within the
+    /// ends of its content.
+    fn scroll_column(&mut self, terminal: TerminalId, rows: i32) {
+        let Some(grid) = Grid::of(self) else { return };
+        let Some(i) = grid.ids.iter().position(|t| *t == terminal) else {
+            return;
+        };
+        let (Some(rect), Some(view)) = (
+            grid.column(i),
+            self.mirror.active_panel().and_then(|p| p.terminals.get(i)),
+        ) else {
+            return;
+        };
+        let rect = ratatui::layout::Rect::new(rect.x, rect.y, rect.width, rect.height);
+        let max = crate::agent_column::scroll_max(self, view, rect);
+        if self.columns.scroll_by(terminal, rows, max) {
+            self.dirty = true;
+            self.refresh_column_hover();
+        }
     }
 
     /// The URI of the link the last draw put on outer-screen cell `(x, y)`, if any.
@@ -925,6 +1037,22 @@ impl App {
         if let Some(outs) = self.drag_mouse(event, now) {
             return outs;
         }
+        // An agent column's left padding is its resize handle: a press there starts a drag
+        // that is ours until the release, and the pointer over it shows the mark.
+        if let Some(outs) = self.column_drag_mouse(event, now) {
+            return outs;
+        }
+        self.set_column_edge(event.column, event.row);
+        // What is under the pointer in an agent column; anywhere else, none.
+        let over_column = self.column_at(event.column, event.row);
+        // On the drag edge only its mark shows: no row under it is lit.
+        let on_edge = self.columns.edge.is_some();
+        self.set_column_hover(
+            over_column
+                .clone()
+                .filter(|_| !on_edge)
+                .and_then(|(_, t, hit)| hit.map(|h| (t, h))),
+        );
         if event.column < self.sidebar_cols() {
             return match event.kind {
                 // Motion redraws only when the hover target changed.
@@ -980,6 +1108,56 @@ impl App {
         if !matches!(event.kind, ct::MouseEventKind::Up(_))
             && self.bar_covers(event.column, event.row)
         {
+            return Vec::new();
+        }
+        // An agent column's cells belong to no program: a left press on a section header
+        // folds or opens it, and a press elsewhere focuses an unfocused terminal.
+        if let Some((focused, terminal, hit)) = over_column {
+            // The wheel scrolls the column's content, 3 rows a notch.
+            if let ct::MouseEventKind::ScrollUp | ct::MouseEventKind::ScrollDown = event.kind {
+                let down = event.kind == ct::MouseEventKind::ScrollDown;
+                let rows = crate::agent_column::WHEEL_ROWS;
+                self.scroll_column(terminal, if down { rows } else { -rows });
+                return Vec::new();
+            }
+            if swallowed {
+                return Vec::new();
+            }
+            // A press that reached the focused terminal's program (one with mouse reporting)
+            // and is released over the column: the program gets its release, on the nearest
+            // cell of its screen, so it is not left mid-drag.
+            if let ct::MouseEventKind::Up(button) = event.kind {
+                return self.release_to_focused(button, event);
+            }
+            if let ct::MouseEventKind::Down(button) = event.kind {
+                self.swallow_release = true;
+                // A header folds or opens its section, `more…` and `show less` switch the
+                // subagent list, a subagent's rows open it in an agent that can; none of them
+                // focuses the terminal.
+                let kind = self
+                    .mirror
+                    .find_terminal(terminal)
+                    .and_then(|(_, _, t)| t.agent.as_ref())
+                    .map(|a| a.kind);
+                let act = |hit: &ColumnHit| hit.lit(kind);
+                if let (ct::MouseButton::Left, Some(hit)) = (button, hit.filter(act)) {
+                    match hit {
+                        ColumnHit::Header(section) => self.columns.toggle(terminal, section),
+                        ColumnHit::More => self.columns.set_expanded(terminal, true),
+                        ColumnHit::Less => self.columns.set_expanded(terminal, false),
+                        ColumnHit::Subagent(id) => {
+                            return vec![self.act(Act::OpenSubagent { terminal, id }, None)];
+                        }
+                        ColumnHit::Back => {
+                            return vec![self.act(Act::ShowMainAgent { terminal }, None)];
+                        }
+                    }
+                    self.dirty = true;
+                    self.refresh_column_hover();
+                } else if !focused {
+                    return vec![self.act(Act::FocusTerminal { terminal }, None)];
+                }
+            }
             return Vec::new();
         }
         // Deck has the mouse, so the outer terminal never sees a ctrl+click: a press with
@@ -1049,11 +1227,7 @@ impl App {
             self.start_selection(terminal, (col, row), now);
             return Vec::new();
         }
-        let button = |b: ct::MouseButton| match b {
-            ct::MouseButton::Left => MouseButton::Left,
-            ct::MouseButton::Right => MouseButton::Right,
-            ct::MouseButton::Middle => MouseButton::Middle,
-        };
+        let button = to_button;
         let kind = match event.kind {
             ct::MouseEventKind::ScrollUp | ct::MouseEventKind::ScrollDown => {
                 let up = event.kind == ct::MouseEventKind::ScrollUp;
@@ -1754,6 +1928,23 @@ impl App {
                     Vec::new()
                 }
             },
+            Action::ToggleAgentSidebar => {
+                // Only an agent with deck's hooks has a column to hide or show.
+                match self
+                    .mirror
+                    .focused()
+                    .filter(|t| t.agent.is_some() && t.hooked)
+                {
+                    Some(t) => {
+                        let terminal = t.id;
+                        vec![self.act(Act::ToggleAgentSidebar { terminal }, None)]
+                    }
+                    None => {
+                        self.set_flash("no agent in this terminal".into(), now, false);
+                        Vec::new()
+                    }
+                }
+            }
             Action::Help => {
                 self.open_palette();
                 Vec::new()
@@ -1889,6 +2080,7 @@ impl App {
         // A prompt reopened by an answer ends the hover too.
         if self.overlay_open() {
             self.set_hover(None);
+            self.set_column_hover(None);
         }
         // A dialog that opened or closed, or rows that moved under the pointer.
         self.settle_toasts(Instant::now());
@@ -2003,6 +2195,17 @@ impl App {
                 self.push_notice(level, text, Instant::now());
                 Vec::new()
             }
+            ServerMsg::AgentInfo {
+                terminal_id,
+                info,
+                branch,
+            } => {
+                self.columns.set_info(terminal_id, info.map(|i| *i), branch);
+                self.dirty = true;
+                // Its rows can move under the pointer.
+                self.refresh_column_hover();
+                Vec::new()
+            }
             ServerMsg::Response(response) => self.response(response, Instant::now()),
             ServerMsg::ActionResult(result) => {
                 self.action_result(result, Instant::now());
@@ -2019,6 +2222,22 @@ impl App {
                     images
                         .program
                         .retain_terminals(|id| mirror.find_terminal(id).is_some());
+                }
+                // A terminal that left the view takes its column's folds with it.
+                let mirror = &self.mirror;
+                self.columns.retain(|id| mirror.find_terminal(id).is_some());
+                // A new agent session in a terminal takes its subagent list back to the short
+                // one, whatever infos came in between.
+                let sessions: Vec<(TerminalId, Option<String>)> = mirror
+                    .view()
+                    .into_iter()
+                    .flat_map(|v| &v.projects)
+                    .flat_map(|p| &p.panels)
+                    .flat_map(|p| &p.terminals)
+                    .map(|t| (t.id, t.agent.as_ref().and_then(|a| a.session_id.clone())))
+                    .collect();
+                for (terminal, session) in sessions {
+                    self.columns.follow_session(terminal, session);
                 }
                 self.check_row_gesture();
                 self.arm_spinner(Instant::now());
@@ -2038,6 +2257,7 @@ impl App {
                     self.ensure_visible();
                 }
                 self.refresh_hover();
+                self.refresh_column_hover();
                 if self.panel_area_empty() {
                     self.queued.clear();
                 }
@@ -2111,6 +2331,14 @@ fn held_code(code: KeyCode) -> KeyCode {
     match code {
         KeyCode::Char(c) => KeyCode::Char(c.to_lowercase().next().unwrap_or(c)),
         other => other,
+    }
+}
+
+fn to_button(button: ct::MouseButton) -> MouseButton {
+    match button {
+        ct::MouseButton::Left => MouseButton::Left,
+        ct::MouseButton::Right => MouseButton::Right,
+        ct::MouseButton::Middle => MouseButton::Middle,
     }
 }
 

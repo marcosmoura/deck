@@ -6,7 +6,7 @@
 //! temp file over it.
 
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
 use clap::{Args, Subcommand, ValueEnum};
+use deck_core::agent_info::OPENCODE_SNAPSHOT;
 use deck_core::agents::{AgentKind, OPENCODE_EVENTS, hook_events};
 use deck_core::paths::{self, EnvLookup};
 use serde_json::{Map, Value, json};
@@ -84,15 +85,7 @@ impl HookAgent {
             Self::Claude => set("CLAUDE_CONFIG_DIR")
                 .map_or_else(|| home().map(|h| h.join(".claude")), Ok)?
                 .join("settings.json"),
-            Self::Opencode => set("OPENCODE_CONFIG_DIR")
-                .map_or_else(
-                    || {
-                        set("XDG_CONFIG_HOME")
-                            .map_or_else(|| home().map(|h| h.join(".config")), Ok)
-                            .map(|c| c.join("opencode"))
-                    },
-                    Ok,
-                )?
+            Self::Opencode => opencode_config_dir(env)?
                 .join("plugins")
                 .join(PLUGIN_DIR)
                 .join(PLUGIN_FILE),
@@ -134,6 +127,22 @@ impl HookAgent {
             Self::Opencode => Value::Null,
         }
     }
+}
+
+/// OpenCode's config directory: `$OPENCODE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/opencode`,
+/// by default `~/.config/opencode`.
+fn opencode_config_dir(env: EnvLookup<'_>) -> anyhow::Result<PathBuf> {
+    let set = |name: &str| env(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set("OPENCODE_CONFIG_DIR") {
+        return Ok(dir);
+    }
+    let config = match set("XDG_CONFIG_HOME") {
+        Some(config) => config,
+        None => set("HOME")
+            .context("cannot find the home directory: HOME is not set")?
+            .join(".config"),
+    };
+    Ok(config.join("opencode"))
 }
 
 /// Runs `deck hooks`: the subcommand, or an install when there is none.
@@ -888,8 +897,11 @@ fn plugin_status(path: &Path, env: EnvLookup<'_>) -> anyhow::Result<String> {
                 .to_string(),
         );
     }
+    // The snapshot for the agent column counts as an event: a plugin that predates it is
+    // as stale as one that lacks an event of OpenCode's.
     if !OPENCODE_EVENTS
         .iter()
+        .chain([&OPENCODE_SNAPSHOT])
         .all(|e| text.contains(&format!("\"{e}\"")))
     {
         return Ok(
@@ -898,6 +910,59 @@ fn plugin_status(path: &Path, env: EnvLookup<'_>) -> anyhow::Result<String> {
         );
     }
     Ok("installed".to_string())
+}
+
+// --- OpenCode's own sidebar ------------------------------------------------------------------
+
+/// The most of OpenCode's `cli.json` that is read.
+const CLI_JSON_MAX: u64 = 256 * 1024;
+
+/// What is read of the file at `path`, at most [`CLI_JSON_MAX`] bytes of it; `None` when it
+/// is missing or cannot be read.
+fn read_cli_json(path: &Path) -> Option<Vec<u8>> {
+    // Only a regular file is opened: a FIFO would wait for its writer.
+    fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let mut bytes = Vec::new();
+    let file = fs::File::open(path).ok()?;
+    file.take(CLI_JSON_MAX).read_to_end(&mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// Whether OpenCode draws its own sidebar, by the content of its `cli.json` (JSONC; `None`
+/// for a file that is missing or was not read): it does unless `session.sidebar` is
+/// `"hide"`, since `"auto"` is OpenCode's default. `None` when the content is not a JSONC
+/// object (one cut at the read limit included): deck cannot tell what OpenCode makes of it.
+fn sidebar_shown(cli_json: Option<&[u8]>) -> Option<bool> {
+    let Some(bytes) = cli_json else {
+        return Some(true);
+    };
+    let doc = deck_core::jsonc::parse(std::str::from_utf8(bytes).ok()?).ok()?;
+    let sidebar = doc
+        .as_object()?
+        .get("session")
+        .and_then(|s| s.get("sidebar"));
+    Some(sidebar.and_then(Value::as_str) != Some("hide"))
+}
+
+/// A path as the user writes it: `~/...` for one under the home directory.
+fn home_relative(path: &Path, env: EnvLookup<'_>) -> String {
+    let home = env("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    match home.and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf)) {
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The line `deck hooks status` adds after OpenCode's while OpenCode draws its own sidebar
+/// beside deck's agent column. deck only reads the file: the setting is the user's to change.
+fn sidebar_warning(env: EnvLookup<'_>) -> Option<String> {
+    let path = opencode_config_dir(env).ok()?.join("cli.json");
+    sidebar_shown(read_cli_json(&path).as_deref())?.then(|| {
+        format!(
+            "opencode: OpenCode's own sidebar is on; set \"session\": {{ \"sidebar\": \"hide\" }} in {}",
+            home_relative(&path, env)
+        )
+    })
 }
 
 // --- the commands --------------------------------------------------------------------------
@@ -1021,7 +1086,16 @@ fn status(env: EnvLookup<'_>) -> anyhow::Result<ExitCode> {
     let mut failed = false;
     for agent in HookAgent::ALL {
         match agent_status(agent, env) {
-            Ok(line) => println!("{line}"),
+            Ok(line) => {
+                println!("{line}");
+                // Only with deck's plugin there: without it deck draws no agent column.
+                if agent == HookAgent::Opencode
+                    && line != "opencode: not installed"
+                    && let Some(warning) = sidebar_warning(env)
+                {
+                    println!("{warning}");
+                }
+            }
             Err(e) => {
                 failed = true;
                 eprintln!("deck: {}: {e:#}", agent.name());
@@ -1325,12 +1399,406 @@ mod tests {
         assert!(!text.contains("text.delta") && !text.contains("tool.input.delta"));
     }
 
+    #[test]
+    fn the_plugin_sends_a_changed_snapshot_at_most_every_two_seconds() {
+        let text = plugin_source("deck").unwrap();
+        for part in [
+            // One timer looks every 2 s, and an equal snapshot is not sent again: a burst
+            // of events costs one process, and its last state goes with the next look.
+            "const EVERY = 2000;",
+            "const timer = setInterval(tick, EVERY);",
+            "timer.unref?.();",
+            "if (text === last) return;",
+            "return send({ type: \"deck.snapshot\", data });",
+            "clearInterval(timer);",
+            // The root session of the route it shows, in format 1, with OpenCode's version.
+            "snapshot(ctx.data.session.root(route.sessionID), route.sessionID)",
+            "v: 1,",
+            "attempt(() => ctx.app.version)",
+            // The start of a turn of the root sends it again, and so does every thirtieth
+            // look (a minute): a snapshot that was lost is made good.
+            "if (turns.get(id) !== \"running\" && isRoot(id)) last = \"\";",
+            "const RESEND = 30;",
+            "if (looks % RESEND === 0) last = \"\";",
+            // A read that fails sends nothing, and a snapshot that waits is replaced.
+            "if (!info) return undefined;",
+            "if (!data) return;",
+            "subagents: subagents(root, models),",
+            "if (queued) return;",
+            // The turns are forgotten with the sessions, and a running one is believed only
+            // while OpenCode says so.
+            "turns.clear();",
+            "live === \"running\"",
+            // A message with no tokens yet is not the context.
+            "total(message.tokens) > 0",
+            // One timer per process, started after the subscription.
+            "clearInterval(globalThis[TIMER]);",
+            "globalThis[TIMER] = timer;",
+            // Its bounds.
+            "const SUBAGENTS = 64;",
+            "const SERVERS = 32;",
+            "const DEPTH = 4;",
+            // Where its parts come from.
+            "ctx.data.session.get(root)",
+            "ctx.data.session.message.list(id)",
+            ".family(root)",
+            "ctx.data.session.status(id)",
+            "ctx.data.location.mcp.server.list()",
+            "ctx.data.location.provider.list()",
+            "session.execution.failed",
+            "session.execution.interrupted",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+        // The model list is read once a look, not once a subagent.
+        assert_eq!(text.matches("location.model.list()").count(), 1);
+        // The timer starts after the subscription: a `listen` that throws leaves none.
+        let listen = text.find("ctx.data.listen(").unwrap();
+        let timer = text.find("setInterval(").unwrap();
+        assert!(listen < timer, "{text}");
+        // It rides the queue of the events, and of a message only its tokens, its agent and
+        // its model are read: never its content, a summary, an error or a session's directory.
+        assert_eq!(text.matches("spawn(").count(), 1);
+        for part in [
+            ".content",
+            ".summary",
+            ".error",
+            ".directory",
+            "location.vcs",
+        ] {
+            assert!(!text.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn the_plugin_watches_its_open_file_and_opens_only_a_subagent_of_its_root() {
+        let text = plugin_source("deck").unwrap();
+        for part in [
+            // The file named after this terminal, beside the socket.
+            "join(dirname(socket), \"open\")",
+            "join(dir, terminal)",
+            // Every event means "look at my file".
+            "watch(dir, () => check())",
+            // Read at most 128 bytes, then removed.
+            "const OPEN_MAX = 128;",
+            "readSync(fd, bytes, 0, OPEN_MAX, 0)",
+            "unlinkSync(mine)",
+            // Only a subagent of the root it shows.
+            "ctx.data.session.family(root).includes(id)",
+            "ctx.ui.router.navigate({ type: \"session\", sessionID: id })",
+            // `@main`: the root of the route, and a snapshot at once after a navigation.
+            "if (id === `${String.fromCharCode(64)}main`) {",
+            "ctx.ui.router.navigate({ type: \"session\", sessionID: root })",
+            "try {\n        look();\n      } catch {}\n      later(0);\n      later(250);\n    };",
+            // Those later looks never run after the cleanup.
+            "if (closed) return;",
+            "closed = true;",
+            // The tick also looks at its own file: a missed watch event costs one tick.
+            "try {\n        pending();\n      } catch {}",
+            // The subagent shown, in the snapshot: one of the root's family but the root.
+            "current !== root && attempt(() => ctx.data.session.family(root).includes(current))",
+            // One watcher per process, on a global symbol; closed by the cleanup.
+            "const WATCHER = Symbol.for(\"deck.open.watcher\");",
+            "globalThis[WATCHER] = fresh;",
+            "if (globalThis[WATCHER]?.owner === owner) unwatch();",
+            // Re-armed from the timer after an error or a missing or replaced directory.
+            "watcher.on(\"error\"",
+            // The directory is the same while its device, inode and birth time are.
+            "`${s.dev}:${s.ino}:${s.birthtimeMs || s.ctimeMs}`",
+            "entry.id === id",
+            "arm();",
+            // A file there when the watch starts: removed unread when older than the setup,
+            // shown when newer (written while no watch was on).
+            "const since = Date.now() - 1000;",
+            "if (at < since) take();",
+            "else check();",
+            // A watch problem never skips a snapshot nor breaks the setup.
+            "try {\n        look();\n      } catch {}\n      try {\n        arm();\n      } catch {}",
+            "try {\n      unwatch();\n      arm();\n    } catch {}",
+        ] {
+            assert!(text.contains(part), "{part}");
+        }
+        // The plugin never creates a file there.
+        for part in ["writeFileSync", "mkdirSync", "openSync(mine, \"w"] {
+            assert!(!text.contains(part), "{part}");
+        }
+    }
+
+    #[test]
+    fn the_plugin_opens_a_clicked_subagent_from_a_real_directory() {
+        use std::process::Command;
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        // No `open/` yet: the driver makes it after the first setup.
+        fs::create_dir_all(&run).unwrap();
+        let plugin = dir.path().join("plugin.mjs");
+        fs::write(&plugin, plugin_source("/bin/false").unwrap()).unwrap();
+        let driver = dir.path().join("driver.mjs");
+        let head = format!(
+            "import plugin from {:?};\nconst RUN = {:?};\n",
+            plugin.display().to_string(),
+            run.display().to_string()
+        );
+        let body = r#"
+import { existsSync, mkdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+process.env.DECK_SOCKET = join(RUN, "deck.sock");
+process.env.DECK_TERMINAL_ID = "7";
+const OPEN = join(RUN, "open");
+let tick;
+globalThis.setInterval = (look) => { tick = look; return { unref() {} }; };
+globalThis.clearInterval = () => {};
+const opened = [];
+let shownRoute = "s1";
+const ctx = {
+  app: { version: "2.4.4" },
+  ui: { router: {
+    current: () => ({ type: "session", sessionID: shownRoute }),
+    navigate: (to) => opened.push(to),
+  } },
+  data: {
+    session: {
+      root: () => "s1",
+      get: () => undefined,
+      family: () => ["s1", "sub", "nested"],
+      status: () => "idle",
+      message: { list: () => [] },
+    },
+    location: {},
+    listen: () => () => {},
+  },
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Waits up to 10 s, the plugin's timer ticking meanwhile as it would (a missed watch event
+// is made good by the next tick).
+const until = async (what, done) => {
+  for (let tries = 0; tries < 1000; tries++) {
+    if (done()) return;
+    await sleep(10);
+    if (tries % 10 === 9) tick?.();
+  }
+  throw new Error(`${what} never happened within 10 s: ${JSON.stringify(opened)}`);
+};
+// As the daemon writes it: a temp file renamed.
+const click = (id, name = "7") => {
+  const tmp = join(OPEN, `.${name}.tmp`);
+  writeFileSync(tmp, id);
+  renameSync(tmp, join(OPEN, name));
+};
+// A click left long ago (an hour before), as of a plugin or a daemon before.
+const old = (id) => {
+  writeFileSync(join(OPEN, "7"), id);
+  const then = Date.now() / 1000 - 3600;
+  utimesSync(join(OPEN, "7"), then, then);
+};
+// A plugin set up before `open/` exists: no watch yet. The directory appears and a click
+// is written before the timer's next look: that look watches it and shows the click.
+const early = plugin.setup(ctx);
+mkdirSync(OPEN);
+click("nested");
+tick();
+await until("the click written before the watch", () => opened.length === 1);
+if (opened[0].sessionID !== "nested") throw new Error(JSON.stringify(opened));
+if (existsSync(join(OPEN, "7"))) throw new Error("the click is still there");
+early();
+opened.length = 0;
+// An old click, there when a plugin sets up: removed unread.
+old("sub");
+const cleanup = plugin.setup(ctx);
+if (existsSync(join(OPEN, "7"))) throw new Error("the old click is still there");
+if (opened.length !== 0) throw new Error("an old click was replayed");
+// A subagent of the root: shown, and the file removed.
+click("nested");
+await until("the click", () => opened.length === 1);
+if (opened[0].type !== "session" || opened[0].sessionID !== "nested") throw new Error(JSON.stringify(opened));
+await until("the removal", () => !existsSync(join(OPEN, "7")));
+// Another terminal's file: not this plugin's, left alone.
+click("sub", "8");
+// An id that is no subagent of the root, and the root itself: removed, nothing shown.
+click("elsewhere");
+await until("the removal", () => !existsSync(join(OPEN, "7")));
+click("s1");
+await until("the removal", () => !existsSync(join(OPEN, "7")));
+if (!existsSync(join(OPEN, "8"))) throw new Error("another terminal's file went");
+// The directory replaced: the timer's next look watches the new one; an old click found
+// there is removed unread.
+rmSync(OPEN, { recursive: true });
+tick();
+mkdirSync(OPEN);
+old("nested");
+tick();
+if (existsSync(join(OPEN, "7"))) throw new Error("the old click in the new directory stayed");
+if (opened.length !== 1) throw new Error(`an old click was shown: ${JSON.stringify(opened)}`);
+click("sub");
+await until("the click in the new directory", () => opened.length === 2);
+if (opened[1].sessionID !== "sub") throw new Error(JSON.stringify(opened));
+// Set up again without the cleanup (a hot reload): one watcher, so one navigation a click.
+const second = plugin.setup(ctx);
+click("nested");
+await until("the click after the reload", () => opened.length === 3);
+await sleep(300);
+if (opened.length !== 3) throw new Error(`two watchers: ${JSON.stringify(opened)}`);
+// `@main` (the back row): on the root, nothing; on a subagent, the root of the route.
+click("@main");
+await until("the removal of @main", () => !existsSync(join(OPEN, "7")));
+if (opened.length !== 3) throw new Error(`@main on the root navigated: ${JSON.stringify(opened)}`);
+shownRoute = "nested";
+click("@main");
+await until("back to main", () => opened.length === 4);
+if (opened[3].type !== "session" || opened[3].sessionID !== "s1") throw new Error(JSON.stringify(opened));
+shownRoute = "s1";
+// A watch event that never comes (the watcher closed behind the plugin's back, as a missed
+// event looks): the timer's next tick reads the file anyway.
+globalThis[Symbol.for("deck.open.watcher")].watcher.close();
+click("sub");
+await sleep(100);
+if (opened.length !== 4) throw new Error(`a closed watcher saw it: ${JSON.stringify(opened)}`);
+tick();
+if (opened.length !== 5 || opened[4].sessionID !== "sub") throw new Error(`the tick missed it: ${JSON.stringify(opened)}`);
+if (existsSync(join(OPEN, "7"))) throw new Error("the click the tick read is still there");
+// The cleanup closes the watcher: the process can end.
+cleanup();
+second();
+if (globalThis[Symbol.for("deck.open.watcher")]) throw new Error("the watcher is still kept");
+console.log("ok");
+"#;
+        fs::write(&driver, format!("{head}{body}")).unwrap();
+        let out = Command::new("node").arg(&driver).output().unwrap();
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("ok"),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn a_plugin_that_predates_the_snapshot_is_stale() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("plugins/deck/tui.js");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let env = |_: &str| None;
+        let current = plugin_source("/bin/sh").unwrap();
+        assert!(current.contains("\"deck.snapshot\""));
+        // The plugin of an earlier deck: every event of OpenCode's, and no snapshot.
+        let older = current.replace("\"deck.snapshot\"", "\"deck.other\"");
+        for event in OPENCODE_EVENTS {
+            assert!(older.contains(&format!("\"{event}\"")), "{event}");
+        }
+        fs::write(&file, older).unwrap();
+        let status = plugin_status(&file, &env).unwrap();
+        assert!(
+            status.starts_with("stale") && status.contains("lacks some events"),
+            "{status}"
+        );
+        assert!(status.contains("deck hooks install opencode"), "{status}");
+        fs::write(&file, &current).unwrap();
+        assert_eq!(plugin_status(&file, &env).unwrap(), "installed");
+    }
+
+    #[test]
+    fn opencodes_sidebar_is_on_unless_its_cli_json_hides_it() {
+        let shown = |text: &str| sidebar_shown(Some(text.as_bytes()));
+        // No file, or one that was not read: the default is "auto".
+        assert_eq!(sidebar_shown(None), Some(true));
+        for on in [
+            "{}",
+            r#"{"session": {}}"#,
+            r#"{"session": {"sidebar": "auto"}}"#,
+            r#"{"session": {"sidebar": "HIDE"}}"#,
+            r#"{"session": {"sidebar": true}}"#,
+            r#"{"session": "hide", "sidebar": "hide"}"#,
+            "// \"session\": { \"sidebar\": \"hide\" }\n{}",
+        ] {
+            assert_eq!(shown(on), Some(true), "{on}");
+        }
+        for off in [
+            r#"{"session": {"sidebar": "hide"}}"#,
+            "{\n  // deck draws its own\n  \"session\": { \"sidebar\": \"hide\", /* not \"auto\" */ },\n}",
+        ] {
+            assert_eq!(shown(off), Some(false), "{off}");
+        }
+        // What deck cannot parse it does not judge: not JSONC, not an object, not UTF-8.
+        for unknown in [
+            "",
+            "{",
+            "{\"session\": {\"sidebar\": \"hide\"}",
+            "[]",
+            "\"hide\"",
+        ] {
+            assert_eq!(shown(unknown), None, "{unknown}");
+        }
+        assert_eq!(sidebar_shown(Some(&[0xff, 0xfe])), None);
+    }
+
+    #[test]
+    fn the_cli_json_is_found_beside_the_plugins_and_read_up_to_its_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().to_string_lossy().into_owned();
+        let env = |name: &str| (name == "HOME").then(|| home.clone());
+        let line = |path: &str| {
+            format!(
+                "opencode: OpenCode's own sidebar is on; set \"session\": {{ \"sidebar\": \"hide\" }} in {path}"
+            )
+        };
+        // No file: the warning names the default path, from the home directory.
+        let default = line("~/.config/opencode/cli.json");
+        assert_eq!(sidebar_warning(&env), Some(default.clone()));
+        let file = tmp.path().join(".config/opencode/cli.json");
+        fs::create_dir_all(&file).unwrap();
+        // A directory in its place cannot be read: the same line.
+        assert_eq!(sidebar_warning(&env), Some(default));
+        fs::remove_dir(&file).unwrap();
+        fs::write(&file, r#"{"session": {"sidebar": "hide"}}"#).unwrap();
+        assert_eq!(sidebar_warning(&env), None);
+        // A file longer than the limit is cut, cannot be parsed and is not judged.
+        let padding = " ".repeat(usize::try_from(CLI_JSON_MAX).unwrap());
+        fs::write(&file, format!("{padding}{{}}")).unwrap();
+        assert_eq!(
+            read_cli_json(&file).map(|b| b.len() as u64),
+            Some(CLI_JSON_MAX)
+        );
+        assert_eq!(sidebar_warning(&env), None);
+        fs::write(&file, "{}").unwrap();
+        // The variables that move OpenCode's config directory move the file.
+        let moved = |name: &str| match name {
+            "HOME" => Some(home.clone()),
+            "XDG_CONFIG_HOME" => Some("/xdg".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            sidebar_warning(&moved),
+            Some(line("/xdg/opencode/cli.json"))
+        );
+        let own = |name: &str| match name {
+            "HOME" => Some(home.clone()),
+            "XDG_CONFIG_HOME" => Some("/xdg".to_string()),
+            "OPENCODE_CONFIG_DIR" => Some(format!("{home}/oc")),
+            _ => None,
+        };
+        assert_eq!(sidebar_warning(&own), Some(line("~/oc/cli.json")));
+        assert_eq!(
+            HookAgent::Opencode.file(&own).unwrap(),
+            tmp.path().join("oc/plugins/deck/tui.js")
+        );
+    }
+
     /// Runs the plugin under node (skipped when there is none) with a fake `deck` that logs
     /// its calls: a streamed answer of 500 chunks and 3 tool calls (one repeated) starts
-    /// 3 + 1 processes beyond the status events, and only for the plugin's own session.
+    /// 3 + 1 processes beyond the status events, and only for the plugin's own session. The
+    /// looks of the snapshot's timer are made by hand (the driver takes the timer's place):
+    /// a look sends the session's state when it changed, at the start of a turn of the root
+    /// and once in thirty looks, and never when a read failed or a newer state waits.
     #[test]
     fn a_streamed_answer_starts_few_processes() {
         use std::process::Command;
+
+        use deck_core::agent_info::{
+            Change, Context, McpServer, McpStatus, Provider, Subagent, SubagentStatus,
+            is_opencode_snapshot, opencode_snapshot_session, reduce_opencode_snapshot,
+        };
         if Command::new("node").arg("--version").output().is_err() {
             return;
         }
@@ -1349,12 +1817,53 @@ mod tests {
         let plugin = dir.path().join("plugin.mjs");
         fs::write(&plugin, plugin_source(fake.to_str().unwrap()).unwrap()).unwrap();
         let driver = dir.path().join("driver.mjs");
-        let import = format!("import plugin from {:?};", plugin.display().to_string());
+        let import = format!(
+            "import plugin from {:?};\nimport {{ readFileSync }} from \"node:fs\";\nconst LOG = {:?};",
+            plugin.display().to_string(),
+            log.display().to_string()
+        );
         let body = r#"
 let handler;
+// The timer's looks are the driver's to make: no look depends on the clock.
+let tick;
+globalThis.setInterval = (look) => { tick = look; return { unref() {} }; };
+globalThis.clearInterval = () => {};
+let broken = false;
+const ref = { id: "claude-sonnet-5-5", providerID: "anthropic", variant: "medium" };
+const sessions = {
+  s1: { id: "s1", title: "Fix the login", model: ref, time: { created: 1 }, location: { directory: "/work/SECRET" } },
+  sub: { id: "sub", parentID: "s1", title: "Review the fix", agent: "reviewer", outcome: "failed", time: { created: 2, idle: 3 } },
+  // Created before `nested` but resumed later: it keeps its place, its clock starts again.
+  again: { id: "again", parentID: "s1", title: "Resumed", time: { created: 4, busy: 40, idle: 41 } },
+  // A child of `sub`: right after its parent.
+  nested: { id: "nested", parentID: "sub", title: "Nested", time: { created: 5, idle: 6 } },
+};
+const messages = {
+  s1: [
+    { type: "user", text: "SECRET" },
+    { type: "assistant", agent: "build", model: ref, tokens: { input: 10, output: 2, reasoning: 1, cache: { read: 100, write: 5 } }, content: [{ type: "text", text: "SECRET" }] },
+    { type: "assistant", agent: "build", model: ref, content: [{ type: "tool", state: { input: { command: "SECRET" } } }] },
+    { type: "assistant", agent: "build", model: ref, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, content: [] },
+  ],
+};
 const ctx = {
+  app: { version: "2.4.4", channel: "latest" },
   ui: { router: { current: () => ({ type: "session", sessionID: "s1" }) } },
-  data: { session: { root: (id) => (id === "sub" ? "s1" : id) }, listen: (h) => { handler = h; return () => {}; } },
+  data: {
+    session: {
+      root: (id) => (id === "sub" ? "s1" : id),
+      get: (id) => sessions[id],
+      family: () => { if (broken) throw new Error("no family"); return ["s1", "sub", "again", "nested"]; },
+      status: () => "idle",
+      message: { list: (id) => messages[id] ?? [] },
+    },
+    location: {
+      model: { list: () => [{ id: "claude-sonnet-5-5", modelID: "claude-sonnet-5-5", providerID: "anthropic", name: "Claude Sonnet 5.5", limit: { context: 1000000 } }] },
+      provider: { list: () => [{ id: "anthropic", name: "Anthropic", headers: { Authorization: "SECRET" } }] },
+      mcp: { server: { list: () => [{ name: "context7", status: { status: "connected" } }, { name: "grep", status: { status: "failed", error: "SECRET" } }] } },
+    },
+    listen: (h) => { handler = h; return () => {}; },
+  },
 };
 plugin.setup(ctx);
 const ev = (type, data) => handler({ details: { type, data } });
@@ -1373,7 +1882,47 @@ ev("session.created", { sessionID: "sub", parentID: "s1" });
 ev("session.tool.called", { sessionID: "sub", id: "c8", input: { command: "SUBSECRET" } });
 ev("session.text.ended", { sessionID: "s1", text: "All done\nSECOND" });
 ev("session.status", { sessionID: "s1", status: { type: "idle" } });
-await new Promise((r) => setTimeout(r, 2500));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Until the fake deck has logged this many snapshots: the queue is then past them.
+const arrived = async (n) => {
+  for (let tries = 0; tries < 6000; tries++) {
+    let text = "";
+    try { text = readFileSync(LOG, "utf8"); } catch {}
+    if (text.split('"type":"deck.snapshot"').length - 1 >= n) return;
+    await sleep(10);
+  }
+  throw new Error(`snapshot ${n} did not arrive`);
+};
+tick();
+await arrived(1);
+// Nothing changed: not sent again.
+tick();
+// A new turn of the root sends it again; one more busy status of that turn does not.
+ev("session.status", { sessionID: "s1", status: { type: "busy" } });
+tick();
+await arrived(2);
+ev("session.status", { sessionID: "s1", status: { type: "busy" } });
+tick();
+// A read that fails sends nothing: no root session, then a family that cannot be read.
+const root = sessions.s1;
+delete sessions.s1;
+tick();
+sessions.s1 = { ...root, title: "Second title" };
+broken = true;
+tick();
+broken = false;
+tick();
+await arrived(3);
+// Two looks before deck took the first: only the newer state goes.
+sessions.s1 = { ...root, title: "Third title" };
+tick();
+sessions.s1 = { ...root, title: "Fourth title" };
+tick();
+await arrived(4);
+// Thirty looks with nothing new: one of them sends the unchanged snapshot again.
+for (let n = 0; n < 30; n++) tick();
+await arrived(5);
+await sleep(2500);
 "#;
         fs::write(&driver, format!("{import}{body}")).unwrap();
         let out = Command::new("node").arg(&driver).output().unwrap();
@@ -1383,7 +1932,115 @@ await new Promise((r) => setTimeout(r, 2500));
             String::from_utf8_lossy(&out.stderr)
         );
         let log = fs::read_to_string(&log).unwrap();
-        assert_eq!(log.matches("agent-event").count(), 2 + 1 + 3 + 1, "{log}");
+        // The answer's events, the two busy statuses of the next turn, and five snapshots.
+        assert_eq!(
+            log.matches("agent-event").count(),
+            2 + 1 + 3 + 1 + 2 + 5,
+            "{log}"
+        );
+        let snapshots: Vec<Value> = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(is_opencode_snapshot)
+            .collect();
+        // Of forty looks, five sent: the first; the one after the root's new turn began (not
+        // the one after its second busy status); the one after two failed reads; the newer of
+        // two states that waited together; and one of thirty looks that changed nothing.
+        let titles: Vec<&str> = snapshots
+            .iter()
+            .filter_map(|s| s["data"]["title"].as_str())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Fix the login",
+                "Fix the login",
+                "Second title",
+                "Fourth title",
+                "Fourth title",
+            ],
+            "{log}"
+        );
+        assert_eq!(snapshots[0], snapshots[1]);
+        assert_eq!(snapshots[3], snapshots[4]);
+        // The first one as deck's reducer reads it: the root's title, OpenCode's version, the
+        // tokens of its last message that has any (the one still being written has none),
+        // the model's limit, the servers and the subagent.
+        let snapshot = &snapshots[0]["data"];
+        assert_eq!(opencode_snapshot_session(snapshot), Some("s1"));
+        let server = |name: &str, status| McpServer {
+            name: name.into(),
+            status,
+        };
+        assert_eq!(
+            reduce_opencode_snapshot(snapshot, 9).map(|u| u.changes),
+            Some(vec![
+                Change::Title(Some("Fix the login".into())),
+                Change::Version(Some("2.4.4".into())),
+                Change::Context(Some(Context {
+                    used: 118,
+                    window: 1_000_000,
+                })),
+                Change::Mcp(Some(vec![
+                    server("context7", McpStatus::Connected),
+                    server("grep", McpStatus::Failed),
+                ])),
+                Change::Provider(None),
+                Change::Provider(Some(Provider {
+                    name: Some("Anthropic".into()),
+                    model: Some("Sonnet 5.5".into()),
+                    effort: Some("medium".into()),
+                    // OpenCode's id of the provider, for its usage source.
+                    id: Some("anthropic".into()),
+                })),
+                // In spawn order with each one's children after it; a resumed one from its
+                // latest run (`time.busy`).
+                Change::Subagents(vec![
+                    Subagent {
+                        id: "sub".into(),
+                        depth: 0,
+                        title: Some("Review the fix".into()),
+                        agent: Some("reviewer".into()),
+                        model: None,
+                        effort: None,
+                        tokens: None,
+                        status: SubagentStatus::Failed,
+                        started_ms: 2,
+                        ended_ms: Some(3),
+                        conversation: None,
+                    },
+                    Subagent {
+                        id: "nested".into(),
+                        depth: 1,
+                        title: Some("Nested".into()),
+                        agent: None,
+                        model: None,
+                        effort: None,
+                        tokens: None,
+                        status: SubagentStatus::Done,
+                        started_ms: 5,
+                        ended_ms: Some(6),
+                        conversation: None,
+                    },
+                    Subagent {
+                        id: "again".into(),
+                        depth: 0,
+                        title: Some("Resumed".into()),
+                        agent: None,
+                        model: None,
+                        effort: None,
+                        tokens: None,
+                        status: SubagentStatus::Done,
+                        started_ms: 40,
+                        ended_ms: Some(41),
+                        conversation: None,
+                    },
+                ]),
+                // The TUI shows the root: no subagent shown.
+                Change::Shown(None),
+            ]),
+            "{snapshot}"
+        );
         assert_eq!(log.matches("session.tool.called").count() / 2, 3, "{log}");
         assert!(
             log.contains(r#""name":"bash""#) && log.contains("deck.text"),

@@ -52,6 +52,7 @@ pub(crate) fn app_with(n: u64, focus: u64) -> App {
         active_panel: Some(PanelId(3)),
         layout_viewport: Some(SIZE),
         attached_clients: 0,
+        agent_sidebar_width: None,
         projects: vec![project(1, "terminal-multiplexer", false, vec![p])],
     };
     let mut a = App::new(&no_sidebar(), SIZE, &[]);

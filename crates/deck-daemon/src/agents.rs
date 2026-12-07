@@ -2,8 +2,10 @@
 //! its [`AgentState`]. Pure: every rule takes the daemon clock's `now`, so tests drive the
 //! 2 s, 3 s and 60 s rules exactly.
 
+use std::sync::Arc;
 use std::time::Duration;
 
+use deck_core::agent_info::{AgentInfo, Update};
 use deck_core::agents::{
     Activity, AgentKind, AgentSource, AgentState, AgentStatus, OpenCodeTracker, clean_activity,
     clip_prompt, valid_session_id,
@@ -42,6 +44,93 @@ pub struct AgentRt {
     /// Whether the process state stands in for a hook `working` that had no news: the next
     /// hook `idle` or `waiting` still ends that work, and alerts.
     pub fell_back: bool,
+    /// A hook event, or a report the daemon accepted, came for the terminal's current agent
+    /// state: the terminal gets an agent column. Kept through the fallback to the process
+    /// state, cleared with the agent state.
+    pub hooked: bool,
+    /// What the agent reported about its session. Never saved, logged or put in a notice.
+    pub info: Option<AgentInfo>,
+    /// The branch of the repository the terminal is in, while it has an agent state.
+    pub branch: Option<String>,
+    /// The info or the branch changed and the clients have not been told yet.
+    pub info_dirty: bool,
+    /// A driver opening a subagent by keys runs in the terminal (DECK-59 sub-spec 10): what
+    /// stops it.
+    pub opener: Option<Arc<crate::server::OpenerStop>>,
+    /// The command such a driver typed, and when that driver ended (`None` while it runs):
+    /// an activity line, a prompt or a title equal to it is ignored meanwhile and for
+    /// [`deck_core::open_subagent::COMMAND_QUIET`] after.
+    pub typed: Option<(String, Option<Duration>)>,
+    /// When the screen was last read for the subagent the agent shows (DECK-59 sub-spec 11).
+    pub shown_read_at: Option<Duration>,
+    /// A read of the screen for the shown subagent is scheduled.
+    pub shown_read_pending: bool,
+    /// A turn of the hooked agent ended with no usage source, and the log said so (once).
+    pub no_source_logged: bool,
+}
+
+impl AgentRt {
+    /// Whether `text` is the command a driver typed, while it runs or shortly after.
+    pub fn typed_command(&self, text: &str, now: Duration) -> bool {
+        self.typed.as_ref().is_some_and(|(command, ended)| {
+            text.trim() == command
+                && ended.is_none_or(|at| {
+                    now.saturating_sub(at) < deck_core::open_subagent::COMMAND_QUIET
+                })
+        })
+    }
+
+    /// Stops the driver that opens a subagent in the terminal, if one runs.
+    pub fn stop_opener(&self) {
+        if let Some(stop) = &self.opener {
+            stop.stop();
+        }
+    }
+}
+
+impl AgentRt {
+    /// The agent state was cleared (the agent left, or another one took its place): the info,
+    /// the branch and `hooked` go with it.
+    pub fn agent_gone(&mut self) {
+        self.hooked = false;
+        if self.info.is_some() || self.branch.is_some() {
+            self.info_dirty = true;
+        }
+        self.info = None;
+        self.branch = None;
+    }
+
+    /// A hook event came for the agent state of `kind`: the info exists from here on, with
+    /// the parts the agent will fill pending.
+    fn hook(&mut self, kind: AgentKind) {
+        self.hooked = true;
+        if self.info.is_none() {
+            self.info = Some(AgentInfo::new(kind));
+            self.info_dirty = true;
+        }
+    }
+
+    /// A new session id replaced the stored one: the info is cleared except its usage
+    /// limits, which belong to the agent's account.
+    fn new_session(&mut self, kind: AgentKind) {
+        if let Some(info) = &mut self.info {
+            let before = info.clone();
+            info.clear_session(kind);
+            self.info_dirty |= *info != before;
+        }
+    }
+
+    /// Applies a report the daemon accepted (it is for the terminal's agent kind and its
+    /// session) to the info, created when there is none yet. A report is a hook's as much as
+    /// an event is, so the terminal is `hooked` from here on: an agent that reports before
+    /// its first status event (an OpenCode that was resumed and waits) has its column.
+    /// Returns whether the info changed; the caller tells the clients, and of `hooked` too.
+    pub fn apply_info(&mut self, kind: AgentKind, update: &Update, now_ms: u64) -> bool {
+        self.hooked = true;
+        let created = self.info.is_none();
+        let info = self.info.get_or_insert_with(|| AgentInfo::new(kind));
+        info.apply(update, now_ms) || created
+    }
 }
 
 /// One hook event.
@@ -95,11 +184,13 @@ pub fn detect(
                 *agent = None;
                 rt.fell_back = false;
                 rt.opencode.forget_subagents();
+                rt.agent_gone();
                 true
             }
             Some(kind) if kind != state.kind => {
                 rt.fell_back = false;
                 rt.opencode.forget_subagents();
+                rt.agent_gone();
                 *agent = Some(AgentState {
                     kind,
                     status,
@@ -127,6 +218,7 @@ pub fn detect(
                     *agent = None;
                     rt.gone_since = None;
                     rt.opencode.forget_subagents();
+                    rt.agent_gone();
                     return true;
                 }
             }
@@ -168,6 +260,7 @@ pub fn apply_event(
         rt.activity_at = event.at_ms;
     }
     if event.status == Some(AgentStatus::None) {
+        rt.agent_gone();
         return agent.take().is_some();
     }
     let existing = agent.as_ref().filter(|s| s.kind == event.kind);
@@ -175,6 +268,10 @@ pub fn apply_event(
     let Some(status) = event.status.or_else(|| existing.map(|s| s.status)) else {
         return false;
     };
+    // Another agent's state is replaced: what was known about that one goes with it.
+    if existing.is_none() && agent.is_some() {
+        rt.agent_gone();
+    }
     let mut state = existing.cloned().unwrap_or(AgentState {
         kind: event.kind,
         status,
@@ -202,12 +299,16 @@ pub fn apply_event(
     if let Some(id) = event.session_id.as_ref().filter(|id| valid_session_id(id))
         && state.session_id.as_ref() != Some(id)
     {
+        if state.session_id.is_some() {
+            rt.new_session(event.kind);
+        }
         state.session_id = Some(id.clone());
         state.first_prompt = None;
     }
     if state.first_prompt.is_none() {
         state.first_prompt = event.prompt.as_deref().and_then(clip_prompt);
     }
+    rt.hook(event.kind);
     let changed = agent.as_ref() != Some(&state);
     *agent = Some(state);
     changed
@@ -221,6 +322,13 @@ pub fn apply_opencode(
     now: Duration,
 ) -> bool {
     let Some(update) = rt.opencode.feed(doc) else {
+        // An event that changes nothing still shows the plugin reports for this agent.
+        if agent
+            .as_ref()
+            .is_some_and(|a| a.kind == AgentKind::OpenCode)
+        {
+            rt.hook(AgentKind::OpenCode);
+        }
         return false;
     };
     let event = Event {
@@ -921,5 +1029,270 @@ mod tests {
         assert!(apply_opencode(&mut b, &mut rt_b, &json(idle), secs(2)));
         assert_eq!(b.map(|s| s.status), Some(AgentStatus::Idle));
         assert_eq!(a, None);
+    }
+
+    #[test]
+    fn hooked_is_set_by_the_first_hook_event_and_cleared_when_the_agent_leaves() {
+        let found = Some(AgentKind::Claude);
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        // An agent found by its process only is not hooked.
+        detect(&mut agent, &mut rt, found, secs(0), secs(0));
+        assert!(agent.is_some() && !rt.hooked);
+        assert_eq!(rt.info, None);
+        // An event without a status still is a hook event of that state.
+        assert!(apply_event(&mut agent, &mut rt, &event(None), secs(1)));
+        assert!(rt.hooked);
+        // SessionEnd clears it with the state.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::None)),
+            secs(2),
+        );
+        assert!(agent.is_none() && !rt.hooked);
+        // An event for no state at all hooks nothing.
+        assert!(!apply_event(&mut agent, &mut rt, &event(None), secs(3)));
+        assert!(!rt.hooked);
+        // The agent leaves the foreground: cleared after the grace.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Idle)),
+            secs(10),
+        );
+        assert!(rt.hooked);
+        detect(&mut agent, &mut rt, None, secs(0), secs(11));
+        assert!(rt.hooked);
+        assert!(detect(&mut agent, &mut rt, None, secs(0), secs(14)));
+        assert!(agent.is_none() && !rt.hooked);
+    }
+
+    #[test]
+    fn hooked_is_kept_through_the_fallback_to_the_process_state() {
+        let found = Some(AgentKind::Claude);
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Working)),
+            secs(100),
+        );
+        // 60 s without news: the process state stands in, the column stays.
+        assert!(detect(&mut agent, &mut rt, found, secs(100), secs(160)));
+        assert_eq!(agent.as_ref().unwrap().source, AgentSource::Process);
+        assert!(rt.hooked && rt.info.is_some());
+        // The next hook event takes over again.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Idle)),
+            secs(200),
+        );
+        assert!(rt.hooked);
+        // Fallen back again, then the process leaves: cleared at once, like a process state.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Working)),
+            secs(300),
+        );
+        assert!(detect(&mut agent, &mut rt, found, secs(300), secs(360)));
+        assert!(rt.hooked);
+        assert!(detect(&mut agent, &mut rt, None, secs(300), secs(361)));
+        assert!(agent.is_none() && !rt.hooked);
+        assert_eq!(rt.info, None);
+        // Fallen back, then another agent in the foreground: a new state, not hooked.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Working)),
+            secs(400),
+        );
+        assert!(detect(&mut agent, &mut rt, found, secs(400), secs(460)));
+        let other = Some(AgentKind::OpenCode);
+        assert!(detect(&mut agent, &mut rt, other, secs(400), secs(461)));
+        assert_eq!(agent.as_ref().unwrap().kind, AgentKind::OpenCode);
+        assert!(!rt.hooked);
+        assert_eq!(rt.info, None);
+    }
+
+    #[test]
+    fn hooked_is_kept_through_the_thirty_minute_fallback_of_opencode() {
+        let json = |raw: &str| serde_json::from_str::<serde_json::Value>(raw).unwrap();
+        let status = |s: &str, kind: &str| {
+            json(&format!(
+                r#"{{"type":"session.status","data":{{"sessionID":"{s}","status":{{"type":"{kind}"}}}}}}"#
+            ))
+        };
+        let sub = json(r#"{"type":"session.created","data":{"sessionID":"x","parentID":"r"}}"#);
+        let found = Some(AgentKind::OpenCode);
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        // The plugin's event for a process-only state hooks it, whatever the tracker makes
+        // of it.
+        detect(&mut agent, &mut rt, found, secs(0), secs(0));
+        assert!(!apply_opencode(&mut agent, &mut rt, &sub, secs(1)));
+        assert!(rt.hooked);
+        assert_eq!(rt.info, Some(AgentInfo::new(AgentKind::OpenCode)));
+        apply_opencode(&mut agent, &mut rt, &status("r", "busy"), secs(1));
+        apply_opencode(&mut agent, &mut rt, &status("x", "busy"), secs(2));
+        apply_opencode(&mut agent, &mut rt, &status("r", "idle"), secs(3));
+        assert!(rt.opencode.waiting_on_subagents());
+        assert!(!detect(&mut agent, &mut rt, found, secs(0), secs(1802)));
+        assert!(detect(&mut agent, &mut rt, found, secs(0), secs(1803)));
+        assert_eq!(agent.as_ref().unwrap().source, AgentSource::Process);
+        assert!(rt.hooked);
+        // The agent leaves: cleared.
+        assert!(detect(&mut agent, &mut rt, None, secs(0), secs(1804)));
+        assert!(!rt.hooked);
+    }
+
+    fn titled(rt: &mut AgentRt, title: &str) -> bool {
+        use deck_core::agent_info::Change;
+        let update = Update {
+            changes: vec![Change::Title(Some(title.into()))],
+        };
+        rt.apply_info(AgentKind::Claude, &update, 1_000)
+    }
+
+    fn title(rt: &AgentRt) -> Option<&str> {
+        rt.info.as_ref().and_then(|i| i.title.as_deref())
+    }
+
+    #[test]
+    fn the_info_is_created_by_the_first_hook_event_with_its_pending_parts() {
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Idle)),
+            secs(1),
+        );
+        assert_eq!(rt.info, Some(AgentInfo::new(AgentKind::Claude)));
+        assert!(std::mem::take(&mut rt.info_dirty));
+        // Later events leave it alone.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Working)),
+            secs(2),
+        );
+        assert!(!rt.info_dirty);
+        assert!(titled(&mut rt, "Fix the login"));
+        assert!(!titled(&mut rt, "Fix the login"));
+        assert_eq!(title(&rt), Some("Fix the login"));
+        // A report for a state no hook event came for creates the info and, being a hook's
+        // too, makes the terminal hooked; the agent's leaving clears both.
+        let mut process = AgentRt::default();
+        assert!(!process.hooked);
+        assert!(titled(&mut process, "t"));
+        assert!(process.hooked);
+        assert_eq!(process.info.as_ref().map(|i| i.pending.len()), Some(2));
+        // A report that changes nothing still says the hooks are there.
+        process.hooked = false;
+        assert!(!titled(&mut process, "t"));
+        assert!(process.hooked);
+        process.agent_gone();
+        assert!(!process.hooked && process.info.is_none());
+    }
+
+    #[test]
+    fn a_new_session_id_clears_the_info_but_keeps_its_meters() {
+        use deck_core::agent_info::{Change, Meter};
+        let with = |id: &str| Event {
+            session_id: Some(id.into()),
+            ..event(Some(AgentStatus::Working))
+        };
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Idle)),
+            secs(1),
+        );
+        titled(&mut rt, "before the id");
+        // The first id replaces none: the info stays.
+        apply_event(&mut agent, &mut rt, &with("a"), secs(2));
+        assert_eq!(title(&rt), Some("before the id"));
+        let meters = vec![Meter {
+            label: "7d".into(),
+            percent: 9.0,
+            resets_at_ms: None,
+            reset_text: None,
+        }];
+        let update = Update {
+            changes: vec![Change::Meters(Some(meters.clone()))],
+        };
+        rt.apply_info(AgentKind::Claude, &update, 1_000);
+        rt.info_dirty = false;
+        // The same id again changes nothing.
+        apply_event(&mut agent, &mut rt, &with("a"), secs(3));
+        assert_eq!(title(&rt), Some("before the id"));
+        assert!(!rt.info_dirty);
+        // An id that could not be resumed is not a new session.
+        apply_event(&mut agent, &mut rt, &with("a b"), secs(4));
+        assert_eq!(title(&rt), Some("before the id"));
+        // A new one: everything but the meters goes, and the clients are told.
+        apply_event(&mut agent, &mut rt, &with("b"), secs(5));
+        assert_eq!(
+            rt.info,
+            Some(AgentInfo {
+                meters: Some(meters),
+                ..AgentInfo::new(AgentKind::Claude)
+            })
+        );
+        assert!(rt.info_dirty && rt.hooked);
+    }
+
+    #[test]
+    fn the_info_and_the_branch_go_with_the_agent_state() {
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        let hooked = |agent: &mut Option<AgentState>, rt: &mut AgentRt| {
+            apply_event(agent, rt, &event(Some(AgentStatus::Idle)), secs(1));
+            titled(rt, "t");
+            rt.branch = Some("main".into());
+            rt.info_dirty = false;
+        };
+        // SessionEnd.
+        hooked(&mut agent, &mut rt);
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::None)),
+            secs(2),
+        );
+        assert_eq!((rt.info.clone(), rt.branch.clone()), (None, None));
+        assert!(std::mem::take(&mut rt.info_dirty));
+        // Nothing to clear: nothing to tell.
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::None)),
+            secs(3),
+        );
+        assert!(!rt.info_dirty);
+        // Another agent's hook event replaces the state: a fresh info of that agent.
+        hooked(&mut agent, &mut rt);
+        let other = Event {
+            kind: AgentKind::Antigravity,
+            ..event(Some(AgentStatus::Working))
+        };
+        apply_event(&mut agent, &mut rt, &other, secs(4));
+        assert_eq!(rt.info, Some(AgentInfo::new(AgentKind::Antigravity)));
+        assert_eq!(rt.branch, None);
+        assert!(rt.hooked && rt.info_dirty);
+        // The fallback to the process state is not a clear.
+        let (mut agent, mut rt) = (None, AgentRt::default());
+        apply_event(
+            &mut agent,
+            &mut rt,
+            &event(Some(AgentStatus::Working)),
+            secs(100),
+        );
+        titled(&mut rt, "kept");
+        rt.branch = Some("main".into());
+        let found = Some(AgentKind::Claude);
+        assert!(detect(&mut agent, &mut rt, found, secs(100), secs(160)));
+        assert_eq!(title(&rt), Some("kept"));
+        assert_eq!(rt.branch.as_deref(), Some("main"));
     }
 }

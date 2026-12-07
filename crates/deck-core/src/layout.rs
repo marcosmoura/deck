@@ -545,6 +545,95 @@ fn pad(screen: Rect, gaps: Gaps) -> Rect {
     Rect::new(x, y, width.max(1), height.max(1))
 }
 
+/// The columns a terminal keeps beside its agent column, or the column is not shown.
+pub const AGENT_MIN_COLS: u16 = 80;
+/// The rows a terminal keeps beside its agent column, or the column is not shown.
+pub const AGENT_MIN_ROWS: u16 = 8;
+
+/// A terminal's inner rect, with or without its agent column (see [`agent_split`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    /// No column: the terminal has its whole inner rect.
+    Whole(Rect),
+    /// The terminal's screen on the left, the column on the right, side by side.
+    Column { term: Rect, column: Rect },
+}
+
+impl Split {
+    /// The cells of the terminal's screen, which its PTY is sized from.
+    pub fn term(self) -> Rect {
+        match self {
+            Self::Whole(term) | Self::Column { term, .. } => term,
+        }
+    }
+
+    /// The agent column, when there is one.
+    pub fn column(self) -> Option<Rect> {
+        match self {
+            Self::Whole(_) => None,
+            Self::Column { column, .. } => Some(column),
+        }
+    }
+}
+
+/// The inner rect of a terminal that runs an agent ([`inner`] with
+/// `gaps.for_terminal(true)`: no padding, and no title row for a single terminal) split into
+/// its screen and an agent column `width` columns wide on its right, which so reaches the
+/// block's right edge. [`Split::Whole`] when fewer than [`AGENT_MIN_COLS`] columns or
+/// [`AGENT_MIN_ROWS`] rows would remain for the screen. The daemon sizes the PTY to `term` and
+/// the client draws the screen there, both from the same inputs.
+pub fn agent_split(rect: Rect, n: usize, area: Rect, gaps: Gaps, width: u16) -> Split {
+    let inner = inner(rect, n, area, gaps.for_terminal(true));
+    let room = u32::from(AGENT_MIN_COLS) + u32::from(width);
+    if width == 0 || u32::from(inner.width) < room || inner.height < AGENT_MIN_ROWS {
+        return Split::Whole(inner);
+    }
+    let cols = inner.width - width;
+    Split::Column {
+        term: Rect::new(inner.x, inner.y, cols, inner.height),
+        column: Rect::new(inner.x + cols, inner.y, width, inner.height),
+    }
+}
+
+/// The narrowest agent column a drag makes, the config's lower bound.
+pub const AGENT_WIDTH_MIN: u16 = 24;
+/// The widest agent column a drag makes, the config's upper bound.
+pub const AGENT_WIDTH_MAX: u16 = 80;
+
+/// The widths the agent column of the terminal in `rect` may be dragged to: at least
+/// [`AGENT_WIDTH_MIN`], at most the smaller of [`AGENT_WIDTH_MAX`] and what leaves the
+/// terminal its [`AGENT_MIN_COLS`] columns ([`agent_split`]'s rule). `None` when even the
+/// narrowest does not fit, or the terminal is too low for a column.
+pub fn agent_width_bounds(rect: Rect, n: usize, area: Rect, gaps: Gaps) -> Option<(u16, u16)> {
+    let inner = inner(rect, n, area, gaps.for_terminal(true));
+    if inner.height < AGENT_MIN_ROWS {
+        return None;
+    }
+    let most = inner
+        .width
+        .saturating_sub(AGENT_MIN_COLS)
+        .min(AGENT_WIDTH_MAX);
+    (most >= AGENT_WIDTH_MIN).then_some((AGENT_WIDTH_MIN, most))
+}
+
+/// The screen of a terminal and its agent column: [`agent_split`] when `column` gives the
+/// column's width (the terminal shows one: an agent with deck's hooks, the column not hidden,
+/// `[agent_sidebar] enabled`), else [`inner`] with the padding of a terminal with or without
+/// an agent. What the daemon sizes a PTY from and what the client draws.
+pub fn terminal_split(
+    rect: Rect,
+    n: usize,
+    area: Rect,
+    gaps: Gaps,
+    agent: bool,
+    column: Option<u16>,
+) -> Split {
+    match column {
+        Some(width) => agent_split(rect, n, area, gaps, width),
+        None => Split::Whole(inner(rect, n, area, gaps.for_terminal(agent))),
+    }
+}
+
 /// The smallest track of each axis that leaves a terminal `min_cols × min_rows` inside:
 /// a column track has the gap columns after it, and a row track the title row on top and
 /// the gap rows after it. The right-most and bottom-most tracks have no gap and are held to

@@ -96,9 +96,94 @@ pub fn encode(event: &MouseEvent, modes: Modes) -> Option<Vec<u8>> {
     Some(vec![0x1b, b'[', b'M', byte(code)?, byte(col)?, byte(row)?])
 }
 
+/// Whether `bytes`, a client's input for a program, holds only mouse motion reports (with a
+/// button held or not, in SGR or X10) and focus reports: nothing the user pressed, released,
+/// scrolled, typed or pasted. Empty input is not.
+pub fn motion_only(bytes: &[u8]) -> bool {
+    let mut rest = bytes;
+    if rest.is_empty() {
+        return false;
+    }
+    while !rest.is_empty() {
+        if let Some(after) = rest
+            .strip_prefix(b"\x1b[I")
+            .or_else(|| rest.strip_prefix(b"\x1b[O"))
+        {
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix(b"\x1b[<") {
+            // `code;col;row` then `M` or `m`.
+            let Some(end) = after.iter().position(|b| matches!(b, b'M' | b'm')) else {
+                return false;
+            };
+            let (report, tail) = after.split_at(end);
+            let code = std::str::from_utf8(report)
+                .ok()
+                .and_then(|r| r.split(';').next())
+                .and_then(|c| c.parse::<u16>().ok());
+            if !code.is_some_and(is_motion) || tail.first() != Some(&b'M') {
+                return false;
+            }
+            rest = tail.get(1..).unwrap_or(&[]);
+        } else if let Some(after) = rest.strip_prefix(b"\x1b[M") {
+            let Some((&code, tail)) = after.split_first() else {
+                return false;
+            };
+            if tail.len() < 2 || !is_motion(u16::from(code.wrapping_sub(32))) {
+                return false;
+            }
+            rest = tail.get(2..).unwrap_or(&[]);
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// A report's button code is motion: the motion bit, and not the wheel's.
+fn is_motion(code: u16) -> bool {
+    code & 32 != 0 && code & 64 == 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_and_focus_reports_are_told_from_the_users_input() {
+        let all = Modes(Modes::MOUSE_MOTION | Modes::SGR_MOUSE);
+        let x10 = Modes(Modes::MOUSE_MOTION);
+        for modes in [all, x10] {
+            let report = |kind| encode(&at(kind, 3, 4), modes).unwrap();
+            assert!(motion_only(&report(MouseKind::Move)));
+            assert!(motion_only(&report(MouseKind::Drag(MouseButton::Left))));
+            let mut two = report(MouseKind::Move);
+            two.extend(b"\x1b[I");
+            two.extend(report(MouseKind::Move));
+            assert!(motion_only(&two));
+            for kind in [
+                MouseKind::Press(MouseButton::Left),
+                MouseKind::Release(MouseButton::Left),
+                MouseKind::WheelUp,
+                MouseKind::WheelDown,
+            ] {
+                assert!(!motion_only(&report(kind)), "{kind:?}");
+            }
+            let mut mixed = report(MouseKind::Move);
+            mixed.extend(b"a");
+            assert!(!motion_only(&mixed));
+        }
+        assert!(motion_only(b"\x1b[O"));
+        for typed in [
+            &b"x"[..],
+            b"\x1b[A",
+            b"\x1b[200~hi\x1b[201~",
+            b"\r",
+            b"",
+            b"\x1b[<35;1",
+        ] {
+            assert!(!motion_only(typed), "{typed:?}");
+        }
+    }
 
     const CLICK: Modes = Modes(Modes::MOUSE_CLICK);
     const SGR: Modes = Modes(Modes::MOUSE_CLICK | Modes::SGR_MOUSE);

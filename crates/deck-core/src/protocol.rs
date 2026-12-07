@@ -8,13 +8,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::action::{Action, ActionError};
+use crate::agent_info::{AgentInfo, Update};
 use crate::agent_sessions::AgentSession;
 use crate::agents::{Activity, AgentKind, AgentStatus};
 use crate::config::Config;
 use crate::keys::KeySpec;
 use crate::model::{LaunchSpec, PanelId, SessionId, SessionView, TerminalId};
 
-pub const PROTOCOL_VERSION: u32 = 34;
+pub const PROTOCOL_VERSION: u32 = 35;
 
 /// Largest accepted payload.
 pub const MAX_FRAME_LEN: usize = 16 * 1024 * 1024;
@@ -302,6 +303,17 @@ pub enum Request {
     /// `Response::RecentRoots`, which is not in order with the other answers: the daemon
     /// checks each root off the connection, and the client routes the answer by its variant.
     RecentRoots,
+    /// What an agent reports about its session, for the agent column: changes of the
+    /// terminal's `AgentInfo`. `session_id` is the agent session the update is about, when the
+    /// sender knows it: an update about another session than the terminal's is dropped. A
+    /// `Meters` change is ignored (the daemon sets the usage limits itself). Answered by `Ok`,
+    /// or an error for a terminal with no agent of `kind`.
+    AgentInfo {
+        terminal: TerminalId,
+        kind: AgentKind,
+        session_id: Option<String>,
+        update: Update,
+    },
 }
 
 /// What a `Request::Wait` waits for.
@@ -432,6 +444,16 @@ pub enum ServerMsg {
         screen: ImageScreen,
         image: u32,
         generation: u64,
+    },
+    /// What a terminal's agent reported about its session and the branch of the repository
+    /// the terminal is in, sent apart from the `SessionView` and at most a few times a second
+    /// per terminal. `info: None` when the terminal has no agent with deck's hooks (any more);
+    /// `branch: None` outside a repository. The info is boxed to keep the message small; the
+    /// wire form is that of an `Option<AgentInfo>`.
+    AgentInfo {
+        terminal_id: TerminalId,
+        info: Option<Box<AgentInfo>>,
+        branch: Option<String>,
     },
 }
 
@@ -798,6 +820,9 @@ impl FrameReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent_info::{
+        Change, Context, McpServer, McpStatus, Meter, Part, Provider, Subagent, SubagentStatus,
+    };
     use crate::agents::AgentSource;
     use crate::agents::AgentState;
     use crate::model::{NameSource, PanelId, PanelView, ProjectId, ProjectView, TerminalView};
@@ -811,6 +836,7 @@ mod tests {
             active_panel: Some(PanelId(3)),
             layout_viewport: Some((100, 30)),
             attached_clients: 2,
+            agent_sidebar_width: Some(52),
             projects: vec![ProjectView {
                 id: ProjectId(2),
                 name: "p".into(),
@@ -842,6 +868,8 @@ mod tests {
                             activity: Some("running x ✓".into()),
                         }),
                         busy: true,
+                        info_hidden: true,
+                        hooked: true,
                     }],
                 }],
             }],
@@ -910,6 +938,31 @@ mod tests {
                 height: 10,
             },
             pixels: (32, 48),
+        }
+    }
+
+    fn meter() -> Meter {
+        Meter {
+            label: "7d".into(),
+            percent: 9.5,
+            resets_at_ms: Some(1_764_000_000_000),
+            reset_text: Some("resets Friday".into()),
+        }
+    }
+
+    fn subagent() -> Subagent {
+        Subagent {
+            id: "a1".into(),
+            depth: 1,
+            title: Some("Explore the daemon".into()),
+            agent: Some("explore".into()),
+            model: Some("haiku".into()),
+            effort: None,
+            tokens: Some(12_345),
+            status: SubagentStatus::Running,
+            started_ms: 1_764_000_000_123,
+            ended_ms: None,
+            conversation: None,
         }
     }
 
@@ -1159,6 +1212,52 @@ mod tests {
                 lines: false,
             }),
             ClientMsg::Request(Request::RecentRoots),
+            ClientMsg::Request(Request::AgentInfo {
+                terminal: TerminalId(4),
+                kind: AgentKind::Antigravity,
+                session_id: Some("conv-1".into()),
+                update: Update {
+                    changes: vec![
+                        Change::Title(Some("Fix the login ✓".into())),
+                        Change::Version(None),
+                        Change::Context(Some(Context {
+                            used: 84_000,
+                            window: 0,
+                        })),
+                        Change::Mcp(Some(vec![McpServer {
+                            name: "docs".into(),
+                            status: McpStatus::NeedsAuth,
+                        }])),
+                        Change::Provider(Some(Provider {
+                            name: Some("Google".into()),
+                            model: None,
+                            effort: Some("high".into()),
+                            id: Some("opencode-go".into()),
+                        })),
+                        Change::Meters(Some(vec![meter()])),
+                        Change::Subagents(vec![subagent()]),
+                        Change::Subagent(subagent()),
+                        Change::SubagentEnded {
+                            id: "a1".into(),
+                            status: SubagentStatus::Failed,
+                            ended_ms: 1_764_000_000_456,
+                        },
+                        Change::EndRunning {
+                            status: SubagentStatus::Stopped,
+                            ended_ms: 0,
+                        },
+                    ],
+                },
+            }),
+            ClientMsg::Request(Request::AgentInfo {
+                terminal: TerminalId(4),
+                kind: AgentKind::Claude,
+                session_id: None,
+                update: Update::default(),
+            }),
+            ClientMsg::Action(Action::ToggleAgentSidebar {
+                terminal: TerminalId(4),
+            }),
             ClientMsg::Action(Action::KillSession),
             ClientMsg::Action(Action::NewPanelWith {
                 project: crate::model::ProjectId(2),
@@ -1238,6 +1337,34 @@ mod tests {
                 screen: ImageScreen::Primary,
                 image: 7,
                 generation: 3,
+            },
+            ServerMsg::AgentInfo {
+                terminal_id: TerminalId(4),
+                info: Some(Box::new(AgentInfo {
+                    title: Some("Fix the login ✓".into()),
+                    version: Some("2.1.335".into()),
+                    context: Some(Context {
+                        used: 84_000,
+                        window: 200_000,
+                    }),
+                    mcp: Some(Vec::new()),
+                    provider: Some(Provider {
+                        name: Some("Anthropic".into()),
+                        model: Some("opus".into()),
+                        effort: None,
+                        id: Some("claude-agent".into()),
+                    }),
+                    meters: Some(vec![meter()]),
+                    subagents: Some(vec![subagent()]),
+                    pending: vec![Part::Mcp],
+                    shown: None,
+                })),
+                branch: Some("feat/agent-sidebar".into()),
+            },
+            ServerMsg::AgentInfo {
+                terminal_id: TerminalId(4),
+                info: None,
+                branch: None,
             },
             ServerMsg::Clipboard {
                 selection: "c".into(),

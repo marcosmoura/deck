@@ -1,7 +1,7 @@
 //! The active panel's grid as the client sees it: the daemon's layout, from the viewport it
 //! sized the terminals for, shared by drawing and the mouse.
 
-use deck_core::layout::{self, Boundary, Gaps, Ratios, Rect};
+use deck_core::layout::{self, Boundary, Gaps, Ratios, Rect, Split};
 use deck_core::model::{PanelId, TerminalId};
 
 use crate::app::App;
@@ -19,6 +19,9 @@ pub(crate) struct Grid {
     /// Per terminal, whether a coding agent runs in it: its screen has no padding
     /// (`Gaps::for_terminal`), as the daemon sized it.
     pub agents: Vec<bool>,
+    /// Per terminal, the width of its agent column when it shows one (a hooked agent whose
+    /// column is not hidden, `[agent_sidebar] enabled`); the window may still be too small.
+    pub columns: Vec<Option<u16>>,
     /// One rect per terminal, in cells of the panel area (the layout viewport).
     pub rects: Vec<Rect>,
     pub focused: Option<usize>,
@@ -35,6 +38,8 @@ impl Grid {
             .unwrap_or_else(|| app.viewport());
         let n = panel.terminals.len();
         let area = Rect::new(0, 0, cols, rows);
+        // The width the user dragged every agent column to, which the daemon keeps.
+        let dragged = app.mirror.view().and_then(|v| v.agent_sidebar_width);
         let gaps = Gaps::new(app.config.gaps, app.config.padding);
         let effective = layout::fit(
             area,
@@ -52,6 +57,16 @@ impl Grid {
             effective,
             ids: panel.terminals.iter().map(|t| t.id).collect(),
             agents: panel.terminals.iter().map(|t| t.agent.is_some()).collect(),
+            columns: panel
+                .terminals
+                .iter()
+                .map(|t| {
+                    let hooked = t.agent.is_some() && t.hooked;
+                    app.config
+                        .agent_sidebar
+                        .column(hooked, t.info_hidden, dragged)
+                })
+                .collect(),
             rects,
             focused: panel
                 .terminals
@@ -78,12 +93,25 @@ impl Grid {
         layout::block(r, self.ids.len(), self.area, self.gaps)
     }
 
-    /// The cells of terminal `i` that show its screen: `layout::inner`, the rect the daemon
-    /// sized its PTY from, without padding while an agent runs in it.
-    pub fn inner(&self, i: usize) -> Rect {
+    /// The screen of terminal `i` and its agent column (`layout::terminal_split`, what the
+    /// daemon sized its PTY from).
+    pub fn split(&self, i: usize) -> Split {
         let r = self.rects.get(i).copied().unwrap_or_default();
         let agent = self.agents.get(i).copied().unwrap_or(false);
-        layout::inner(r, self.ids.len(), self.area, self.gaps.for_terminal(agent))
+        let column = self.columns.get(i).copied().flatten();
+        layout::terminal_split(r, self.ids.len(), self.area, self.gaps, agent, column)
+    }
+
+    /// The cells of terminal `i` that show its screen: `layout::inner`, the rect the daemon
+    /// sized its PTY from, without padding while an agent runs in it, and without its agent
+    /// column.
+    pub fn inner(&self, i: usize) -> Rect {
+        self.split(i).term()
+    }
+
+    /// The agent column of terminal `i`, right of its screen, when it has one.
+    pub fn column(&self, i: usize) -> Option<Rect> {
+        self.split(i).column()
     }
 
     /// The title row of terminal `i`: its block's top row, above its screen. `None` for a

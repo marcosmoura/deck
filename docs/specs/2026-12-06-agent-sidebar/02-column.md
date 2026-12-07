@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 02 — The agent column
@@ -27,11 +27,12 @@ Start from `layout::panel_rects`, the daemon's layout pass (where PTY sizes come
 
 ### Carving (deck-core, both sides)
 
-1. New `layout::agent_split(rect: Rect, n: usize, area: Rect, width: u16) -> Split`: the
-   terminal's inner rect (DECK-58's `layout::inner(rect, n, area)`: the terminal's block (its
-   tile inside DECK-58 part 13's padding, without its gap column and gap row) without its title
-   row when `n >= 2`, as the PTY size is computed) loses its rightmost `width`
-   columns to the column. The title row still spans the terminal and its column. `Split::Whole(inner)` when
+1. New `layout::agent_split(rect: Rect, n: usize, area: Rect, gaps: Gaps, width: u16) -> Split`:
+   the terminal's inner rect (DECK-58's `layout::inner(rect, n, area, gaps)`, with the `gaps` a
+   terminal running an agent gets, `Gaps::new(config.gaps, config.padding).for_terminal(true)`:
+   its block without its title row when `n >= 2` and without padding, DECK-58 part 13
+   requirement 21, exactly as the PTY size is computed) loses its rightmost `width` columns to
+   the column, which so reaches the block's right edge. The title row still spans the terminal and its column. `Split::Whole(inner)` when
    fewer than 80 columns or 8 rows would remain for the terminal, else `Split::Column { term,
    column }`. Pure, unit-tested with the grid shapes. The client's look (filled or bordered) never
    changes the split: it only changes what is drawn inside the column's fixed width.
@@ -134,27 +135,27 @@ takes its whole inner rect.
 
 ## Acceptance criteria
 
-- [ ] `agent_split` unit tests: one terminal (no title row), a 2×2 grid (title rows and the gap
+- [x] `agent_split` unit tests: one terminal (no title row), a 2×2 grid (title rows and the gap
       column), the 80-column and
       8-row limits, widths 24 and 80; its `term` equals what the daemon gives the PTY.
-- [ ] The daemon sizes an agent terminal's PTY to `term` (daemon test: a terminal gets a hook
+- [x] The daemon sizes an agent terminal's PTY to `term` (daemon test: a terminal gets a hook
       agent state, its PTY narrows by 40; `ToggleAgentSidebar` widens it back; the agent leaving
       widens it); a terminal with a process-only agent state keeps its full width; a hooked state
       that falls back to the process state after 60 s keeps the narrow width.
-- [ ] End-to-end: a fake `claude` (a script found by the `process` rule) with hooks sends a
+- [x] End-to-end: a fake `claude` (a script found by the `process` rule) with hooks sends a
       `SessionStart`; the capture shows the column with the pending sections and the directory and
       branch of a temp git repository; `prefix i` hides it and the capture shows the full-width
       terminal; a window narrowed under 120 columns shows no column.
-- [ ] End-to-end: a 2-terminal grid with one agent shows one column, inside that terminal's rect and under
+- [x] End-to-end: a 2-terminal grid with one agent shows one column, inside that terminal's rect and under
       its title row.
-- [ ] End-to-end: a click on a section header folds it (the `…` row goes) and a second click
+- [x] End-to-end: a click on a section header folds it (the `…` row goes) and a second click
       unfolds it; the click never reaches the program (the fake agent logs no mouse input).
-- [ ] The new icons have masks and glyphs; the README lists them; `graphics::mask` covers them.
-- [ ] `docs/features/agent-sidebar.md` exists (the column, the key, the config, the 80-column
+- [x] The new icons have masks and glyphs; the README lists them; `graphics::mask` covers them.
+- [x] `docs/features/agent-sidebar.md` exists (the column, the key, the config, the 80-column
       rule, the sections as placeholders for 03 to 06), `docs/index.md` lists it,
       `docs/features/keys.md`, `config.md` and `layout.md` are updated, and `docs/architecture.md`
       Layout and Client describe `agent_split` and the column.
-- [ ] `cargo clippy -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings` and
+- [x] `cargo clippy -p deck-core -p deck-daemon -p deck-tui --all-targets -- -D warnings` and
       `just test-crate` for each pass; `just check` passes before the commit (lead).
 
 ## Tests
@@ -182,3 +183,7 @@ takes its whole inner rect.
 - The names used here for DECK-58's look (`panel`, `element`, `App::filled()`, `surface.rs`) were
   checked against its approved spec on 6 Dec 2026. In its bordered look a line is drawn inside
   the same rect, so the column's `│` on its first column fits it.
+- Updated on 7 Dec 2026 after DECK-58 merged: `layout::inner` and every layout function that
+  takes the panel area now take `layout::Gaps` (DECK-58 part 13 requirements 16 to 21), and a
+  terminal running an agent has no padding (`Gaps::for_terminal`), so `agent_split` takes the
+  `Gaps` too and carves the column from that unpadded inner rect, on both sides.

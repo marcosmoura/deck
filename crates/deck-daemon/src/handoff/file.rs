@@ -39,6 +39,10 @@ pub struct HandoffFile {
     /// has none.
     #[serde(default, with = "deck_core::wire::paths")]
     pub recent_roots: Vec<PathBuf>,
+    /// The width the user dragged every agent column to. A file from an older daemon has
+    /// none.
+    #[serde(default)]
+    pub agent_sidebar_width: Option<u16>,
     pub listener_fd: i32,
     pub lock_fd: i32,
     pub state_lock_fd: i32,
@@ -92,6 +96,10 @@ pub struct TermRec {
     /// What the reader held back when it paused.
     #[serde(with = "b64::bytes")]
     pub held: Vec<u8>,
+    /// A hook event came for the terminal's agent state (`TerminalView.hooked`); false in
+    /// the file of a build that did not know it.
+    #[serde(default)]
+    pub hooked: bool,
 }
 
 /// Writes `file` to an unlinked 0600 file in `dir` and leaves it positioned at the start,
@@ -159,12 +167,15 @@ pub(crate) mod tests {
         let path = dir.path().join("f");
         let mut old = serde_json::to_value(sample()).unwrap();
         old.as_object_mut().unwrap().remove("recent_roots");
+        old.as_object_mut().unwrap().remove("agent_sidebar_width");
         fs::write(&path, old.to_string()).unwrap();
         let read = read(File::open(&path).unwrap()).unwrap();
         assert!(read.recent_roots.is_empty());
+        assert_eq!(read.agent_sidebar_width, None);
         assert_eq!(
             HandoffFile {
                 recent_roots: sample().recent_roots,
+                agent_sidebar_width: sample().agent_sidebar_width,
                 ..read
             },
             sample()
@@ -186,6 +197,7 @@ pub(crate) mod tests {
             exit_status: Some(3),
             keep: true,
             agent: None,
+            info_hidden: true,
         };
         let model = Session {
             id: SessionId(1),
@@ -253,6 +265,7 @@ pub(crate) mod tests {
                     last_data_nanos: 22,
                     snapshot: b"\x1b[1mhello\x1b[0m\r\n\xff\x00".to_vec(),
                     held: b"\x1b[3".to_vec(),
+                    hooked: true,
                 },
                 TermRec {
                     id: TerminalId(5),
@@ -273,12 +286,14 @@ pub(crate) mod tests {
                     last_data_nanos: 0,
                     snapshot: Vec::new(),
                     held: Vec::new(),
+                    hooked: false,
                 },
             ],
             recent_roots: vec![
                 PathBuf::from("/w/deck"),
                 PathBuf::from(OsString::from_vec(b"/w/\xff".to_vec())),
             ],
+            agent_sidebar_width: Some(52),
             listener_fd: 5,
             lock_fd: 6,
             state_lock_fd: 7,
@@ -334,6 +349,27 @@ pub(crate) mod tests {
         });
         fs::write(&path, old.to_string()).unwrap();
         assert_eq!(read(File::open(&path).unwrap()).unwrap(), sample());
+    }
+
+    /// A handoff from a build before the agent column: no terminal is hooked or hidden.
+    #[test]
+    fn a_file_without_the_agent_column_fields_loads_with_them_unset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let mut old = serde_json::to_value(sample()).unwrap();
+        let terminal = &mut old["sessions"][0]["model"]["projects"][0]["panels"][0]["terminals"][0];
+        assert_eq!(terminal["info_hidden"], true);
+        terminal.as_object_mut().unwrap().remove("info_hidden");
+        assert_eq!(old["terminals"][0]["hooked"], true);
+        old["terminals"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("hooked");
+        fs::write(&path, old.to_string()).unwrap();
+        let read = read(File::open(&path).unwrap()).unwrap();
+        assert!(!read.terminals[0].hooked);
+        let model = &read.sessions[0].model.projects[0].panels[0].terminals[0];
+        assert!(!model.info_hidden);
     }
 
     /// Privacy review, P-3: the reason is logged, and serde's message would quote the value.

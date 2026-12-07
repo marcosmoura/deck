@@ -39,6 +39,16 @@ notify = "system"
 # Reopen your coding agents' conversations after a restart or reboot.
 resume_agents = true
 
+# The agent column: beside each terminal that runs a coding agent with deck's hooks, a
+# column with the session's title, context, MCP servers, provider, usage limits and
+# subagents. `enabled` shows it, `width` is its width (24 to 80 columns), and `usage` lets
+# deck run the agents' own usage commands (`claude -p /usage`, `agy usage --json`) to read
+# your account's limits.
+[agent_sidebar]
+enabled = true
+width = 40
+usage = true
+
 # Shortcuts, pressed after the prefix. Use one key or a list of keys; [] turns a shortcut off.
 [keys]
 detach = "d" # Detach from the session
@@ -79,6 +89,7 @@ toggle_sidebar = "b" # Show or hide the sidebar
 collapse_sidebar = "B" # Collapse or expand the sidebar
 focus_sidebar = "Tab" # Move focus into the sidebar
 next_attention = "a" # Jump to the next agent that needs you
+toggle_agent_sidebar = "i" # Show or hide the agent column of the focused terminal
 help = "?" # Show the commands
 
 # Colours of deck's own interface. A colour is "default" (your terminal's), a name such as

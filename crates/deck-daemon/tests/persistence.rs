@@ -104,6 +104,7 @@ fn file(sessions: Vec<SessionState>) -> StateFile {
         last_attached: vec![],
         sessions,
         recent_roots: vec![],
+        agent_sidebar_width: None,
     }
 }
 

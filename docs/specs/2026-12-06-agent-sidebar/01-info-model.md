@@ -1,6 +1,6 @@
 ---
 type: foundation
-status: draft
+status: done
 ---
 
 # 01 — The agent info model, protocol and store
@@ -56,7 +56,9 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
    - `Subagent(Subagent)` upserts one by id. An unknown id is added only when its status is
      `Running`; a known id never changes its `status`, `started_ms` or `ended_ms` through an
      upsert, only the fields that are `Some` in the change (title, agent, model, effort, tokens,
-     depth).
+     depth). One exception: a `Running` upsert of an id that has ended starts it again (`Running`,
+     `started_ms` `now_ms`, no end), since Claude Code sends `SubagentStart` again when it resumes
+     a subagent (sub-spec 04).
    - `SubagentEnded { id, status, ended_ms }` ends a `Running` one; an unknown or already ended id
      is ignored.
    - `EndRunning { status, ended_ms }` ends every `Running` one (Claude Code's lost stops,
@@ -111,8 +113,8 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 
 7. Each terminal's runtime keeps an `AgentInfo`, its branch and a `hooked` flag; the model keeps
    `info_hidden`.
-   - `hooked` is set by the first hook event (any `Request::AgentEvent`) of the terminal's
-     current agent state and kept through the fallback to the process state (the 60 s
+   - `hooked` is set by the first hook report (any `Request::AgentEvent`, or a
+     `Request::AgentInfo` that is accepted) of the terminal's current agent state and kept through the fallback to the process state (the 60 s
      rule, or 30 minutes while OpenCode waits on subagents), so a long silent turn never hides the
      column; it is cleared with the agent state. It is sent as `TerminalView.hooked`.
    - When the terminal's agent state is cleared (the agent left, `SessionEnd`; the fallback to the
@@ -146,34 +148,34 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 
 ## Acceptance criteria
 
-- [ ] `AgentInfo::apply` enforces every bound; each change touches only its part (a `Provider`
+- [x] `AgentInfo::apply` enforces every bound; each change touches only its part (a `Provider`
       change keeps the meters); the subagent rules of requirement 2 hold (an upsert
-      never revives an ended one, an end of an unknown id is ignored, `EndRunning`, and the whole
+      that is not `Running` never revives an ended one, a `Running` one restarts it, an end of an unknown id is ignored, `EndRunning`, and the whole
       list's end by absence and restart); an update over 128 changes is cut; `fills` returns the
       table of requirement 3; a part stays pending through an update without its change and
       leaves `pending` with a `Some` or a `None` change (a first report without context keeps
       Context pending).
-- [ ] `git_head` parses branches, detached heads (SHA-1 and SHA-256), other refs, `gitdir:` files
+- [x] `git_head` parses branches, detached heads (SHA-1 and SHA-256), other refs, `gitdir:` files
       and refuses junk.
-- [ ] The new protocol variants round-trip; `PROTOCOL_VERSION` is one more than on `main`.
-- [ ] `[agent_sidebar]` loads with its defaults, clamps `width` with a warning, and is in
+- [x] The new protocol variants round-trip; `PROTOCOL_VERSION` is one more than on `main`.
+- [x] `[agent_sidebar]` loads with its defaults, clamps `width` with a warning, and is in
       `default.toml`.
-- [ ] A daemon test: an `AgentInfo` request for a terminal with a hook agent state reaches an
+- [x] A daemon test: an `AgentInfo` request for a terminal with a hook agent state reaches an
       attached client as `ServerMsg::AgentInfo`; a burst of 20 updates in 100 ms arrives as at most
       2 messages with the last state; the agent leaving clears it (`info: None`); a request for a
       terminal without an agent is refused.
-- [ ] A daemon test: a terminal whose cwd is inside a temp git repository gets its branch, and a
+- [x] A daemon test: a terminal whose cwd is inside a temp git repository gets its branch, and a
       checkout of another branch (rewriting `HEAD`) is seen within one tick
       (`DECK_TEST_CWD_POLL_MS`).
-- [ ] `ToggleAgentSidebar` flips `info_hidden` in the next `SessionView`.
-- [ ] `hooked`: a unit test of the agent state machine in `crates/deck-daemon/src/agents.rs`
+- [x] `ToggleAgentSidebar` flips `info_hidden` in the next `SessionView`.
+- [x] `hooked`: a unit test of the agent state machine in `crates/deck-daemon/src/agents.rs`
       (which takes `now`, like the existing fallback tests): set by the first hook event, kept
       through the 60 s and 30-minute fallbacks, cleared when the agent leaves; a daemon test that
       a new session id clears the info but keeps its meters, and that `hooked` and `info_hidden`
       survive the handoff.
-- [ ] Nothing of `AgentInfo` appears in `state.json` or `daemon.log` (daemon test greps both for a
+- [x] Nothing of `AgentInfo` appears in `state.json` or `daemon.log` (daemon test greps both for a
       title it sent).
-- [ ] `cargo clippy -p deck-core -p deck-daemon --all-targets -- -D warnings`, `just test-crate
+- [x] `cargo clippy -p deck-core -p deck-daemon --all-targets -- -D warnings`, `just test-crate
       deck-core`, `just test-crate deck-daemon` pass.
 
 ## Tests
@@ -189,3 +191,9 @@ Start from `deck_core::agents::AgentState` and `apply_event`, `Request::AgentEve
 - `AgentInfo` is sent apart from `SessionView` on purpose: hooks report after every tool call and
   the subagent list can be long, while a `SessionView` carries every terminal of the session.
 - The throttle's 250 ms is a lead's choice: tool calls can come several a second.
+- Built on 6 Dec 2026 before DECK-58 was merged, so `PROTOCOL_VERSION` is 34 on this branch; it
+  is renumbered when `main` brings DECK-58's 34.
+- Added in review: a whole-list report reads at most 256 entries and then drops the oldest ended
+  subagents (the oldest running ones when only running are left); a terminal's branch read is
+  skipped while its previous one has not returned; a client's queue keeps one pending
+  `ServerMsg::AgentInfo` per terminal.

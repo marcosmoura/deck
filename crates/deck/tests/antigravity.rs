@@ -274,6 +274,37 @@ fn agy_hook_events_move_the_status_and_the_activity_line() {
     assert!(starts(&h));
     h.capture("agy-waiting");
 
+    // A subagent runs its own hooks in this terminal, with an id of its own and this
+    // conversation as its root (as `agy` 1.5.23 does): its `PreToolUse` still gets the
+    // decision, and none of its events moves the agent's status, line or session id. Each
+    // command returns once the daemon answered, so the state is read right after.
+    let child = |extra: Value| {
+        let mut doc = serde_json::json!({
+            "conversationId": "5b1d3a5e-0000-4000-8000-000000000002",
+            "rootConversationId": UUID,
+            "lastUserInput": "",
+        });
+        if let (Some(doc), Value::Object(extra)) = (doc.as_object_mut(), extra) {
+            doc.extend(extra);
+        }
+        doc
+    };
+    let before = agent_json(&h);
+    assert!(agent_event(&h, terminal, "SessionStart", &child(Value::Null)).is_empty());
+    let tool = serde_json::json!({"toolCall": {"name": "send_message", "args": {}}});
+    assert_eq!(
+        String::from_utf8_lossy(&agent_event(&h, terminal, "PreToolUse", &child(tool))),
+        "{\"decision\":\"allow\"}\n"
+    );
+    let idle = serde_json::json!({"fullyIdle": true});
+    assert!(agent_event(&h, terminal, "Stop", &child(idle)).is_empty());
+    let after = agent_json(&h);
+    assert_eq!(after["session_id"], UUID);
+    assert_eq!(
+        (&after["status"], &after["activity"]),
+        (&before["status"], &before["activity"])
+    );
+
     // Stop with fullyIdle: the turn is over.
     start = serde_json::json!({"conversationId": UUID, "fullyIdle": true});
     assert!(agent_event(&h, terminal, "Stop", &start).is_empty());

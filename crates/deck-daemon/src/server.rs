@@ -35,16 +35,25 @@ use crate::terminal::{self, SpawnRequest, TermHandle};
 use crate::{CwdQuery, ForegroundQuery};
 
 mod agents;
+mod claude_run;
 mod control;
 mod cwd;
 mod handoff;
+mod info;
 mod launch;
 mod listing;
+mod open_keys;
 mod recent;
 mod restore;
+mod shown;
 pub(crate) mod stats;
 mod terminal_io;
+mod usage;
 mod waiting;
+
+pub(crate) use info::{BranchRead, INFO_INTERVAL};
+pub(crate) use open_keys::OpenerStop;
+pub(crate) use usage::USAGE_TIMEOUT;
 
 pub type ClientId = u64;
 
@@ -115,6 +124,7 @@ fn new_terminal(
         exit_status: None,
         keep,
         agent: None,
+        info_hidden: false,
     }
 }
 
@@ -262,6 +272,8 @@ struct State {
     /// The roots of the last spaces created, most recent first, without repeats
     /// (`deck_core::state::remember_root`).
     recent_roots: Vec<PathBuf>,
+    /// The width the user dragged every agent column to; `None`: `[agent_sidebar] width`.
+    agent_sidebar_width: Option<u16>,
 }
 
 impl State {
@@ -319,6 +331,7 @@ impl State {
             .view(Some(sess.viewport.unwrap_or(DEFAULT_VIEWPORT)));
         view.attached_clients =
             u32::try_from(self.clients_of(sess.model.id).count()).unwrap_or(u32::MAX);
+        view.agent_sidebar_width = self.agent_sidebar_width;
         for panel in view.projects.iter_mut().flat_map(|p| p.panels.iter_mut()) {
             panel.unseen = sess.unseen.contains(&panel.id);
         }
@@ -344,10 +357,13 @@ impl State {
             t.pid = handle
                 .and_then(|h| h.pid)
                 .filter(|_| t.exit_status.is_none());
+            let (busy, hooked) = handle.map_or((false, false), |h| {
+                let rt = lock(&h.agent_rt);
+                (rt.busy, rt.hooked)
+            });
             // An agent's own status wins over a command's.
-            t.busy = t.agent.is_none()
-                && t.exit_status.is_none()
-                && handle.is_some_and(|h| lock(&h.agent_rt).busy);
+            t.busy = t.agent.is_none() && t.exit_status.is_none() && busy;
+            t.hooked = t.agent.is_some() && hooked;
         }
         view
     }
@@ -589,6 +605,8 @@ pub struct Shared {
     listing: Arc<crate::ListingStats>,
     /// Free places for OpenCode listing children, daemon-wide.
     opencode_slots: Arc<tokio::sync::Semaphore>,
+    /// The agents' usage commands: what runs, what is queued and the last answers.
+    usage: usage::Usage,
 }
 
 /// What the daemon asks the operating system about its terminals' processes.
@@ -665,6 +683,7 @@ impl Shared {
             foreground_query: probes.foreground,
             listing: probes.listing,
             opencode_slots: Arc::new(tokio::sync::Semaphore::new(listing::OPENCODE_PARALLEL)),
+            usage: usage::Usage::default(),
         });
         for notice in notices {
             shared.notify(notice.level, notice.text);
@@ -684,24 +703,40 @@ impl Shared {
     }
 
     /// Replaces the config, tells the attached clients, then sends `notices`.
-    pub fn reload(&self, config: Config, notices: Vec<Notice>) {
+    pub fn reload(self: &Arc<Self>, config: Config, notices: Vec<Notice>) {
         let config = Arc::new(config);
-        let gaps_changed = {
+        let (gaps_changed, width_edited) = {
             let old = lock(&self.config);
-            (old.gaps, old.padding) != (config.gaps, config.padding)
+            let sidebar = |c: &Config| (c.agent_sidebar.enabled, c.agent_sidebar.width);
+            (
+                (old.gaps, old.padding, sidebar(&old))
+                    != (config.gaps, config.padding, sidebar(&config)),
+                old.agent_sidebar.width != config.agent_sidebar.width,
+            )
         };
         *lock(&self.config) = Arc::clone(&config);
+        // With the usage commands turned off, the limits they gave go.
+        self.usage_config_changed(&config);
         let mut st = self.st();
         for client in st.clients.values().filter(|c| c.session.is_some()) {
             client
                 .queue
                 .push_msg(ServerMsg::Config(Box::new(Config::clone(&config))));
         }
-        // The gaps and the padding take or give cells: every session's terminals are sized
-        // again.
+        // An edit of `[agent_sidebar] width` forgets the width the user dragged the columns
+        // to (and saves that); the views carry it.
+        let forgot = width_edited && st.agent_sidebar_width.take().is_some();
+        if forgot {
+            self.mark_dirty(&mut st);
+        }
+        // The gaps, the padding and the agent column take or give cells: every session's
+        // terminals are sized again.
         if gaps_changed {
             let sessions: Vec<SessionId> = st.sessions.iter().map(|s| s.model.id).collect();
             for sid in sessions {
+                if forgot {
+                    st.push_view(sid);
+                }
                 let changed = self.apply_sizes(&st, sid);
                 let shots = st.full_shots(sid, Some(&changed));
                 st.push_live(sid, &shots);
@@ -911,6 +946,8 @@ impl Shared {
         if let Some(sess) = st.session(sid) {
             queue.push_view(st.view_of(sess));
         }
+        // What each agent reported so far, behind the view that names the terminals.
+        info::push_infos(&st, sid, &queue);
         let shots = st.full_shots(sid, None);
         let mut fetch = Fetcher::live(st.handles(sid));
         for shot in &shots {
@@ -1133,6 +1170,11 @@ impl Shared {
         self.follow_viewport(&mut st, cid);
         // Focus reports are not typing.
         let report = matches!(bytes.as_slice(), b"\x1b[I" | b"\x1b[O");
+        // A key, a paste, a press, a release or the wheel stops a driver that opens a
+        // subagent in the terminal (DECK-59 sub-spec 10); motion and focus reports do not.
+        if !deck_core::mouse::motion_only(&bytes) {
+            self.stop_opener(&handle);
+        }
         if !report {
             self.agent_answered(&mut st, &handle);
         }
@@ -1166,6 +1208,9 @@ impl Shared {
             tracing::debug!(%terminal, "scroll of a terminal outside the client's session ignored");
             return;
         };
+        // The wheel over a terminal whose program has no mouse mode scrolls deck's view: it
+        // stops a driver that opens a subagent there too (DECK-59 sub-spec 10).
+        self.stop_opener(&handle);
         handle.mark_scrolled(!matches!(to, ScrollTo::Bottom));
         let shot = st.shot(sid, &handle, move |e| {
             e.scroll(to);
@@ -1289,15 +1334,20 @@ impl Shared {
         let n = panel.terminals.len();
         let area = Rect::new(0, 0, cols, rows);
         let gaps = self.gaps();
+        let sidebar = lock(&self.config).agent_sidebar;
         let rects = layout::panel_rects(area, n, &panel.ratios, gaps);
         let mut changed = Vec::new();
         for (term, rect) in panel.terminals.iter().zip(rects) {
-            let gaps = gaps.for_terminal(term.agent.is_some());
-            let inner = layout::inner(rect, n, area, gaps);
-            let size = clamp_size(inner.width, inner.height);
             let Some(handle) = sess.terminals.get(&term.id) else {
                 continue;
             };
+            // The agent column takes its columns from a hooked agent's screen, as the
+            // client draws it (`TerminalView.hooked` and `info_hidden`).
+            let agent = term.agent.is_some();
+            let hooked = agent && lock(&handle.agent_rt).hooked;
+            let column = sidebar.column(hooked, term.info_hidden, st.agent_sidebar_width);
+            let inner = layout::terminal_split(rect, n, area, gaps, agent, column).term();
+            let size = clamp_size(inner.width, inner.height);
             // The PTY too: its size can differ from the emulator's.
             let pty = Some((size, terminal::pixels_of(size.0, size.1, cell)));
             if handle.with_emu(|e| (e.size(), e.cell())) != Some((size, cell))
@@ -1326,6 +1376,7 @@ impl Shared {
             && let Some(client) = st.clients.get(&cid)
         {
             client.queue.push_view(st.view_of(sess));
+            info::push_infos(&st, sid, &client.queue);
         }
         let shots = st.full_shots(sid, None);
         let mut fetch = Fetcher::live(st.handles(sid));
@@ -1600,6 +1651,7 @@ impl Shared {
         };
         let before = sess.model.active_panel();
         sess.terminals.remove(&h.id);
+        self.forget_open(h.id);
         let mut emptied = None;
         let mut renamed = None;
         if let Some(panel) = panel_of_terminal(&mut sess.model, h.id) {
@@ -1671,6 +1723,11 @@ impl Shared {
             // The agent left with its program.
             t.agent = None;
         }
+        lock(&h.agent_rt).agent_gone();
+        self.flush_info(st, h);
+        let Some(sess) = st.session_mut(sid) else {
+            return;
+        };
         let renamed = panel_of_terminal(&mut sess.model, h.id).map(|p| p.id);
         self.settle_named(st, sid, before, renamed);
     }
@@ -1798,6 +1855,18 @@ impl Shared {
                     self.request_shutdown();
                 }
                 Ok(())
+            }
+            // Changes no model: a request to the terminal's agent (`server/info.rs`).
+            Action::OpenSubagent { terminal, id } => {
+                self.open_subagent(sid, terminal, id).await;
+                Ok(())
+            }
+            Action::ShowMainAgent { terminal } => {
+                self.show_main(sid, terminal).await;
+                Ok(())
+            }
+            Action::SetAgentSidebarWidth { terminal, width } => {
+                self.set_agent_width(sid, terminal, width)
             }
             other => self.edit(sid, other),
         }
@@ -1981,10 +2050,18 @@ impl Shared {
                 }
                 p.ratios = ratios;
             }
+            Action::ToggleAgentSidebar { terminal } => {
+                let t = terminal_model(&mut sess.model, terminal)
+                    .ok_or(ActionError::NoSuchTerminal(terminal))?;
+                t.info_hidden = !t.info_hidden;
+            }
             Action::NewProject { .. }
             | Action::NewPanel { .. }
             | Action::NewPanelWith { .. }
             | Action::NewTerminal { .. }
+            | Action::OpenSubagent { .. }
+            | Action::ShowMainAgent { .. }
+            | Action::SetAgentSidebarWidth { .. }
             | Action::KillSession => {
                 unreachable!("handled by `action`")
             }
@@ -2324,6 +2401,7 @@ impl Shared {
         // still be waited on for a minute.
         let now = self.clock.now();
         for h in &handles {
+            self.forget_open(h.id);
             if let Some(code) = h.finished() {
                 st.exits.record(h.id, code, now);
             }
@@ -2456,6 +2534,8 @@ impl Shared {
     /// Lets the writers deliver their `Bye`, then hangs up every terminal (`SIGHUP`, then
     /// `SIGKILL` after two seconds).
     pub async fn finish_shutdown(self: &Arc<Self>) {
+        // A usage command in flight is killed: nothing of the daemon's outlives it.
+        self.stop_usage().await;
         // The flag is set, so the model no longer changes: this is the state that stays.
         self.save_final().await;
         let deadline = tokio::time::Instant::now() + WRITER_FLUSH;

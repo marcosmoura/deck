@@ -146,6 +146,9 @@ pub struct HookUpdate {
 }
 
 /// The hook events deck installs a hook for, per agent. OpenCode has no hooks of this kind.
+/// Claude Code's `SubagentStart` and `SubagentStop` tell only the agent column
+/// (`agent_info::reduce_claude_hook`): [`map_hook_event`] ignores them, so they change neither
+/// the status nor the activity line.
 pub fn hook_events(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::Claude => &[
@@ -155,6 +158,8 @@ pub fn hook_events(kind: AgentKind) -> &'static [&'static str] {
             "PostToolUse",
             "PermissionRequest",
             "Notification",
+            "SubagentStart",
+            "SubagentStop",
             "Stop",
             "SessionEnd",
         ],
@@ -690,10 +695,20 @@ mod tests {
     fn the_installed_events_all_map_to_something() {
         for event in hook_events(AgentKind::Claude) {
             let notification = Some("permission_prompt");
-            assert!(
+            // The subagent events tell the agent column only: no status, no activity line.
+            let column_only = matches!(*event, "SubagentStart" | "SubagentStop");
+            assert_eq!(
                 map(AgentKind::Claude, event, notification).is_some(),
+                !column_only,
                 "{event}"
             );
+            if column_only {
+                assert_eq!(
+                    describe_hook(AgentKind::Claude, event, &json!({"agent_type": "worker"})),
+                    Activity::Keep,
+                    "{event}"
+                );
+            }
         }
     }
 
@@ -711,7 +726,10 @@ mod tests {
             ][..]
         );
         assert!(hook_events(AgentKind::OpenCode).is_empty());
-        assert_eq!(hook_events(AgentKind::Claude).len(), 8);
+        assert_eq!(hook_events(AgentKind::Claude).len(), 10);
+        for event in ["SubagentStart", "SubagentStop"] {
+            assert!(hook_events(AgentKind::Claude).contains(&event), "{event}");
+        }
     }
 
     fn antigravity(event: &str, payload: Value) -> Option<HookUpdate> {

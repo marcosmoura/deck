@@ -1,6 +1,6 @@
 ---
 type: shippable
-status: draft
+status: done
 ---
 
 # 04 — Claude Code's subagents; the Subagents section
@@ -16,6 +16,14 @@ subagent's metadata, `hooks.rs`), `deck-tui` (`agent_column.rs`: the Subagents s
 
 Start from `deck-core::agents::hook_events` and `describe_hook`, `deck agent-event`'s Claude Code
 path, and sub-spec 02's clock timer rule.
+
+## Build order
+
+Built in two stages (overview, Build order). The sub-spec is `in-progress` between them and
+`done` after the second.
+
+- **Data, before DECK-58 is merged:** requirements 1 to 6; the unit tests of the events and the metadata readers, and the hooks tests; `docs/features/agents.md`. Crates `deck-core` and `deck`.
+- **Drawing, after sub-spec 02:** requirements 7 to 9; the drawing unit tests, the end-to-end capture and `docs/features/agent-sidebar.md`. Crate `deck-tui`.
 
 ## Requirements
 
@@ -37,7 +45,8 @@ path, and sub-spec 02's clock timer rule.
    daemon: next to `agent_transcript_path` (on `SubagentStop`), or at
    `<transcript_path without .jsonl>/subagents/agent-<agent_id>.meta.json` (on `SubagentStart`),
    the `.meta.json` file (at most 16 KiB): `description` → `title`, `model` → `model`, `effort` →
-   `effort`, `agentType` → `agent` when the event had none. From the subagent's transcript (the
+   `effort`, `agentType` → `agent` when the event had none, `spawnDepth` → `depth` (its value
+   minus one: a subagent the main session started has 1). From the subagent's transcript (the
    last 64 KiB only), the last `assistant` entry's `message.model` (a full model id, preferred
    over the meta alias) and `message.usage` (`input_tokens + cache_creation_input_tokens +
    cache_read_input_tokens + output_tokens` → `tokens`). Both formats are undocumented (overview
@@ -48,7 +57,7 @@ path, and sub-spec 02's clock timer rule.
    `Opus 5.5`).
 6. Status of a subagent still `Running` when the main session's `SessionEnd` or a new session id
    arrives: the info is cleared anyway (sub-spec 01). A `Stop` of the main session (no
-   `agent_id`) with `background_tasks` empty sends `EndRunning { status: Stopped, ended_ms: now }`
+   `agent_id`) whose `background_tasks` is present and empty sends `EndRunning { status: Stopped, ended_ms: now }`
    (a lost `SubagentStop`).
 
 ### The Subagents section (deck-tui)
@@ -95,18 +104,18 @@ columns on each side (`░░`); an icon is its two-cell slot (`✓ `):
 
 ## Acceptance criteria
 
-- [ ] Unit tests: the two events map to the right changes; an empty `agent_type` is ignored; the
+- [x] Unit tests: the two events map to the right changes; an empty `agent_type` is ignored; the
       meta and transcript readers with real-shaped fixtures (written by the test, no real user
       file), a missing file, a truncated last line, a field of the wrong type; `Stop` with no background tasks stops the running ones.
-- [ ] Hooks tests: install adds the two events; `status` reports an install without them `stale`.
-- [ ] End-to-end: a fake `claude` sends `SubagentStart` twice and `SubagentStop` once with fixture
+- [x] Hooks tests: install adds the two events; `status` reports an install without them `stale`.
+- [x] End-to-end: a fake `claude` sends `SubagentStart` twice and `SubagentStop` once with fixture
       files; the capture shows the tally, the three rows per subagent and the rules; a capture a
       second later shows a running clock advanced.
-- [ ] Drawing unit tests: the timeline at the axis ends, a zero-length span, the left cut of the
+- [x] Drawing unit tests: the timeline at the axis ends, a zero-length span, the left cut of the
       model, `+<n> earlier`, depth indent.
-- [ ] `docs/features/agents.md` (the two events) and `docs/features/agent-sidebar.md`
+- [x] `docs/features/agents.md` (the two events) and `docs/features/agent-sidebar.md`
       (Subagents, Claude Code's sources, that the metadata format is undocumented) are updated.
-- [ ] `cargo clippy -p deck -p deck-core -p deck-tui --all-targets -- -D warnings` and `just
+- [x] `cargo clippy -p deck -p deck-core -p deck-tui --all-targets -- -D warnings` and `just
       test-crate` for each pass.
 
 ## Tests
@@ -123,3 +132,12 @@ columns on each side (`░░`); an icon is its two-cell slot (`✓ `):
   `SubagentStop` shares (an id never started is ignored).
 - The hook does not carry the subagent's description; the `.meta.json` file does. If a future
   Claude Code moves it, the title falls back to the agent type.
+- Added in review: a `Stop` without a `background_tasks` field ends nothing (the hooks reference
+  says the field can be missing while work is in flight, and an ended subagent's later
+  `SubagentStop` would be dropped); an `agent_id` that already starts with `agent-` is not
+  prefixed again; a path that starts with `~/` is read under `$HOME`; a resumed subagent's second
+  `SubagentStart` starts its row again (sub-spec 01 requirement 2).
+- Added in review of the drawing stage: the tally wraps between its groups; every timeline rule
+  uses one width whatever the depth; the 12 subagents shown are the most recent, a running one
+  counting as started now, so a resumed subagent is never folded away; the spinner turns while a
+  subagent runs even when the agent itself is idle.

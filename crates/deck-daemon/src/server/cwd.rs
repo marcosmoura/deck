@@ -34,10 +34,18 @@ impl Shared {
         }
         let saved_changes = model.cwd.as_ref().unwrap_or(&model.launch.cwd) != &path;
         model.cwd = Some(path);
+        // An agent's terminal that moved may be in another repository now.
+        let agent = model
+            .agent
+            .as_ref()
+            .and_then(|_| sess.terminals.get(&h.id).cloned());
         if saved_changes {
             self.mark_dirty(st);
         }
         self.push_view_throttled(st, sid);
+        if let Some(handle) = agent {
+            self.read_branches(st, vec![handle]);
+        }
     }
 
     /// Every `every`, asks the operating system for the directory of each terminal's
@@ -107,6 +115,9 @@ impl Shared {
                 }
                 self.set_cwd(&mut st, h.session, &h, cwd);
             }
+            // The same tick sees a checkout: the branch of every terminal with an agent.
+            let terminals = Self::all_terminals(&st);
+            self.read_branches(&st, terminals);
         }
     }
 }

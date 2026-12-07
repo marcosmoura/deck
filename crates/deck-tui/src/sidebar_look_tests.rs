@@ -110,6 +110,7 @@ fn view() -> SessionView {
         active_panel: Some(PanelId(5)),
         layout_viewport: Some((71, 24)),
         attached_clients: 0,
+        agent_sidebar_width: None,
         projects: vec![
             project(1, "deck", false, panels),
             project(2, "client", false, vec![]),

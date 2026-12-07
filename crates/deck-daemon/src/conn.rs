@@ -365,6 +365,19 @@ async fn dispatch(
                 shared.agent_event(terminal, event, raw),
             ));
         }
+        Ok(ClientMsg::Request(Request::AgentInfo {
+            terminal,
+            kind,
+            session_id,
+            update,
+        })) => {
+            queue.push_msg(ServerMsg::Response(shared.agent_info(
+                terminal,
+                kind,
+                session_id.as_deref(),
+                update,
+            )));
+        }
         Ok(ClientMsg::Action(action)) => {
             let result = shared.action(cid, action).await;
             queue.push_msg(ServerMsg::ActionResult(result));

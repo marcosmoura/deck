@@ -11,6 +11,7 @@ use deck_core::agents::{
     AgentSource, AgentState, AgentStatus, RESUME_EXEC_TAIL, match_argv, resume_command,
     valid_session_id,
 };
+use deck_core::layout;
 use deck_core::model::{LaunchSpec, PanelId, ProjectId, SessionId};
 use deck_core::protocol::NoticeLevel;
 use deck_core::state::{StateFile, TerminalState};
@@ -44,7 +45,7 @@ pub(super) fn first_dir(candidates: impl IntoIterator<Item = Option<PathBuf>>) -
         .find(|p| fs::metadata(p).is_ok_and(|m| m.is_dir()))
 }
 
-fn snapshot(st: &State) -> StateFile {
+pub(super) fn snapshot(st: &State) -> StateFile {
     let mut attached: Vec<(u64, SessionId)> = st
         .sessions
         .iter()
@@ -58,7 +59,13 @@ fn snapshot(st: &State) -> StateFile {
         st.sessions.iter().map(|s| &s.model),
     );
     file.recent_roots.clone_from(&st.recent_roots);
+    file.agent_sidebar_width = st.agent_sidebar_width;
     file
+}
+
+/// A dragged agent column width read from a file, within the widths a drag makes.
+pub(super) fn clamp_width(width: u16) -> u16 {
+    width.clamp(layout::AGENT_WIDTH_MIN, layout::AGENT_WIDTH_MAX)
 }
 
 impl Shared {
@@ -118,6 +125,7 @@ impl Shared {
         let mut st = self.st();
         st.next_id = file.next_id.saturating_sub(1);
         st.recent_roots = deck_core::state::clean_recent_roots(file.recent_roots.clone());
+        st.agent_sidebar_width = file.agent_sidebar_width.map(clamp_width);
         let mut ticks: HashMap<SessionId, u64> = HashMap::new();
         for id in &file.last_attached {
             let tick = st.touch();

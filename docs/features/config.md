@@ -102,6 +102,8 @@ The keys that used to change the icons are gone: `[theme] icons`, `[theme] icon_
 
 `[agents.<kind>] process` lists the program names deck takes for an agent (`claude`, `opencode`, `agy` and `antigravity`); `[agents.<kind>] command` is what a new panel for that agent runs (default `claude`, `opencode`, `agy`; see [starting an agent](agents.md#starting-an-agent-in-a-new-panel)); `[agents.<kind>] resume` and `resume_latest` are the commands that reopen its conversation after a restart, and `resume_agents` (default `true`) turns that off; see [agents](agents.md#resume).
 
+`[agent_sidebar]` holds the settings of the [agent column](agent-sidebar.md), the column beside each terminal that runs an agent with deck's hooks: `enabled` (default `true`) shows it, `width` (default `40`) is its width in columns (a width dragged in the client wins until `width` is edited again, which forgets it; the column hides by itself while its terminal would keep fewer than 80 columns; `prefix i`, `toggle_agent_sidebar`, hides one terminal's column), and `usage` (default `true`) lets the daemon run the agents' own usage commands to read the account's limits. A `width` outside 24 to 80 is not an error: the nearest of the two is used and a warning names `agent_sidebar.width`.
+
 ## The reference
 
 `crates/deck-core/src/config/default.toml` is the reference and is embedded in the binary. A test keeps it equal to the defaults and requires every key and action to appear in it, so each new key is documented there.

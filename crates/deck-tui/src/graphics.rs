@@ -398,6 +398,11 @@ impl App {
     {
         terminal.autoresize()?;
         self.spinner_seen.set(false);
+        self.columns.clock_seen.set(false);
+        self.columns.spinning.set(false);
+        self.columns.countdown_in.set(None);
+        // One time for every agent column of the frame, which the hit test reuses.
+        self.columns.drawn_ms.set(crate::agent_column::unix_ms());
         self.send_program_images(terminal.backend_mut())?;
         if let Some(images) = self.live_images() {
             images.take_wanted();
@@ -414,6 +419,9 @@ impl App {
         terminal.apply_buffer_with_cursor(cursor)?;
         // A spinner that came on screen starts its timer.
         self.arm_spinner(std::time::Instant::now());
+        // So does a subagent's clock in an agent column.
+        self.columns
+            .arm_clock(self.started, std::time::Instant::now());
         let out = terminal.backend_mut();
         out.write_all(END_SYNC)?;
         Write::flush(out)

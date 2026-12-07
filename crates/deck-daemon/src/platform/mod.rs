@@ -164,6 +164,51 @@ pub fn signal(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
     }
 }
 
+/// Sends `signal` to the process group led by `pid` (a child started in a session of its own,
+/// as portable-pty starts one). Zero and negative pids are refused, as for [`signal`]: they
+/// would name the daemon's own group or every process.
+pub fn signal_group(pid: u32, signal: libc::c_int) -> std::io::Result<()> {
+    let pid = one_process(pid)?;
+    // SAFETY: `killpg` only takes two integers.
+    if unsafe { libc::killpg(pid, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// Whether the child `pid` has ended, without reaping it (`waitid` with `WNOWAIT`): until it
+/// is reaped its pid, and the group it leads, cannot be given to another process. An error
+/// (no such child) is `Err`.
+pub fn has_exited(pid: u32) -> std::io::Result<bool> {
+    let pid = one_process(pid)?;
+    let id = libc::id_t::try_from(pid)
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    // SAFETY: `siginfo_t` is a plain C struct for which all zeroes is a valid value.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: `info` is a valid `siginfo_t` that `waitid` writes to; with `WNOHANG` the call
+    // returns at once, and `WNOWAIT` leaves the child unreaped.
+    let rc = unsafe { libc::waitid(libc::P_PID, id, &mut info, flags) };
+    if rc != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // With `WNOHANG`, a child that has not changed state leaves `si_pid` 0.
+    Ok(siginfo_pid(&info) != 0)
+}
+
+#[cfg(target_os = "linux")]
+fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
+    // SAFETY: `waitid` filled `info` for a child's state change, whose union member holds
+    // the pid.
+    unsafe { info.si_pid() }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn siginfo_pid(info: &libc::siginfo_t) -> libc::pid_t {
+    info.si_pid
+}
+
 /// Waits for `fd` or `wake` to have something to read, for ever when `timeout` is `None`.
 /// The answer is `(fd, wake)`: whether each is readable, hung up or failed. Both `false` is
 /// a timeout or an interrupted wait.

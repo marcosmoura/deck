@@ -485,7 +485,8 @@ fn draw_gaps(buf: &mut Buffer, grid: &Grid, app: &App) {
 }
 
 /// Every terminal of the active panel in its block: its title row when it has several, and
-/// its screen in the inner rect (`layout::inner`, what the daemon sized its PTY from); in
+/// its screen in the inner rect (`layout::inner`, what the daemon sized its PTY from), less
+/// its agent column when it has one (`layout::agent_split`), which is drawn beside it; in
 /// the filled look the inner rect on the `panel` shade. Then the gap lines ([`draw_gaps`]).
 /// The gaps beside the sidebar and between the blocks are left blank, on the terminal's
 /// background (`draw_panel` paints it).
@@ -537,6 +538,9 @@ fn draw_grid(buf: &mut Buffer, grid: &Grid, app: &App) -> Option<Position> {
         }
         let term = app.mirror.terminal(view.id);
         draw_terminal(buf, inner, term, shade);
+        if let Some(column) = grid.column(i) {
+            crate::agent_column::draw(buf, to_rect(column), app, view);
+        }
         draw_images(buf, inner, app, view.id);
         draw_selection(buf, inner, app, view.id);
         {

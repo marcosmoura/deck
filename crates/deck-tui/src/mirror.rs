@@ -254,6 +254,8 @@ pub(crate) mod tests {
                     keep: false,
                     agent: None,
                     busy: false,
+                    info_hidden: false,
+                    hooked: false,
                 })
                 .collect(),
         }
@@ -279,6 +281,7 @@ pub(crate) mod tests {
             active_panel: Some(PanelId(3)),
             layout_viewport: Some((71, 24)),
             attached_clients: 0,
+            agent_sidebar_width: None,
             projects: vec![
                 project(
                     1,
@@ -310,6 +313,7 @@ pub(crate) mod tests {
             active_panel: Some(PanelId(3)),
             layout_viewport: Some((80, 24)),
             attached_clients: 0,
+            agent_sidebar_width: None,
             projects: vec![ProjectView {
                 id: ProjectId(2),
                 name: "proj".into(),
@@ -333,6 +337,8 @@ pub(crate) mod tests {
                         keep: false,
                         agent: None,
                         busy: false,
+                        info_hidden: false,
+                        hooked: false,
                     }],
                 }],
             }],

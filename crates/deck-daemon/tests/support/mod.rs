@@ -34,13 +34,17 @@ use tokio::task::JoinHandle;
 pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 pub fn config() -> Config {
-    Config {
+    let mut config = Config {
         shell: Some("/bin/sh".into()),
         shell_args: Vec::new(),
         // Without the sidebar the panel area is the whole window.
         sidebar: false,
         ..Config::default()
-    }
+    };
+    // No test runs the developer's own `claude` for the usage limits: the tests of the usage
+    // command turn it on, with a fake `claude` on the session's `PATH`.
+    config.agent_sidebar.usage = false;
+    config
 }
 
 pub fn paths_in(home: &Path) -> DaemonPaths {

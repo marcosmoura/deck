@@ -155,6 +155,8 @@ fn claude_install_keeps_hooks_backs_up_and_is_idempotent() {
         "PostToolUse",
         "PermissionRequest",
         "Notification",
+        "SubagentStart",
+        "SubagentStop",
         "Stop",
         "SessionEnd",
     ] {
@@ -390,6 +392,47 @@ fn an_install_without_pre_tool_use_is_stale_until_installed_again() {
     let again = sb.ok(&["hooks", "status"]);
     assert!(again.contains("claude: installed"), "{again}");
     assert!(read_json(&sb.claude_file())["hooks"]["PreToolUse"].is_array());
+}
+
+/// What a deck from before the agent column installed: every event but the subagents' two.
+#[test]
+fn an_install_without_the_subagent_events_is_stale_until_installed_again() {
+    let sb = Sandbox::new();
+    sb.ok(&["hooks", "install", "claude"]);
+    let installed = read_json(&sb.claude_file());
+    for missing in [
+        &["SubagentStart", "SubagentStop"][..],
+        &["SubagentStart"],
+        &["SubagentStop"],
+    ] {
+        let mut doc = installed.clone();
+        for event in missing {
+            assert!(
+                doc["hooks"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(*event)
+                    .is_some()
+            );
+        }
+        write(&sb.claude_file(), &doc.to_string());
+        let status = sb.ok(&["hooks", "status"]);
+        let line = status.lines().find(|l| l.starts_with("claude")).unwrap();
+        assert!(line.contains("stale: some events have no hook"), "{status}");
+        assert!(line.contains("deck hooks install"), "{status}");
+        // The next install adds them, in deck's own shape.
+        sb.ok(&["hooks", "install", "claude"]);
+        let again = sb.ok(&["hooks", "status"]);
+        assert!(again.contains("claude: installed"), "{again}");
+        let hooks = read_json(&sb.claude_file())["hooks"].clone();
+        for event in ["SubagentStart", "SubagentStop"] {
+            let group = &hooks[event][0];
+            assert_eq!(group["hooks"][0]["async"], true, "{event}");
+            assert!(group.get("matcher").is_none(), "{event}");
+            let command = group["hooks"][0]["command"].as_str().unwrap();
+            assert!(command.ends_with("agent-event --agent claude"), "{event}");
+        }
+    }
 }
 
 #[test]
@@ -1020,6 +1063,127 @@ fn opencode_status_notices_a_removed_binary_and_a_changed_plugin_is_backed_up() 
     )
     .unwrap();
     assert!(sb.ok(&["hooks", "status"]).contains("opencode: stale"));
+
+    // So is the plugin of an earlier deck, which sends no snapshot for the agent column.
+    fs::write(
+        opencode_plugin(&sb),
+        text.replace("\"deck.snapshot\"", "\"deck.other\""),
+    )
+    .unwrap();
+    let status = sb.ok(&["hooks", "status"]);
+    let line = status.lines().find(|l| l.starts_with("opencode")).unwrap();
+    assert!(
+        line.starts_with("opencode: stale") && line.contains("deck hooks install opencode"),
+        "{status}"
+    );
+    sb.ok(&["hooks", "install", "opencode"]);
+    assert!(sb.ok(&["hooks", "status"]).contains("opencode: installed"));
+}
+
+/// The line `deck hooks status` adds while OpenCode draws its own sidebar.
+const SIDEBAR_ON: &str = "opencode: OpenCode's own sidebar is on; set \"session\": { \"sidebar\": \"hide\" } in ~/.config/opencode/cli.json";
+
+#[test]
+fn status_warns_while_opencodes_own_sidebar_is_on() {
+    let sb = Sandbox::new();
+    let cli_json = sb.path("home/.config/opencode/cli.json");
+    let warnings = |status: &str| -> Vec<String> {
+        status
+            .lines()
+            .filter(|l| l.contains("sidebar"))
+            .map(str::to_string)
+            .collect()
+    };
+    // Without deck's plugin there is no agent column to double: no line, whatever the file.
+    assert_eq!(warnings(&sb.ok(&["hooks", "status"])), [""; 0]);
+    write(&cli_json, r#"{"session": {"sidebar": "auto"}}"#);
+    assert_eq!(warnings(&sb.ok(&["hooks", "status"])), [""; 0]);
+    fs::remove_file(&cli_json).unwrap();
+
+    sb.ok(&["hooks", "install", "opencode"]);
+    // No `cli.json`: OpenCode's default is "auto". The line comes right after OpenCode's,
+    // and the other lines are as they were.
+    let status = sb.ok(&["hooks", "status"]);
+    let lines: Vec<&str> = status.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "claude: not installed",
+            "opencode: installed",
+            SIDEBAR_ON,
+            "antigravity: not installed",
+        ]
+    );
+    // A file that cannot be read (a directory in its place) gives the same line.
+    fs::create_dir_all(&cli_json).unwrap();
+    assert_eq!(warnings(&sb.ok(&["hooks", "status"])), [SIDEBAR_ON]);
+    fs::remove_dir(&cli_json).unwrap();
+
+    for on in [
+        r#"{"session": {"sidebar": "auto"}}"#,
+        r#"{"$schema": "https://opencode.ai/v2/cli.json"}"#,
+        r#"{"session": {}}"#,
+    ] {
+        write(&cli_json, on);
+        assert_eq!(warnings(&sb.ok(&["hooks", "status"])), [SIDEBAR_ON], "{on}");
+    }
+    for hidden in [
+        r#"{"session": {"sidebar": "hide"}}"#,
+        // JSONC: comments, a `//` inside a string, trailing commas.
+        "{\n  \"$schema\": \"https://opencode.ai/v2/cli.json\", // the schema\n  /* deck draws its own column */\n  \"session\": {\n    \"sidebar\": \"hide\", // not \"auto\"\n  },\n}\n",
+    ] {
+        write(&cli_json, hidden);
+        let status = sb.ok(&["hooks", "status"]);
+        assert_eq!(warnings(&status), [""; 0], "{hidden}");
+        assert!(status.contains("opencode: installed"), "{status}");
+    }
+    // A commented-out setting is no setting.
+    write(
+        &cli_json,
+        "{\n  // \"session\": { \"sidebar\": \"hide\" }\n}\n",
+    );
+    assert_eq!(warnings(&sb.ok(&["hooks", "status"])), [SIDEBAR_ON]);
+    // A file deck cannot parse gives no line: deck cannot tell what OpenCode makes of it.
+    for unparsable in [
+        "{\"session\": {\"sidebar\": \"hide\"}",
+        "not json",
+        "",
+        "[]",
+    ] {
+        write(&cli_json, unparsable);
+        let out = sb.run(&["hooks", "status"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert_eq!(warnings(&stdout(&out)), [""; 0], "{unparsable}");
+    }
+    // The file is only read: status never writes it, and neither does an install.
+    write(&cli_json, r#"{"session": {"sidebar": "auto"}}"#);
+    sb.ok(&["hooks", "status"]);
+    sb.ok(&["hooks", "install", "opencode"]);
+    assert_eq!(
+        fs::read_to_string(&cli_json).unwrap(),
+        r#"{"session": {"sidebar": "auto"}}"#
+    );
+
+    // The file follows OpenCode's config directory, as the plugin does.
+    let dir = sb.path("oc-config");
+    let run = |args: &[&str]| {
+        let out = sb
+            .deck(args)
+            .env("OPENCODE_CONFIG_DIR", &dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+    };
+    run(&["hooks", "install", "opencode"]);
+    let moved = warnings(&run(&["hooks", "status"]));
+    assert_eq!(moved.len(), 1, "{moved:?}");
+    assert!(
+        moved[0].ends_with(&format!(" in {}", dir.join("cli.json").display())),
+        "{moved:?}"
+    );
+    write(&dir.join("cli.json"), r#"{"session": {"sidebar": "hide"}}"#);
+    assert_eq!(warnings(&run(&["hooks", "status"])), [""; 0]);
 }
 
 #[test]

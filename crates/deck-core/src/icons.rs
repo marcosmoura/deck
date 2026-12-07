@@ -286,9 +286,73 @@ pub fn icon_for(agent: Option<AgentKind>, program: Option<&str>) -> IconKind {
         .map_or(IconKind::Terminal, |(kind, _)| *kind)
 }
 
+/// A mark of the agent column (DECK-59 sub-spec 07): always a one-cell text glyph, never an
+/// image, followed by one blank cell where it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Mark {
+    /// An open section's caret.
+    Open,
+    /// A folded section's caret.
+    Folded,
+    /// An MCP server.
+    Bullet,
+    /// Done.
+    Tick,
+    /// Failed.
+    Cross,
+    /// Stopped.
+    Stop,
+    /// The row that goes back to the main conversation.
+    Back,
+}
+
+impl Mark {
+    pub const ALL: [Self; 7] = [
+        Self::Open,
+        Self::Folded,
+        Self::Bullet,
+        Self::Tick,
+        Self::Cross,
+        Self::Stop,
+        Self::Back,
+    ];
+}
+
+/// A mark's glyph: the Nerd Font one when the terminal has the symbols (`nerd`), else one
+/// every font has. Each is one cell wide.
+pub fn mark(mark: Mark, nerd: bool) -> &'static str {
+    match (mark, nerd) {
+        (Mark::Open, false) => "▼",
+        (Mark::Folded, false) => "▶",
+        (Mark::Bullet, false) => "•",
+        (Mark::Tick, false) => "✓",
+        (Mark::Cross, false) => "✕",
+        (Mark::Stop, false) => "■",
+        (Mark::Back, false) => "←",
+        (Mark::Back, true) => "\u{f060}",   // nf-fa-arrow_left
+        (Mark::Open, true) => "\u{f0d7}",   // nf-fa-caret_down
+        (Mark::Folded, true) => "\u{f0da}", // nf-fa-caret_right
+        (Mark::Bullet, true) => "\u{f444}", // nf-oct-dot_fill
+        (Mark::Tick, true) => "\u{f00c}",   // nf-fa-check
+        (Mark::Cross, true) => "\u{f00d}",  // nf-fa-xmark
+        (Mark::Stop, true) => "\u{f04d}",   // nf-fa-stop
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agent_columns_marks_are_one_glyph_each() {
+        for nerd in [false, true] {
+            for m in Mark::ALL {
+                assert_eq!(mark(m, nerd).chars().count(), 1, "{m:?} {nerd}");
+            }
+        }
+        let text: String = Mark::ALL.iter().map(|m| mark(*m, false)).collect();
+        assert_eq!(text, "▼▶•✓✕■←");
+    }
 
     #[test]
     fn remote_shells_and_bare_repls_are_interactive_and_scripts_are_not() {

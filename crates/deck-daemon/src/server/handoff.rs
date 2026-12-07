@@ -91,6 +91,10 @@ impl Shared {
         exe: &std::path::Path,
     ) -> Result<Frozen, (String, Vec<Arc<TermHandle>>)> {
         self.st().upgrading = true;
+        // A usage command in flight would be a child the new image knows nothing of.
+        self.stop_usage().await;
+        // A driver typing into an agent would go on typing into a frozen terminal.
+        self.stop_openers();
         let deadline = tokio::time::Instant::now() + SPAWN_WAIT;
         loop {
             let busy = self.opening.load(std::sync::atomic::Ordering::Acquire) > 0 || {
@@ -158,6 +162,7 @@ impl Shared {
             h.resume_reader();
             h.resume_waiter();
         }
+        self.resume_usage();
         let mut st = self.st();
         st.upgrading = false;
         st.frozen = false;
@@ -222,6 +227,7 @@ impl Shared {
                     last_data_nanos: nanos(h.last_output()),
                     snapshot,
                     held: paused.map(|p| p.held.clone()).unwrap_or_default(),
+                    hooked: crate::lock(&h.agent_rt).hooked,
                 });
             }
         }
@@ -257,6 +263,7 @@ impl Shared {
             signals,
             terminals,
             recent_roots: st.recent_roots.clone(),
+            agent_sidebar_width: st.agent_sidebar_width,
             listener_fd: inherited.listener,
             lock_fd: inherited.lock,
             state_lock_fd: inherited.state_lock,
@@ -277,6 +284,7 @@ impl Shared {
         st.next_id = file.next_id;
         st.tick = file.tick;
         st.recent_roots = deck_core::state::clean_recent_roots(file.recent_roots);
+        st.agent_sidebar_width = file.agent_sidebar_width.map(super::restore::clamp_width);
         for rec in file.terminals {
             let (id, session) = (rec.id, rec.session);
             match self.adopt_terminal(rec) {
@@ -371,7 +379,10 @@ impl Shared {
             (Some(fd), Some(pid), None) => Parts::adopted(fd, pid)?,
             _ => return Err("the handoff file has no PTY for it".into()),
         };
-        terminal::adopt(self, rec.id, rec.session, &rec.program, parts, seed)
+        let handle = terminal::adopt(self, rec.id, rec.session, &rec.program, parts, seed)?;
+        // The column stays as it was; what it shows refills on the agent's next report.
+        crate::lock(&handle.agent_rt).hooked = rec.hooked;
+        Ok(handle)
     }
 }
 

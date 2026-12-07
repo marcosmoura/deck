@@ -82,6 +82,10 @@ pub struct StateFile {
     /// directory picker's recent list shows. A file from before it has none.
     #[serde(default, with = "text_paths")]
     pub recent_roots: Vec<PathBuf>,
+    /// The width the user dragged every agent column to; `None` (and a file from before it):
+    /// `[agent_sidebar] width`.
+    #[serde(default)]
+    pub agent_sidebar_width: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +198,7 @@ impl TerminalState {
             exit_status: None,
             keep: self.keep,
             agent: None,
+            info_hidden: false,
         }
     }
 
@@ -332,6 +337,7 @@ impl StateFile {
             last_attached,
             sessions: sessions.into_iter().map(SessionState::from_model).collect(),
             recent_roots: Vec::new(),
+            agent_sidebar_width: None,
         }
     }
 
@@ -469,6 +475,7 @@ mod tests {
             exit_status: None,
             keep: false,
             agent: None,
+            info_hidden: false,
         }
     }
 
@@ -715,6 +722,18 @@ mod tests {
         let old = r#"{"id":1,"program":null,"args":[],"env":[],"cwd":null}"#;
         let parsed: TerminalState = serde_json::from_str(old).unwrap();
         assert_eq!(parsed.agent, None);
+    }
+
+    #[test]
+    fn the_dragged_agent_column_width_is_saved_and_an_older_file_has_none() {
+        let mut file = StateFile::new(5, vec![], &sample());
+        file.agent_sidebar_width = Some(52);
+        let text = serde_json::to_string(&file).unwrap();
+        assert_eq!(serde_json::from_str::<StateFile>(&text).unwrap(), file);
+        let mut old = serde_json::to_value(&file).unwrap();
+        old.as_object_mut().unwrap().remove("agent_sidebar_width");
+        let parsed: StateFile = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.agent_sidebar_width, None);
     }
 
     #[test]

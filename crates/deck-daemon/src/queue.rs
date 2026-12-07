@@ -171,6 +171,34 @@ impl Queue {
         self.notify.notify_one();
     }
 
+    /// Queues a terminal's `AgentInfo`. One still pending for the same terminal is replaced
+    /// where it stands, so a client that reads slowly holds one per terminal at most and is
+    /// never cut off for them.
+    pub fn push_info(&self, msg: ServerMsg) {
+        let ServerMsg::AgentInfo { terminal_id, .. } = &msg else {
+            return self.push_msg(msg);
+        };
+        let terminal = *terminal_id;
+        let mut q = lock(&self.inner);
+        if q.closed {
+            return;
+        }
+        let pending = q.items.iter_mut().find_map(|item| match item {
+            Item::Msg(pending)
+                if matches!(&*pending, ServerMsg::AgentInfo { terminal_id, .. } if *terminal_id == terminal) =>
+            {
+                Some(pending)
+            }
+            _ => None,
+        });
+        if let Some(pending) = pending {
+            *pending = msg;
+            return;
+        }
+        drop(q);
+        self.push_msg(msg);
+    }
+
     /// Whether an image of `bytes` would be queued now. When it would not, the writer is told
     /// when the pieces drain, as after a failed [`Queue::push_image`].
     pub fn fits(&self, bytes: usize) -> bool {
@@ -309,6 +337,39 @@ mod tests {
     use deck_core::model::{SessionId, TerminalId};
     use deck_core::protocol::{ByeReason, Cursor, CursorShape, ImageFormat, ImageScreen, Modes};
 
+    fn info(terminal: u64, branch: &str) -> ServerMsg {
+        ServerMsg::AgentInfo {
+            terminal_id: TerminalId(terminal),
+            info: None,
+            branch: Some(branch.into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pending_agent_info_is_replaced_per_terminal() {
+        let q = Queue::new();
+        q.push_info(info(1, "a"));
+        q.push_msg(ServerMsg::Raise);
+        q.push_info(info(2, "b"));
+        // A slow client holds one per terminal, however many come.
+        for n in 0..(2 * MAX_PENDING_MSGS) {
+            q.push_info(info(1, &format!("a{n}")));
+        }
+        q.push_info(info(2, "b2"));
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let Next::Msg(msg) = q.next().await else {
+                panic!("a message");
+            };
+            got.push(msg);
+        }
+        let last = format!("a{}", 2 * MAX_PENDING_MSGS - 1);
+        assert_eq!(got, [info(1, &last), ServerMsg::Raise, info(2, "b2")]);
+        // Nothing is pending: the next one is queued again.
+        q.push_info(info(1, "c"));
+        assert!(matches!(q.next().await, Next::Msg(m) if m == info(1, "c")));
+    }
+
     /// Image `id` of `bytes` bytes.
     fn img(id: u32, bytes: usize) -> ImageRef {
         ImageRef {
@@ -356,6 +417,7 @@ mod tests {
             active_panel: None,
             layout_viewport: None,
             attached_clients: 0,
+            agent_sidebar_width: None,
         }
     }
 

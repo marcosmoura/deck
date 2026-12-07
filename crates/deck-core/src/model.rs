@@ -112,6 +112,10 @@ pub struct Terminal {
     /// handoff file of an older build may name an agent this one does not know (Codex).
     #[serde(default, deserialize_with = "crate::agents::lenient_agent")]
     pub agent: Option<AgentState>,
+    /// The user hid the terminal's agent column. Lasts until the terminal closes: it travels
+    /// in the live-upgrade handoff and is never saved in `state.json`.
+    #[serde(default)]
+    pub info_hidden: bool,
 }
 
 /// A serializable snapshot of one session for clients. It carries no launch specs or
@@ -128,6 +132,9 @@ pub struct SessionView {
     pub layout_viewport: Option<(u16, u16)>,
     /// Clients attached to the session (filled by the daemon).
     pub attached_clients: u32,
+    /// The width the user dragged every agent column to (filled by the daemon); `None`:
+    /// `[agent_sidebar] width`.
+    pub agent_sidebar_width: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -172,6 +179,12 @@ pub struct TerminalView {
     /// terminal's own process is in the foreground, not an agent, not on the alternate screen
     /// and not an interactive session (filled by the daemon).
     pub busy: bool,
+    /// The user hid the terminal's agent column (`Action::ToggleAgentSidebar`).
+    pub info_hidden: bool,
+    /// The agent's hooks have reported since its state appeared: the terminal gets an agent
+    /// column. It stays set while the process state stands in for a silent hook state
+    /// (filled by the daemon).
+    pub hooked: bool,
 }
 
 impl Terminal {
@@ -186,6 +199,8 @@ impl Terminal {
             keep: self.keep,
             agent: self.agent.clone(),
             busy: false,
+            info_hidden: self.info_hidden,
+            hooked: false,
         }
     }
 }
@@ -254,6 +269,7 @@ impl Session {
             active_panel: self.active_panel(),
             layout_viewport,
             attached_clients: 0,
+            agent_sidebar_width: None,
         }
     }
 
@@ -413,6 +429,7 @@ mod tests {
                         exit_status: None,
                         keep: false,
                         agent: None,
+                        info_hidden: false,
                     }],
                 }],
             }],
@@ -556,6 +573,7 @@ mod tests {
             exit_status: None,
             keep: false,
             agent: None,
+            info_hidden: false,
         }
     }
 

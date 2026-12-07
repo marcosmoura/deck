@@ -17,3 +17,4 @@ Read first; then open only the pages your task needs.
 - Daemon, PTYs, sessions surviving, persistence: architecture.md#process-model, then the core and persistence specs.
 - Sidebar, panels, keys, anything on screen: architecture.md#client, then the sessions and grid specs.
 - Agents (status, hooks, naming, the control API): architecture.md#agents, then the control API and agent status specs.
+- The agent column beside an agent's terminal: [features/agent-sidebar.md](features/agent-sidebar.md), architecture.md#layout and #client, then the agent-sidebar spec.

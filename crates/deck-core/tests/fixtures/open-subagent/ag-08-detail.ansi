@@ -1,0 +1,50 @@
+  [0;94mmain › self[0m
+  [0;38;5;220m●[0m running · Gemini 4 Carbon (Low) · 16s · 3 steps
+  [0;90mID: b1a96729-6f44-4cbc-9864-512d93c434a7[0m
+  [0;90m────────────────────────────────────────────────────────────[0m
+
+  [0;1mPrompt[0m
+  [0;37mRun the exact shell command `sleep 60` using run_command, wait for it to finish, and then reply[0m
+  [0;37mstrictly with "done". Do not use a timer instead of the shell command; the user explicitly[0m
+  [0;37mrequested running the shell command `sleep 60`.[0m
+  [0;90m────────────────────────────────────────────────────────────[0m
+
+  [0;1mTools[0m
+    [0;37mBash[0m
+  [0;90m────────────────────────────────────────────────────────────[0m
+
+  [0;1mTrajectory — self (3 steps)[0m
+
+  [0;33m●[0m [0;1;33mBash[0;37m(sleep 60)[0m [0;37m(ctrl+o to expand)[0m
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  [0;1;94m↑/↓[0;90m scroll · [0;1;94mpgup/pgdown[0;90m page · [0;1;94mctrl+end[0;90m bottom · [0;1;94mctrl+home[0;90m top · [0;1;94mctrl+o[0;90m expand · [0;1;94mshift+k[0;90m kill[0m
+  [0;1;94mesc[0;90m back[0m
+[0;1;38;5;114mAUTO[0;38;5;242m  │  [0;1;38;5;81mGemini 4 Carbon (Low)[0;38;5;242m  │  idle[0m
+[0;1;38;5;111mwork[0;38;5;183m  main[0;38;5;242m  │  ctx ▱▱▱▱▱▱▱▱[0;38;5;114m 2%[0;38;5;242m 20k/1M  │  G 5h [0;38;5;114m3%[0m [0;38;5;242mwk [0;38;5;114m51%[0m  [0;38;5;242m3P 5h [0;38;5;114m0%[0m [0;38;5;242mwk [0;38;5;114m0%[0;38;5;242m  │  [0;38;5;183m2 subagents[0m

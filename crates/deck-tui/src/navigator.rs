@@ -804,7 +804,7 @@ pub(crate) fn display_path(dir: &Path, home: Option<&Path>) -> String {
 }
 
 /// `text` cut from the left with `…` to `max` columns.
-fn cut_left(text: &str, max: u16) -> String {
+pub(crate) fn cut_left(text: &str, max: u16) -> String {
     if width(text) <= max {
         return text.to_string();
     }

@@ -18,7 +18,7 @@ use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, nativ
 use tokio::sync::{Notify, oneshot};
 
 use crate::agents::AgentRt;
-use crate::clock::Drain;
+use crate::clock::{Drain, Throttle};
 use crate::emu::Emu;
 use crate::env::Env;
 use crate::lock;
@@ -120,6 +120,10 @@ pub struct TermHandle {
     os_cwd: Mutex<Option<PathBuf>>,
     /// What the agent state machine remembers between events and ticks.
     pub(crate) agent_rt: Mutex<AgentRt>,
+    /// Limits how often the clients are told about the agent's info and the branch.
+    pub(crate) info_throttle: Mutex<Throttle>,
+    /// Whether a read of the branch of the terminal's repository runs.
+    pub(crate) branch_read: crate::server::BranchRead,
     /// Pauses the `pty-reader` thread.
     reader_gate: Gate,
     /// The display may be scrolled back from the live screen (true when unsure), so typing
@@ -844,6 +848,8 @@ fn start_with(
         cwd_reported: AtomicBool::new(false),
         os_cwd: Mutex::new(None),
         agent_rt: Mutex::new(AgentRt::default()),
+        info_throttle: Mutex::new(Throttle::new(crate::server::INFO_INTERVAL)),
+        branch_read: crate::server::BranchRead::default(),
         reader_gate: Gate::default(),
         scrolled_back: AtomicBool::new(true),
         reader_wake: Mutex::new(None),
@@ -944,6 +950,8 @@ impl Pump {
             s.osc7_cwd(h, path);
         }
         h.activity.notify_one();
+        // The subagent the agent shows is read from its screen (DECK-59 sub-spec 11).
+        s.screen_output(h);
     }
 }
 

@@ -1,6 +1,7 @@
 //! The attach client: screen mirror, rendering, input handling and key bindings.
 
 mod agent;
+mod agent_column;
 #[cfg(test)]
 mod agent_tests;
 mod app;

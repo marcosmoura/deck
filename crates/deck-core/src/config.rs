@@ -226,6 +226,12 @@ pub const DEFAULT_BINDINGS: &[ActionDef] = &[
         HelpGroup::Panels,
         "Jump to the next agent that needs you",
     ),
+    def(
+        "toggle_agent_sidebar",
+        &["i"],
+        HelpGroup::Panels,
+        "Show or hide the agent column of the focused terminal",
+    ),
     def("help", &["?"], HelpGroup::Sidebar, "Show the commands"),
 ];
 
@@ -246,10 +252,46 @@ pub const TOP_LEVEL_KEYS: &[&str] = &[
     "keys",
     "theme",
     "agents",
+    "agent_sidebar",
 ];
 
 /// The sidebar width, in columns, accepted by `sidebar_width`.
 pub const SIDEBAR_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 20..=60;
+
+/// The width of the agent column, in columns: `[agent_sidebar] width` is clamped to it.
+pub const AGENT_SIDEBAR_WIDTH_RANGE: std::ops::RangeInclusive<u16> = 24..=80;
+
+/// `[agent_sidebar]`: the column beside each terminal that runs an agent with deck's hooks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSidebar {
+    /// Whether the column is shown at all.
+    pub enabled: bool,
+    /// Its width in columns, within [`AGENT_SIDEBAR_WIDTH_RANGE`].
+    pub width: u16,
+    /// Whether the daemon runs the agents' own usage commands for the usage limits.
+    pub usage: bool,
+}
+
+impl Default for AgentSidebar {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            width: 40,
+            usage: true,
+        }
+    }
+}
+
+impl AgentSidebar {
+    /// The width of a terminal's agent column, for `layout::terminal_split`: `Some` when the
+    /// column is enabled and the terminal runs an agent that had a hook event (`hooked`)
+    /// whose column the user did not hide; the window may still be too small for it. Its
+    /// width is the one the user dragged every column to (`dragged`, kept by the daemon),
+    /// else `width`.
+    pub fn column(&self, hooked: bool, hidden: bool, dragged: Option<u16>) -> Option<u16> {
+        (self.enabled && hooked && !hidden).then_some(dragged.unwrap_or(self.width))
+    }
+}
 
 /// The blank rows between spaces accepted by `sidebar_space_gap`.
 pub const SIDEBAR_SPACE_GAP_RANGE: std::ops::RangeInclusive<u8> = 0..=3;
@@ -311,6 +353,7 @@ pub struct Config {
     /// Padding inside each terminal's block: two columns on either side, a row above and
     /// below its screen. After `gaps`, for the same reason.
     pub padding: bool,
+    pub agent_sidebar: AgentSidebar,
 }
 
 /// How deck finds one agent.
@@ -418,6 +461,7 @@ impl Default for Config {
             agents: AgentsConfig::default(),
             gaps: true,
             padding: true,
+            agent_sidebar: AgentSidebar::default(),
         }
     }
 }
@@ -694,6 +738,44 @@ fn apply(
                         }
                         _ => warnings.push(Warning::unknown_key(&path)),
                     }
+                }
+            }
+        }
+        "agent_sidebar" => {
+            let table = value
+                .as_table()
+                .ok_or_else(|| bad(key, "expected a table"))?;
+            for (field, value) in table {
+                let path = format!("{key}.{field}");
+                let flag = || {
+                    value
+                        .as_bool()
+                        .ok_or_else(|| bad(&path, "expected true or false"))
+                };
+                match field.as_str() {
+                    "enabled" => config.agent_sidebar.enabled = flag()?,
+                    "usage" => config.agent_sidebar.usage = flag()?,
+                    "width" => {
+                        let n = value
+                            .as_integer()
+                            .ok_or_else(|| bad(&path, "expected an integer"))?;
+                        let (min, max) = (
+                            *AGENT_SIDEBAR_WIDTH_RANGE.start(),
+                            *AGENT_SIDEBAR_WIDTH_RANGE.end(),
+                        );
+                        let width =
+                            u16::try_from(n.clamp(i64::from(min), i64::from(max))).unwrap_or(min);
+                        if i64::from(width) != n {
+                            warnings.push(Warning {
+                                key: path.clone(),
+                                message: format!(
+                                    "`{path}` must be between {min} and {max}, got {n}; using {width}"
+                                ),
+                            });
+                        }
+                        config.agent_sidebar.width = width;
+                    }
+                    _ => warnings.push(Warning::unknown_key(&path)),
                 }
             }
         }
@@ -1102,6 +1184,77 @@ mod tests {
     }
 
     #[test]
+    fn the_agent_sidebar_loads_with_its_defaults() {
+        let defaults = AgentSidebar {
+            enabled: true,
+            width: 40,
+            usage: true,
+        };
+        assert_eq!(Config::default().agent_sidebar, defaults);
+        for text in ["", "[agent_sidebar]"] {
+            let p = Config::parse(text).unwrap();
+            assert!(p.warnings.is_empty());
+            assert_eq!(p.config.agent_sidebar, defaults);
+        }
+        let p =
+            Config::parse("[agent_sidebar]\nenabled = false\nwidth = 56\nusage = false").unwrap();
+        assert!(p.warnings.is_empty());
+        assert_eq!(
+            p.config.agent_sidebar,
+            AgentSidebar {
+                enabled: false,
+                width: 56,
+                usage: false,
+            }
+        );
+        // One key keeps the others.
+        let p = Config::parse("[agent_sidebar]\nusage = false").unwrap();
+        assert_eq!(
+            p.config.agent_sidebar,
+            AgentSidebar {
+                usage: false,
+                ..defaults
+            }
+        );
+    }
+
+    #[test]
+    fn the_agent_sidebar_width_is_clamped_with_a_warning() {
+        for (n, width) in [(24, 24), (80, 80), (40, 40)] {
+            let p = Config::parse(&format!("[agent_sidebar]\nwidth = {n}")).unwrap();
+            assert!(p.warnings.is_empty(), "{n}");
+            assert_eq!(p.config.agent_sidebar.width, width);
+        }
+        for (n, width) in [(23, 24), (0, 24), (-5, 24), (81, 80), (100_000, 80)] {
+            let p = Config::parse(&format!("[agent_sidebar]\nwidth = {n}")).unwrap();
+            assert_eq!(p.config.agent_sidebar.width, width, "{n}");
+            assert_eq!(p.warnings.len(), 1, "{n}");
+            let warning = &p.warnings[0];
+            assert!(warning.contains("`agent_sidebar.width`"), "{warning}");
+            assert!(warning.contains(&format!("got {n}")), "{warning}");
+        }
+    }
+
+    #[test]
+    fn bad_agent_sidebar_values_name_their_key() {
+        for (text, key) in [
+            ("agent_sidebar = true", "agent_sidebar"),
+            ("[agent_sidebar]\nenabled = 1", "agent_sidebar.enabled"),
+            ("[agent_sidebar]\nusage = \"no\"", "agent_sidebar.usage"),
+            ("[agent_sidebar]\nwidth = \"wide\"", "agent_sidebar.width"),
+            ("[agent_sidebar]\nwidth = 40.5", "agent_sidebar.width"),
+        ] {
+            match Config::parse(text) {
+                Err(ConfigError::Value { key: found, .. }) => assert_eq!(found, key, "{text}"),
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        let p = Config::parse("[agent_sidebar]\ncolour = \"red\"").unwrap();
+        assert_eq!(p.warnings, ["unknown config key `agent_sidebar.colour`"]);
+        assert_eq!(p.config.agent_sidebar, AgentSidebar::default());
+    }
+
+    #[test]
     fn the_sidebar_space_gap_takes_0_to_3() {
         for n in 0..=3u8 {
             let p = Config::parse(&format!("sidebar_space_gap = {n}")).unwrap();
@@ -1190,10 +1343,20 @@ mod tests {
             ("collapse_sidebar", "B"),
             ("focus_sidebar", "Tab"),
             ("next_attention", "a"),
+            ("toggle_agent_sidebar", "i"),
             ("help", "?"),
         ] {
             assert_eq!(c.keys[action], [spec(key)], "{action}");
         }
+        let agent = DEFAULT_BINDINGS
+            .iter()
+            .find(|d| d.name == "toggle_agent_sidebar")
+            .unwrap();
+        assert_eq!(agent.group, HelpGroup::Panels);
+        assert_eq!(
+            agent.help,
+            "Show or hide the agent column of the focused terminal"
+        );
         assert!(c.keys["rename_session"].is_empty());
         assert!(c.keys["close_space"].is_empty());
         // No key is bound twice.

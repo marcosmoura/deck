@@ -201,6 +201,7 @@ mod tests {
             active_panel: Some(PanelId(5)),
             layout_viewport: None,
             attached_clients: 1,
+            agent_sidebar_width: None,
             projects: vec![ProjectView {
                 id: ProjectId(3),
                 name: "deck".into(),
@@ -224,6 +225,8 @@ mod tests {
                         keep: false,
                         agent: None,
                         busy: false,
+                        info_hidden: false,
+                        hooked: false,
                     }],
                 }],
             }],

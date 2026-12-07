@@ -12,6 +12,7 @@ Terminals keep the order they were created in, and a new one is appended last.
 - One terminal has no title row: its block is the panel area right of the gap, every row of the window. Two or more get a **title row** at the top of their block. Nothing has a box.
 - A terminal's screen, and so its PTY, is its block without the title row and the padding. With the defaults, in a panel area of 100×30, one terminal's screen is 94×28 from column 4 and row 1; two side by side are 43×27 from column 4 and 45×27 from column 53, both from row 2.
 - A block too small for its padding on an axis keeps one cell of screen on that axis, in the middle.
+- A terminal whose agent has deck's hooks has its [agent column](agent-sidebar.md) inside its block: the rightmost `[agent_sidebar] width` columns (40 by default) of its screen, under its title row and reaching the block's right edge, so the screen and the PTY are that much narrower. The column is left out, and the screen keeps its whole width, while fewer than 80 columns or 8 rows would remain for the screen. The daemon and the client carve it the same way, so the PTY's size and the drawing agree; changing the window's size, hiding the column or the agent leaving resizes the terminal.
 - An even count is a grid with as few more columns than rows as possible (2: side by side, 4: 2×2, 6: 3×2).
 - An odd count above 1 gives terminal 1 the left half at full height, and the others share the right half as a grid (3: two stacked, 5: 2×2).
 

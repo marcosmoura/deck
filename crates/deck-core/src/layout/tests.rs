@@ -1093,3 +1093,157 @@ fn a_terminal_running_an_agent_keeps_its_block_without_its_padding() {
     let one = panel_rects(area, 1, &Ratios::default_for(1), gaps);
     assert_eq!(inner(one[0], 1, area, agent), Rect::new(2, 0, 98, 30));
 }
+
+/// `agent_split` of every terminal of the default layout of `n` in `area`.
+fn splits(area: Rect, n: usize, gaps: Gaps, width: u16) -> Vec<Split> {
+    panel_rects(area, n, &Ratios::default_for(n), gaps)
+        .into_iter()
+        .map(|r| agent_split(r, n, area, gaps, width))
+        .collect()
+}
+
+fn column(term: (u16, u16, u16, u16), column: (u16, u16, u16, u16)) -> Split {
+    Split::Column {
+        term: Rect::new(term.0, term.1, term.2, term.3),
+        column: Rect::new(column.0, column.1, column.2, column.3),
+    }
+}
+
+#[test]
+fn one_terminal_gives_its_rightmost_columns_to_the_agent_column() {
+    let area = Rect::new(0, 0, 200, 50);
+    // Gaps and padding on: the gap beside the sidebar stays, the padding goes, and a single
+    // terminal has no title row.
+    for padding in [false, true] {
+        let gaps = Gaps::new(true, padding);
+        assert_eq!(
+            splits(area, 1, gaps, 40),
+            [column((2, 0, 158, 50), (160, 0, 40, 50))],
+            "padding {padding}"
+        );
+    }
+    // Without gaps it starts at the panel's left edge.
+    assert_eq!(
+        splits(area, 1, Gaps::OFF, 40),
+        [column((0, 0, 160, 50), (160, 0, 40, 50))]
+    );
+    let split = splits(area, 1, Gaps::ON, 40)[0];
+    assert_eq!(split.term(), Rect::new(2, 0, 158, 50));
+    assert_eq!(split.column(), Some(Rect::new(160, 0, 40, 50)));
+}
+
+#[test]
+fn in_a_grid_each_column_is_under_its_title_row_and_left_of_its_gap() {
+    // A 2×2 grid: tracks of 150×25 in the inset area (2, 0, 300, 50).
+    let area = Rect::new(0, 0, 302, 50);
+    let got = splits(area, 4, Gaps::new(true, true), 40);
+    assert_eq!(
+        got,
+        [
+            // Top left: a block of 148×24 (gap column and gap row), its title row on top.
+            column((2, 1, 108, 23), (110, 1, 40, 23)),
+            column((152, 1, 110, 23), (262, 1, 40, 23)),
+            column((2, 26, 108, 24), (110, 26, 40, 24)),
+            // Bottom right: the block reaches the grid's edges, and so does the column.
+            column((152, 26, 110, 24), (262, 26, 40, 24)),
+        ]
+    );
+    // Each column ends at its block's right edge, under its title row.
+    let rects = panel_rects(area, 4, &Ratios::default_for(4), Gaps::ON);
+    for (rect, split) in rects.iter().zip(&got) {
+        let b = block(*rect, 4, area, Gaps::ON);
+        let c = split.column().unwrap();
+        assert_eq!(c.x + c.width, b.x + b.width);
+        assert_eq!(c.y, b.y + 1);
+    }
+    // Without gaps: two side by side touch, each with its title row.
+    assert_eq!(
+        splits(Rect::new(0, 0, 240, 30), 2, Gaps::OFF, 40),
+        [
+            column((0, 1, 80, 29), (80, 1, 40, 29)),
+            column((120, 1, 80, 29), (200, 1, 40, 29)),
+        ]
+    );
+}
+
+#[test]
+fn the_column_needs_80_columns_and_8_rows_left_for_the_terminal() {
+    let one = |w: u16, h: u16, width: u16| splits(Rect::new(0, 0, w, h), 1, Gaps::OFF, width)[0];
+    assert_eq!(one(120, 30, 40), column((0, 0, 80, 30), (80, 0, 40, 30)));
+    assert_eq!(one(119, 30, 40), Split::Whole(Rect::new(0, 0, 119, 30)));
+    assert_eq!(one(120, 8, 40), column((0, 0, 80, 8), (80, 0, 40, 8)));
+    assert_eq!(one(120, 7, 40), Split::Whole(Rect::new(0, 0, 120, 7)));
+    assert_eq!(one(119, 7, 40).column(), None);
+    // The narrowest and the widest columns.
+    assert_eq!(one(104, 30, 24), column((0, 0, 80, 30), (80, 0, 24, 30)));
+    assert_eq!(one(103, 30, 24), Split::Whole(Rect::new(0, 0, 103, 30)));
+    assert_eq!(one(160, 30, 80), column((0, 0, 80, 30), (80, 0, 80, 30)));
+    assert_eq!(one(159, 30, 80), Split::Whole(Rect::new(0, 0, 159, 30)));
+    // In a grid the title row and the gap column count: two side by side in 246 columns
+    // have blocks of 120 (the first without its gap column), and a block 9 rows high leaves 8.
+    let first = |w, h| splits(Rect::new(0, 0, w, h), 2, Gaps::ON, 40)[0];
+    assert_eq!(first(246, 9), column((2, 1, 80, 8), (82, 1, 40, 8)));
+    assert_eq!(first(246, 8).column(), None);
+    assert_eq!(first(245, 9).column(), None);
+    // A whole split is the inner rect of a terminal with an agent: no padding.
+    let padded = Gaps::new(true, true);
+    let rect = panel_rects(Rect::new(0, 0, 100, 30), 1, &Ratios::default_for(1), padded)[0];
+    assert_eq!(
+        agent_split(rect, 1, Rect::new(0, 0, 100, 30), padded, 40),
+        Split::Whole(inner(
+            rect,
+            1,
+            Rect::new(0, 0, 100, 30),
+            padded.for_terminal(true)
+        ))
+    );
+}
+
+#[test]
+fn terminal_split_is_the_padded_inner_rect_without_a_column() {
+    let area = Rect::new(0, 0, 200, 50);
+    let gaps = Gaps::new(true, true);
+    let rect = panel_rects(area, 1, &Ratios::default_for(1), gaps)[0];
+    assert_eq!(
+        terminal_split(rect, 1, area, gaps, false, None),
+        Split::Whole(inner(rect, 1, area, gaps))
+    );
+    assert_eq!(
+        terminal_split(rect, 1, area, gaps, true, None),
+        Split::Whole(inner(rect, 1, area, gaps.for_terminal(true)))
+    );
+    assert_eq!(
+        terminal_split(rect, 1, area, gaps, true, Some(40)),
+        agent_split(rect, 1, area, gaps, 40)
+    );
+}
+
+#[test]
+fn agent_width_bounds_leave_the_terminal_its_80_columns() {
+    let gaps = Gaps::new(false, false);
+    let bounds = |cols: u16| {
+        let area = Rect::new(0, 0, cols, 30);
+        agent_width_bounds(area, 1, area, gaps)
+    };
+    // Room for more than 80: capped at 80.
+    assert_eq!(bounds(300), Some((24, 80)));
+    // It fits: what leaves 80 columns.
+    assert_eq!(bounds(130), Some((24, 50)));
+    // Only 24 fits.
+    assert_eq!(bounds(104), Some((24, 24)));
+    // Nothing fits: too narrow, or too low.
+    assert_eq!(bounds(103), None);
+    let low = Rect::new(0, 0, 200, 7);
+    assert_eq!(agent_width_bounds(low, 1, low, gaps), None);
+    // The same rule as the split: every width in the bounds carves a column of that width.
+    let area = Rect::new(0, 0, 130, 30);
+    for width in [24, 37, 50] {
+        let split = terminal_split(area, 1, area, gaps, true, Some(width));
+        assert_eq!(split.column().map(|c| c.width), Some(width), "{width}");
+    }
+    // A dragged width that no longer fits (the window shrank): no column.
+    assert_eq!(
+        terminal_split(area, 1, area, gaps, true, Some(51)),
+        Split::Whole(inner(area, 1, area, gaps.for_terminal(true)))
+    );
+}
