@@ -6,11 +6,12 @@ The rules (statuses, dependencies, picking the next task, keeping it current) ar
 
 ## Queue
 
-Every open task, in the order the user set on 22 Nov 2026 (DECK-59 placed after DECK-58 on 6 Dec 2026). The list order is the priority; adding or removing an item needs no renumbering.
+Every open task, in the order the user set on 22 Nov 2026 (DECK-59 placed after DECK-58 on 6 Dec 2026; DECK-60 placed first on 7 Dec 2026, built at once). The list order is the priority; adding or removing an item needs no renumbering.
 
-1. DECK-59 Agent sidebar for every agent terminal
-2. DECK-41 Flaky test of the output pause during an upgrade
-3. DECK-49 Hardening for daily use
+1. DECK-60 Deck.app for macOS
+2. DECK-59 Agent sidebar for every agent terminal
+3. DECK-41 Flaky test of the output pause during an upgrade
+4. DECK-49 Hardening for daily use
 
 ### Not ordered yet
 
@@ -77,6 +78,7 @@ Open tasks the user has not placed in the queue:
 | DECK-57 | Links open on ctrl+click inside deck             | done        | DECK-56                                                       | —                                                                            |
 | DECK-58 | Uniform TUI in OpenCode's style                  | done        | —                                                             | [uniform-tui](specs/2026-12-06-uniform-tui/00-overview.md)                   |
 | DECK-59 | Agent sidebar for every agent terminal           | in-progress | DECK-58                                                       | [agent-sidebar](specs/2026-12-06-agent-sidebar/00-overview.md)               |
+| DECK-60 | Deck.app for macOS                               | todo        | —                                                             | —                                                                            |
 
 ### Withdrawn
 
@@ -360,3 +362,11 @@ Open tasks the user has not placed in the queue:
 - Open for the spec: where each field comes from for each agent (hooks, transcripts, status line data, OpenCode's API), which fields exist for which agent and what shows when one does not, which plugin-specific blocks are in scope, how the sidebar is placed and toggled beside a terminal (and in a grid of several), and whether it replaces OpenCode's own sidebar. Builds on DECK-58's look.
 - Acceptance: set by the spec.
 - Scope chosen by the user on 6 Dec 2026, while the spec was written: one Context block, read from the session as the agent reports it (no Magic Context data); rows an agent cannot supply are hidden; status lines are never touched: data comes from hooks, the agents' own usage commands (`claude -p /usage`, `agy usage --json`), Claude Code's and Antigravity's own session files and OpenCode's plugin API, with a Context section for every agent; usage commands run after every answer, in the background; nothing depends on one machine's setup (no third-party plugin's data, custom provider or profile); colours are theme roles; the column only for agents with deck's hooks; a Provider block with the usage limits, no Profile block; a column on the right of each agent terminal, hidden under 80 columns; `[agent_sidebar]` config, a key, fixed width; OpenCode's own sidebar turned off by the user.
+
+### DECK-60
+
+**Deck.app for macOS**, asked by the user on 7 Dec 2026: "I wanna create a Deck.app, that simply should launch the deck command underneath. It should inherit all configs from Ghostty terminal, and launch in a titlebar-less window and without any traffic light buttons." A plain `open -na Ghostty.app --args … -e deck` launcher was ruled out because it leaves a second "Ghostty" in the Dock and Cmd-Tab. The user tried a prototype of the design below on 7 Dec 2026 and it worked; the menu bar showing Ghostty's menus while deck's window is in front is accepted.
+
+- What: a small native app (Swift, AppKit) under `packaging/macos/`, built and installed into `~/Applications` by a new `just app` recipe with `swiftc` from Xcode's command-line tools (macOS only, recorded in `docs/architecture.md#dependencies`). Deck.app stays in the Dock and Cmd-Tab as "Deck", with its own icon, and starts its own Ghostty instance (`NSWorkspace`, new instance). That instance reads the user's normal Ghostty config, with these overrides: `macos-titlebar-style=hidden`, `macos-hidden=always` (no Ghostty icon in the Dock or Cmd-Tab), `window-save-state=never`, `confirm-close-surface=false`, `window-padding-x=0`, `window-padding-y=0`, and `-e <deck>` (`deck` found in the usual install places or through the login shell). A Dock click, Cmd-Tab or opening Deck.app again brings that window forward; closing the window (or detaching deck) quits Deck.app; quitting Deck.app closes the window. Without Ghostty or `deck`, Deck.app shows an alert that says what to install and quits. A simple deck icon is drawn and shown to the user before it is committed. A deck client running inside Deck.app knows it from an environment variable that Deck.app gives its Ghostty instance, and brings Deck.app forward instead of Ghostty (the notifier's `-activate` and `ServerMsg::Raise`), so a notification click never lands in the user's other Ghostty instance.
+- Why: deck as an app of its own, launched and pinned like one, looking like the user's Ghostty without Ghostty's window chrome.
+- Acceptance: `just app` builds and installs Deck.app; on the user's Mac it opens deck in a window with no titlebar and no traffic lights, in their Ghostty config; the Dock and Cmd-Tab show only Deck; a Dock click, Cmd-Tab and a second launch bring it forward; closing the window quits Deck; a notification click lands in Deck's window while a normal Ghostty is also running; a missing Ghostty or `deck` shows the alert; `just check` passes; a features page and `docs/architecture.md` describe it.
